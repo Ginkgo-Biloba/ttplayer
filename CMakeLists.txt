@@ -1,0 +1,117 @@
+cmake_minimum_required(VERSION 3.20)
+project(TTPlayerRebuild LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_compile_definitions(
+  WINVER=0x0A00
+  _WIN32_WINNT=0x0A00
+  NTDDI_VERSION=NTDDI_WIN10_RS2
+  UNICODE
+  _UNICODE
+  NOMINMAX
+)
+
+set(TT_3RDPARTY_INCLUDE "C:/appdata/3rdparty/x64-include")
+
+# Third-party C/C++ sources compiled without strict project warnings
+add_library(tt_thirdparty STATIC
+  "${TT_3RDPARTY_INCLUDE}/miniz.c"
+  "${TT_3RDPARTY_INCLUDE}/pugixml.cpp"
+)
+target_include_directories(tt_thirdparty PUBLIC "${TT_3RDPARTY_INCLUDE}")
+if(MSVC)
+  target_compile_options(tt_thirdparty PRIVATE /utf-8 /W0)
+endif()
+
+# Helper function for project C++ targets
+function(tt_configure_target target_name)
+  target_include_directories(${target_name} PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  if(MSVC)
+    target_compile_options(${target_name} PRIVATE /utf-8 /W4 /permissive-)
+  endif()
+endfunction()
+
+# Core library (no HWND / UI loop / render / audio dependencies)
+add_library(future_core STATIC
+  src/core/logger.cpp
+  src/core/text.cpp
+  src/core/geometry.cpp
+  src/core/input.cpp
+)
+tt_configure_target(future_core)
+target_link_libraries(future_core PUBLIC tt_thirdparty)
+
+# Skin library (immutable SkinModel, ZIP + XML + security budgets)
+add_library(future_skin STATIC
+  src/skin/skin_archive.cpp
+  src/skin/skin_loader.cpp
+  src/skin/default_skin.cpp
+)
+tt_configure_target(future_skin)
+target_link_libraries(future_skin PUBLIC future_core)
+
+# Win32 platform helpers (DPI, WIC, file dialogs)
+add_library(future_win STATIC
+  src/win/dpi.cpp
+  src/win/wic_decoder.cpp
+  src/win/file_dialog.cpp
+)
+tt_configure_target(future_win)
+target_link_libraries(future_win PUBLIC future_core user32 gdi32 ole32 windowscodecs shell32)
+
+# Direct3D 11 / Direct2D 1.3 / DirectWrite 3 renderer
+add_library(future_render STATIC
+  src/render/d2d_context.cpp
+  src/render/skin_renderer.cpp
+  src/render/svg_renderer.cpp
+)
+tt_configure_target(future_render)
+target_link_libraries(future_render PUBLIC future_skin future_win d3d11 dxgi d2d1 dwrite shlwapi)
+
+# Development-only D2D SVG -> PNG debug tool
+add_executable(SvgDump
+  tools/svg_dump.cpp
+)
+tt_configure_target(SvgDump)
+target_link_libraries(SvgDump PRIVATE future_render future_win future_core ole32)
+
+# SkinViewer executable (M1 entry)
+add_executable(SkinViewer WIN32
+  src/skin_viewer/main.cpp
+  src/skin_viewer/skin_window.cpp
+  src/skin_viewer/viewer_app.cpp
+  src/skin_viewer/SkinViewer.rc
+)
+tt_configure_target(SkinViewer)
+target_link_libraries(SkinViewer PRIVATE future_render future_skin future_win future_core user32 gdi32 comctl32 shell32 ole32)
+if(MSVC)
+  target_link_options(SkinViewer PRIVATE /MANIFEST:NO)
+endif()
+
+# Install rules
+install(TARGETS SkinViewer RUNTIME DESTINATION .)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Skin/" DESTINATION Skin)
+
+# Unit tests
+enable_testing()
+
+add_executable(core_geometry_test tests/core_geometry_test.cpp)
+tt_configure_target(core_geometry_test)
+target_link_libraries(core_geometry_test PRIVATE future_core)
+add_test(NAME core_geometry COMMAND core_geometry_test)
+
+add_executable(core_input_test tests/core_input_test.cpp)
+tt_configure_target(core_input_test)
+target_link_libraries(core_input_test PRIVATE future_core)
+add_test(NAME core_input COMMAND core_input_test)
+
+add_executable(skin_loader_test tests/skin_loader_test.cpp)
+tt_configure_target(skin_loader_test)
+target_link_libraries(skin_loader_test PRIVATE future_skin future_core)
+add_test(NAME skin_loader COMMAND skin_loader_test)

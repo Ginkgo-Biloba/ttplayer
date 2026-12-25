@@ -1,0 +1,22 @@
+
+# Build and install outputs
+build/
+install/
+workdir/
+
+# IDE and editor files
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# Compiled binaries and debug symbols
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
