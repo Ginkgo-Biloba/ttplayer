@@ -1,0 +1,5 @@
+#include <windows.h>
+#include "skin_viewer/resource_ids.hpp"
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "../src/app/TTPlayer.manifest"
+TT_IDR_APP_ICON ICON "../assets/app.ico"

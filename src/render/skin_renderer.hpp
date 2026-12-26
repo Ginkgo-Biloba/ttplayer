@@ -11,8 +11,10 @@
 #include <dwrite_3.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace tt::render {
 
@@ -28,12 +30,43 @@ struct WindowRenderState {
   SampleTextMode text_mode = SampleTextMode::Normal;
   bool show_hit_boxes = false;
   bool is_playing = false;
+
+  // Live player state (used by TTPlayer app; SkinViewer leaves use_live_data = false)
+  bool use_live_data = false;
+  bool is_muted = false;
+  std::wstring active_play_mode_tag = L"mode_loop";
+  std::wstring led_text = L"00:00";
+  std::wstring live_info_text;
+  std::wstring live_info_next_text;
+  std::wstring live_status_text;
+  std::wstring live_stereo_text;
+  std::wstring ui_font_family;
+  int visual_mode = 1; // 0 = Off, 1 = Spectrum, 2 = AlbumCover
+  float info_scroll_px = 0.0f;
+  float info_vertical_offset_px = 0.0f;
+  std::vector<float> spectrum_bins;
+  tt::core::SizeI override_design_size{};
+  float playlist_scroll_ratio = 0.0f;
+  float playlist_thumb_ratio = 1.0f;
+  int playlist_sb_thumb_frame = 0;
+  int playlist_sb_up_frame = 0;
+  int playlist_sb_down_frame = 0;
+  std::function<void(
+      ID2D1RenderTarget* rt,
+      IDWriteFactory3* dwrite,
+      tt::core::RectI const& area_bounds,
+      tt::core::RectI const& list_bounds,
+      int sb_width)>
+      custom_playlist_draw;
 };
 
 class SkinBitmapSet {
 public:
   void clear();
   void loadFromModel(tt::skin::SkinModel const& model);
+  void loadAppIcon(HINSTANCE instance, UINT resource_id);
+  void setDynamicBitmap(std::wstring const& name, tt::win::DecodedBitmap decoded);
+  void clearDynamicBitmap(std::wstring const& name);
   ID2D1Bitmap* getBitmap(ID2D1RenderTarget* rt, std::wstring const& name);
   tt::core::SizeI getImageSize(std::wstring const& name) const;
 

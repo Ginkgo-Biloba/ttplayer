@@ -279,13 +279,28 @@ bool LayeredDibTarget::ensureSize(GraphicsContext& ctx, int width_in, int height
   if (width_in == target_width && height_in == target_height && dc_target && mem_dc && dib_bitmap)
     return true;
 
-  reset();
+  // Release old DIB and memory DC, but keep dc_target alive so bitmaps bound to it stay valid.
+  if (mem_dc) {
+    if (old_bitmap) {
+      SelectObject(mem_dc, old_bitmap);
+      old_bitmap = nullptr;
+    }
+    DeleteDC(mem_dc);
+    mem_dc = nullptr;
+  }
+  if (dib_bitmap) {
+    DeleteObject(dib_bitmap);
+    dib_bitmap = nullptr;
+  }
+  dib_bits = nullptr;
 
   HDC const screen_dc = GetDC(nullptr);
   mem_dc = CreateCompatibleDC(screen_dc);
   ReleaseDC(nullptr, screen_dc);
-  if (!mem_dc)
+  if (!mem_dc) {
+    reset();
     return false;
+  }
 
   BITMAPINFO bmi{};
   bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -302,20 +317,22 @@ bool LayeredDibTarget::ensureSize(GraphicsContext& ctx, int width_in, int height
   }
   old_bitmap = SelectObject(mem_dc, dib_bitmap);
 
-  D2D1_RENDER_TARGET_PROPERTIES const props = D2D1::RenderTargetProperties(
-      D2D1_RENDER_TARGET_TYPE_DEFAULT,
-      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-      96.0f,
-      96.0f);
+  if (!dc_target) {
+    D2D1_RENDER_TARGET_PROPERTIES const props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f,
+        96.0f);
 
-  HRESULT hr = ctx.d2dFactory()->CreateDCRenderTarget(&props, &dc_target);
-  if (FAILED(hr)) {
-    reset();
-    return false;
+    HRESULT const hr = ctx.d2dFactory()->CreateDCRenderTarget(&props, &dc_target);
+    if (FAILED(hr)) {
+      reset();
+      return false;
+    }
   }
 
   RECT const bind_rect{0, 0, width_in, height_in};
-  hr = dc_target->BindDC(mem_dc, &bind_rect);
+  HRESULT const hr = dc_target->BindDC(mem_dc, &bind_rect);
   if (FAILED(hr)) {
     reset();
     return false;

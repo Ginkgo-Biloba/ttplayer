@@ -1,4 +1,5 @@
 #include "skin_viewer/skin_window.hpp"
+#include "skin_viewer/resource_ids.hpp"
 #include "win/dpi.hpp"
 #include "win/wic_decoder.hpp"
 
@@ -39,6 +40,10 @@ void SkinHostWindow::registerClass(HINSTANCE instance_in) {
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = wndProc;
   wc.hInstance = instance_in;
+  wc.hIcon = LoadIconW(instance_in, MAKEINTRESOURCEW(TT_IDR_APP_ICON));
+  wc.hIconSm = static_cast<HICON>(LoadImageW(
+      instance_in, MAKEINTRESOURCEW(TT_IDR_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   wc.lpszClassName = detail::kSkinHostClassName;
   RegisterClassExW(&wc);
@@ -57,7 +62,7 @@ bool SkinHostWindow::create(
   window_hwnd = CreateWindowExW(
       ex_style,
       detail::kSkinHostClassName,
-      L"\u5343\u5343\u9759\u542C",
+      L"千千静听",
       WS_POPUP,
       CW_USEDEFAULT,
       CW_USEDEFAULT,
@@ -162,6 +167,13 @@ void SkinHostWindow::rebuildControls() {
       b.is_slider = true;
       bool const commit_release = (ctrl.tag == L"progress");
       b.slider = tt::core::SliderController(ctrl.bounds, ctrl.command, commit_release);
+      float thumb_ext = 0.0f;
+      if (bitmaps && !ctrl.thumb_image.empty()) {
+        tt::core::SizeI const tsz = bitmaps->getImageSize(ctrl.thumb_image);
+        thumb_ext = ctrl.vertical ? static_cast<float>(tsz.height)
+                                  : static_cast<float>(tsz.width) / 4.0f;
+      }
+      b.slider.setVertical(ctrl.vertical, thumb_ext);
       b.slider.setValue(0.35f);
       render_state.slider_values[ctrl.tag] = 0.35f;
       controls.push_back(std::move(b));
@@ -427,10 +439,10 @@ void SkinHostWindow::showContextMenu(POINT screen_pt) {
   if (!menu)
     return;
 
-  AppendMenuW(menu, MF_STRING, detail::CmdOpenSkin, L"\u6253\u5F00\u76AE\u80A4\u5305 (.skn)...");
-  AppendMenuW(menu, MF_STRING, detail::CmdOpenConsole, L"\u6253\u5F00\u63A7\u5236\u53F0 / \u67E5\u770B\u8BCA\u65AD (F2)");
+  AppendMenuW(menu, MF_STRING, detail::CmdOpenSkin, L"打开皮肤包 (.skn)...");
+  AppendMenuW(menu, MF_STRING, detail::CmdOpenConsole, L"打开控制台 / 查看诊断 (F2)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, detail::CmdExit, L"\u9000\u51FA SkinViewer");
+  AppendMenuW(menu, MF_STRING, detail::CmdExit, L"退出 SkinViewer");
 
   SetForegroundWindow(window_hwnd);
   UINT const cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, window_hwnd, nullptr);

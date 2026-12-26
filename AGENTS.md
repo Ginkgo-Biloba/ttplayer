@@ -6,6 +6,7 @@
 - **C++ 代码规范**：`CodeStyle.md`（East Const、奇偶嵌套大括号、指针左靠齐、2 空格缩进、禁匿名 `namespace`、`tt` 命名空间、`TT_` 宏前缀、成员 `snake_case` 无前缀、函数 `camelCase`、参数冲突加 `_in`）。
 - **行为参考实现**：`D:\Repository\Sonic853_TTPlayer`（反汇编还原，行为与原版几乎一致）。
   - **遇到任何未尽事宜或模糊行为，必须先询问用户，或优先查阅 `D:\Repository\Sonic853_TTPlayer` 对照确认；禁止凭感觉猜测或擅自修改需求。**
+- **音频引擎参考实现**：`D:\Repository\MusicPlayer2`（同基于 `BASS` 音频库，可参考其播放、频谱、EQ、音频属性与标签处理）。
 
 ## 工程硬约束
 

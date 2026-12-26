@@ -22,7 +22,7 @@
 | 公共第三方库目录 | `C:\appdata\3rdparty\` | 统一存放 `x64-include`、`x64-lib`、`x64-bin`（含 `miniz`、`pugixml`、`bass` 全家桶、`taglib`），CMake 直接引用 |
 | 外部 CLI 编码器 | `C:\appdata\TTPlayer-5.7.23\` | 开发测试期直接调用现有编码器 EXE |
 | 显示环境 | 4K 屏幕，200% 系统缩放（192 DPI） | 高分屏与 DPI 缩放体验以本机为基准验证 |
-| Python 环境 | `D:\AppData\PyEnv\amd64\` | `uv` 管理。运行 `tools/` 辅助脚本；**禁止自动装包**，缺库提示用户安装 |
+| Python 环境 | `D:\AppData\PyEnv\amd64\` | `uv` 管理。已装 `pytaglib==4.0.1`、`pillow==12.2.0`、`opencv-contrib-python==4.14.0.94`、`av==17.0.1`、`numpy==2.4.4`、`fonttools==4.63.0` 等，仅用于 `tools/` 辅助脚本；**禁止自动装包**，缺库提示用户安装 |
 | Node.js 环境 | `D:\AppData\node-v26.15.1\` | 含 `playwright` / `firefox`，按需使用 |
 
 **SDK、编码与构建约定**　使用 **Windows 10 SDK `10.0.19041.0`** 并定义 `_WIN32_WINNT=0x0A00` / `WINVER=0x0A00`（最低目标 **Windows 10 1703 / Build 15063 x64**，可选定义 `NTDDI_VERSION=NTDDI_WIN10_RS2`）。可直接使用 Per-Monitor V2 DPI、D2D 1.1+（1.3）、DirectWrite 3+ 与 `DXGI_SWAP_EFFECT_FLIP_DISCARD` 等现代 API，且系统内置 UCRT。构建直接用 `CMake 4.5.2 + Ninja`，统一启用 `/utf-8`、`/W4`、`/permissive-`、`UNICODE`、`_UNICODE`、`NOMINMAX`，目标架构 `x64`，并开启 `CMAKE_EXPORT_COMPILE_COMMANDS` 导出 `compile_commands.json` 供 VS Code 使用。**内部字符串统一使用 UTF-16（`wchar_t` / `std::wstring`），禁用 `_T` 宏和 `_t*` 泛型函数，Win32 / CRT 接口统一显式调用 `W` / `w` 宽字符版本**；仅在文件、XML、SKN、LRC、M3U8 等外部数据边界做编码转换。
@@ -191,10 +191,12 @@ Windows 目标按需链接 `user32`、`gdi32`、`ole32`、`windowscodecs`、`d3d
 
 **文本编码**：使用 Win32 `MultiByteToWideChar` 识别：优先 BOM、XML 编码声明、`CP_UTF8`（带 `MB_ERR_INVALID_CHARS` 严格校验），失败再回退 `936`（GBK/GB18030）、`950`（Big5）、`932`（Shift-JIS）或用户手动指定的页码。乱码先检查解码，缺字再检查字体。
 
-**多语言预留（轻量 `Tr`）**：不引入 gettext / `.po` / `.mo` 或独立语言 DLL。所有界面文案从 M1 起统一包一层简单的自由函数 `Tr(key, fallback)`（内部维护一张 `std::unordered_map<std::wstring, std::wstring>`）：
-- 默认中文时不加载任何 XML（或查不到 key 时），直接原样返回 `fallback` 中文；
-- 后续支持其他语言时，启动加载 `lang/<locale>.xml`（复用 `pugixml`，格式如 `<s k="msg.of">{0} of {1}</s>`）；
-- 动态拼接一律使用**编号占位符 `{0}`、`{1}`**（如英文 `{0} of {1}`、中文 `{1} 中的 {0}`），由轻量 `FormatIndexed` 函数单遍替换，避免顺序敏感的 `%s %s`。需要单复数时按需加 `TrPlural`。
+**多语言支持（轻量 `tt::TR`）**：不引入 gettext / `.po` / `.mo` 或独立语言 DLL，也不使用宏。所有界面文案统一通过 `tt::TR(tt::Tr::...)` / `tt::TR(tt::Tr::..., count)`（`tt::Translator` 全局实例）：
+- 内部使用 `enum class Tr` 与等长单复数数组 `std::array<std::pair<std::wstring, std::wstring>, static_cast<size_t>(Tr::Len)>`，运行期 `operator()` 通过 `.at(...)` 做 `O(1)` 零分配下标访问；
+- 默认中文词条由内嵌资源 `assets/lang/zh-CN.xml`（`TT_IDR_LANG_ZH_CN`）在启动时调用 `tt::TR.initFromXml(...)` 载入（默认区域 `tt::TR.currentLocale()` 为 `L"zh-CN"`），支持传入外部 `lang/<locale>.xml` 覆盖并记录加载来源 `xmlSource()`；
+- 支持传入可选数量词 `count` 区分单复数（`count != 0 && count != 1` 时优先返回复数，未提供则自动回退单数）；
+- 设置页面中的 `font-family` 留空时，DirectWrite 自动按语言包对应的 `tt::TR.currentLocale()` 取系统默认字体，无需强行指定字体名称；
+- 动态拼接一律使用**编号占位符 `{0}`、`{1}`**（如英文 `{0} of {1}`、中文 `{1} 中的 {0}`），由轻量 `formatIndexed` 函数单遍替换。
 
 ## 5. 音频、歌词与可视化共用播放时钟
 
@@ -373,7 +375,7 @@ stateDiagram-v2
 
 整体里程碑：
 - **M1**：`SkinViewer` 跑通布局、DPI、按钮交互与诊断导出。
-- **M2**：可播放的主窗口（播放、列表、标签/封面、EQ、频谱、暂停、跳转、设备切换与睡眠唤醒）。
+- **M2**：可播放的主窗口（播放、列表、标签/封面、EQ、频谱、暂停、跳转、设备切换与睡眠唤醒），含辅助弹窗（查找曲目、文件属性/标签编辑、千千选项设置页）。
 - **M3**：桌面歌词与全屏星空（混合 DPI、锁定解锁、星空叠加、切歌与拖动同步）。
 - **M4**：批量转码（单弹窗预设管理、中文与空格路径、同名跳过、取消清理、AAC 盲听对照）。
 - **M5**：便携发布包（Win10 1703+、Win11 干净环境离线启动与降级验证）。
@@ -422,6 +424,23 @@ struct PlaybackSnapshot {
 - **播放列表渲染（虚拟化）**：不使用原生 ListView，也**不一次性排版全部曲目**。统一采用 D2D 1.1+ + DirectWrite 3+ 按可见区绘制（等高行 `first = scrollOffsetY / rowHeight`、`last = (scrollOffsetY + viewHeight) / rowHeight`），仅对可见行及上下少量缓冲建立 `IDWriteTextLayout` 并做 LRU 缓存（滚动、换字体、改 DPI 或列宽时按需失效）；选中态、播放高亮、拖拽插入线与三态滚动条在同一遍绘制内完成。
 - **EQ**：频点 `31、62、125、250、500、1000、2000、4000、8000、16000 Hz`，低于奈奎斯特频率的频段启用。ReplayGain、前级、EQ、限幅和软件音量按固定顺序应用。
 - **标签与封面**：由 `TagLib` 统一读写 ID3v1/v2、Vorbis Comment、APE、MP4 等标签；内嵌封面字节交由 WIC 内存流解码显示。
+
+### M2.5 单实例、列表键盘导航与全量选项中心（M3 前置）
+
+1. **单实例硬性限制**：进程启动时创建命名互斥量 `Local\TTPlayerRebuild_SingleInstance`；若已存在实例，查找已有主窗口并置前激活，若附带命令行音频路径则通过 `WM_COPYDATA` 转发给已有实例打开播放后直接退出。
+2. **播放列表键盘导航与确认**：在播放列表窗口支持 `↑`/`↓`/`Home`/`End`/`PageUp`/`PageDown`（配合 `Shift` 连选）、`Enter` 立即播放当前焦点/选中曲目（与打字快速定位联动）、`Delete` 删除选中曲目、`Ctrl+A` 全选。
+3. **「千千选项」11 页完整设置与 `TTPlayer.xml` Key 规划**（保留原版命名与顺序，剔除「媒体库 / 网络连接 / 音效插件 / 系统关联」与底部相关链接，先搭好完整 UI 骨架与 XML 持久化字段供 M2 完善与 M3/M4 读取）：
+   - **关于**：原样参照原版/Sonic 文案，构建日期使用编译期 `__DATE__` 动态生成。
+   - **常规**：`start_minimized`（启动时最小化）、`minimize_to_tray`（最小化到托盘）、`close_to_tray`（关闭时最小化到托盘）、`always_on_top`（窗口总在最前）、`snap_windows`（吸附屏幕边缘）、`scroll_taskbar_title`（在任务栏滚动歌曲标题）、`scroll_info`（主面板滚动曲目信息）、`font_family`（全局界面字体）。
+   - **播放**：`auto_play_on_start`（启动时自动播放）、`fade_on_switch` / `fade_ms`（淡入淡出切歌与时长）、`buffer_ms`（播放缓冲毫秒）、`playback_speed`（变速 `0.5x~2.0x`）、`replay_gain_mode`（关闭/音轨/专辑）、`replay_gain_preamp`（防削波前级）。
+   - **快捷键**：`global_hotkeys_enabled` 与常用播放控制快捷键绑定。
+   - **视觉效果**：`visual.spectrum_bars`、峰值/下落速度等频谱与视觉参数。
+   - **播放列表**：`follow_cursor`、`auto_switch_list`、`dblclick_action`（双击播放/定位）、`skip_invalid`（自动跳过无效文件）。
+   - **歌词秀**：窗口歌词（`lyric.font_family`、`lyric.font_size`、`lyric.color_text`、`lyric.color_hilight`、`lyric.color_bg`、`lyric.line_space`、`lyric.align`、`lyric.karaoke`）、桌面歌词（`desklrc.font_family`、`desklrc.font_size`、`desklrc.color_text`、`desklrc.color_hilight`、`desklrc.outline`、`desklrc.two_lines`、`desklrc.locked`）、本地歌词搜索目录与多编码回退顺序（`lyric.search_dirs`、`lyric.encoding`）。
+   - **歌词搜索**：`lyric_search.auto`、`lyric_search.save_to_song_dir`（预留骨架，待接入 `WinHTTP`）。
+   - **音频设备**：`output_mode`、`output_device_id`。
+   - **皮肤**：`skin_path`（列表预览与套用切换）。
+   - **全屏显示**：`visual.starfield_fps`、全屏星空与歌词叠加参数。
 
 ## 10. M3 歌词时间轴与桌面窗口
 

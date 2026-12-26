@@ -114,12 +114,22 @@ static void classifyControl(std::wstring_view tag, SkinControlType& type_out, tt
   } else if (tag == L"set") {
     type_out = SkinControlType::Button;
     cmd_out = CommandId::Options;
-  } else if (tag == L"ontop" || tag == L"desklrc" || tag == L"enabled" ||
-             tag == L"profile" || tag == L"reset" || tag == L"title" ||
+  } else if (tag == L"enabled") {
+    type_out = SkinControlType::Button;
+    cmd_out = CommandId::EqEnable;
+  } else if (tag == L"reset") {
+    type_out = SkinControlType::Button;
+    cmd_out = CommandId::EqReset;
+  } else if (tag == L"profile") {
+    type_out = SkinControlType::Button;
+    cmd_out = CommandId::EqProfile;
+  } else if (tag.rfind(L"mode_", 0) == 0) {
+    type_out = SkinControlType::Button;
+    cmd_out = CommandId::CyclePlayMode;
+  } else if (tag == L"ontop" || tag == L"desklrc" || tag == L"title" ||
              tag == L"toolbar" || tag == L"list" || tag == L"settings" ||
              tag == L"kalaok" || tag == L"lines" || tag == L"lock" ||
-             tag == L"return" || tag == L"zoomin" || tag == L"zoomout" ||
-             tag.rfind(L"mode_", 0) == 0) {
+             tag == L"return" || tag == L"zoomin" || tag == L"zoomout") {
     type_out = SkinControlType::Button;
     cmd_out = CommandId::None;
   } else if (tag == L"progress") {

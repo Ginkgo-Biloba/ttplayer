@@ -1,0 +1,154 @@
+#pragma once
+
+#include "app/menu_icons.hpp"
+#include "app/player_config.hpp"
+#include "app/playlist_view.hpp"
+#include "app/skin_host.hpp"
+#include "audio/bass_engine.hpp"
+#include "playlist/playlist_model.hpp"
+#include "render/d2d_context.hpp"
+#include "render/skin_renderer.hpp"
+#include "skin/skin_model.hpp"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace tt::app {
+
+class PlayerApp final : public ISkinHostDelegate {
+public:
+  PlayerApp() = default;
+  ~PlayerApp() override;
+
+  int run(HINSTANCE instance_in, std::vector<std::filesystem::path> const& startup_files);
+
+private:
+  // ISkinHostDelegate
+  void onSkinCommand(
+      tt::core::CommandId cmd,
+      std::wstring const& tag,
+      float value,
+      bool is_preview,
+      SkinHost* sender) override;
+  void onSkinContextMenu(POINT screen_pt, SkinHost* sender) override;
+  void onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost* sender) override;
+  void onLedClick() override;
+  void onMainInfoDoubleClick() override;
+  void onMainBlankDoubleClick() override;
+  void onPowerSuspend() override;
+  void onPowerResume() override;
+  void onMainWindowActivated() override;
+  void onMainWindowClose() override;
+  void onAuxiliaryWindowClose(tt::skin::SkinWindowKind kind) override;
+  void onTimer(UINT_PTR timer_id) override;
+  void onPlaylistToolbarClick(int button_index, RECT button_screen_rect) override;
+  std::wstring getSkinTooltipText(std::wstring_view tag) override;
+  std::wstring getPlaylistRowTooltipText(int index) override;
+  std::vector<SkinHost*> const& getSkinSiblings() override;
+  int hitTestPlaylistList(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
+  void onPlaylistListClick(int list_index) override;
+  int hitTestPlaylistRow(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
+  void onPlaylistRowClick(int index, bool ctrl, bool shift) override;
+  void onPlaylistRowDoubleClick(int index) override;
+  void onPlaylistWheel(int delta_y, int view_height) override;
+  void onPlaylistScrollToRatio(float ratio_0_to_1, int view_height) override;
+  bool isPlaylistRowSelected(int index) override;
+  bool isOnPlaylistSplitter(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
+  void onPlaylistSplitterDrag(int new_left_width, int total_list_width) override;
+  void onPlaylistTrackDragMove(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
+  void onPlaylistTrackDragDrop(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
+  void onPlaylistTypeChar(wchar_t ch, int view_height) override;
+  void onPlaylistKeyDown(UINT vk, bool ctrl, bool shift, int view_height) override;
+  bool loadSkin(std::filesystem::path const& path);
+  bool loadDefaultSkin();
+  void applySkinModel(tt::skin::SkinModel model_in, std::wstring const& skin_label);
+  void layoutDefaultWindowPositions();
+  void syncConfigFromWindows();
+
+  void playTrackAt(std::uint64_t playlist_id, int index);
+  void playPauseToggle();
+  void stopPlayback();
+  void playNext(bool auto_advance);
+  void playPrev();
+  void openFilesDialog(bool replace_playlist);
+  void openFolderDialog();
+  void handleDroppedPaths(std::vector<std::filesystem::path> const& paths);
+
+  void handleControlCommand(
+      tt::core::CommandId cmd,
+      std::wstring const& tag,
+      float value,
+      bool is_preview,
+      SkinHost* sender);
+
+  void updateLiveState();
+  void showContextMenu(POINT screen_pt, SkinHost* sender);
+  void addTrayIcon();
+  void removeTrayIcon();
+  void handleTrayNotification(LPARAM lparam);
+
+  std::filesystem::path exeDirectory() const;
+  std::vector<std::filesystem::path> discoverSkinFiles() const;
+  void updateEqSlidersFromConfig();
+  void applyEqPreset(int profile_idx);
+  void applyAlphaPercent(int percent);
+  void applyTopmostForCurrentMode();
+  void scrollToActivePlaylistLastTrack();
+  void applyFontSettings();
+  void openOptionsDialog(HWND owner, int initial_page = 1);
+  void raiseVisibleSiblings();
+  void syncPlaylistScrollState();
+  void setPlayMode(tt::playlist::PlayMode mode);
+
+  static std::wstring playModeToTag(tt::playlist::PlayMode mode);
+
+  HINSTANCE instance = nullptr;
+  tt::render::GraphicsContext gfx;
+  tt::audio::BassEngine audio;
+  tt::playlist::PlaylistManager playlists;
+  PlaylistView playlist_view;
+  PlayerConfig config;
+  MenuIconCache menu_icons;
+
+  tt::skin::SkinArchive default_skin_archive;
+  tt::skin::SkinModel current_skin;
+  tt::render::SkinBitmapSet skin_bitmaps;
+  std::wstring current_skin_label;
+
+  SkinHost player_win;
+  SkinHost mini_win;
+  SkinHost playlist_win;
+  SkinHost eq_win;
+  std::vector<SkinHost*> all_windows;
+
+  std::uint64_t active_audio_gen = 0;
+  std::wstring current_track_title;
+  std::wstring current_taskbar_title;
+  std::wstring current_track_status;
+  int current_track_channels = 0;
+  int visual_mode = 1; // 0 = Off, 1 = Spectrum, 2 = AlbumCover
+  std::vector<std::wstring> info_items;
+  size_t info_item_index = 0;
+  int info_hold_ticks = 0;
+  float info_vertical_offset = 0.0f;
+  tt::audio::TimeUs current_duration_us = 0;
+  std::vector<float> spectrum_bins;
+  std::wstring type_ahead_buf;
+  ULONGLONG type_ahead_tick = 0;
+  int taskbar_scroll_ticks = 0;
+  size_t taskbar_scroll_offset = 0;
+  std::wstring last_taskbar_title;
+  bool tray_added = false;
+  UINT taskbar_created_msg = 0;
+
+  static constexpr UINT kMsgTrackEnded = WM_APP + 201;
+  static constexpr UINT kMsgAudioError = WM_APP + 202;
+  static constexpr UINT_PTR kTimerId = 1;
+};
+
+} // namespace tt::app

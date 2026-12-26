@@ -83,6 +83,9 @@ bool ViewerApp::initialize(HINSTANCE instance_in, std::filesystem::path const& i
   wc.lpfnWndProc = consoleWndProc;
   wc.hInstance = instance;
   wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(TT_IDR_APP_ICON));
+  wc.hIconSm = static_cast<HICON>(LoadImageW(
+      instance, MAKEINTRESOURCEW(TT_IDR_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
   wc.lpszClassName = detail::kConsoleClassName;
@@ -318,7 +321,7 @@ void ViewerApp::createConsoleWindow() {
   console_hwnd = CreateWindowExW(
       WS_EX_ACCEPTFILES,
       detail::kConsoleClassName,
-      L"SkinViewer \u63A7\u5236\u53F0 - \u5343\u5343\u9759\u542C",
+      L"SkinViewer 控制台 - 千千静听",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       CW_USEDEFAULT,
       CW_USEDEFAULT,
@@ -356,9 +359,9 @@ void ViewerApp::createConsoleWindow() {
 
   TCITEMW tci{};
   tci.mask = TCIF_TEXT;
-  tci.pszText = const_cast<LPWSTR>(L"\u76AE\u80A4\u4E0E\u9884\u89C8\u8BBE\u7F6E");
+  tci.pszText = const_cast<LPWSTR>(L"皮肤与预览设置");
   TabCtrl_InsertItem(tab_ctrl, 0, &tci);
-  tci.pszText = const_cast<LPWSTR>(L"\u5BFC\u5165\u8BCA\u65AD");
+  tci.pszText = const_cast<LPWSTR>(L"导入诊断");
   TabCtrl_InsertItem(tab_ctrl, 1, &tci);
 
   auto mkLabel = [&](wchar_t const* text) {
@@ -368,13 +371,13 @@ void ViewerApp::createConsoleWindow() {
     return CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP, 0, 0, 10, 10, console_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), instance, nullptr);
   };
 
-  label_skin = mkLabel(L"\u5F53\u524D\u76AE\u80A4:");
+  label_skin = mkLabel(L"当前皮肤:");
   skin_path_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_READONLY | ES_AUTOHSCROLL, 0, 0, 10, 10, console_hwnd, nullptr, instance, nullptr);
-  browse_btn = CreateWindowExW(0, L"BUTTON", L"\u6D4F\u89C8...", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10, console_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(detail::IdBrowse)), instance, nullptr);
+  browse_btn = CreateWindowExW(0, L"BUTTON", L"浏览...", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10, console_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(detail::IdBrowse)), instance, nullptr);
 
-  label_scale = mkLabel(L"\u6A21\u62DF\u7F29\u653E:");
+  label_scale = mkLabel(L"模拟缩放:");
   scale_combo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP, 0, 0, 10, 10, console_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(detail::IdScaleCombo)), instance, nullptr);
-  SendMessageW(scale_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u81EA\u52A8 (\u8DDF\u968F\u7CFB\u7EDF DPI)"));
+  SendMessageW(scale_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动 (跟随系统 DPI)"));
   SendMessageW(scale_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100% (1.0x)"));
   SendMessageW(scale_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"125% (1.25x)"));
   SendMessageW(scale_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"150% (1.5x)"));
@@ -382,22 +385,22 @@ void ViewerApp::createConsoleWindow() {
   SendMessageW(scale_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"300% (3.0x)"));
   SendMessageW(scale_combo, CB_SETCURSEL, 0, 0);
 
-  label_text = mkLabel(L"\u5360\u4F4D\u6587\u672C:");
+  label_text = mkLabel(L"占位文本:");
   text_combo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP, 0, 0, 10, 10, console_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(detail::IdTextCombo)), instance, nullptr);
-  SendMessageW(text_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u5E38\u89C4\u4E2D\u6587 (\u7B2C\u4E00\u9996 - \u6B4C\u624B)"));
-  SendMessageW(text_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u8D85\u957F\u6807\u9898\u7701\u7565\u53F7\u622A\u65AD\u6D4B\u8BD5"));
-  SendMessageW(text_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u4E2D\u65E5\u97E9\u82F1\u6DF7\u6392\u56DE\u9000\u6D4B\u8BD5"));
+  SendMessageW(text_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"常规中文 (第一首 - 歌手)"));
+  SendMessageW(text_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"超长标题省略号截断测试"));
+  SendMessageW(text_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中日韩英混排回退测试"));
   SendMessageW(text_combo, CB_SETCURSEL, 0, 0);
 
-  chk_hitboxes = mkCheck(L"\u663E\u793A\u63A7\u4EF6\u547D\u4E2D\u7EBF\u6846 (Hit-Test)", detail::IdChkHitBoxes);
+  chk_hitboxes = mkCheck(L"显示控件命中线框 (Hit-Test)", detail::IdChkHitBoxes);
 
-  label_windows = mkLabel(L"\u663E\u793A\u771F\u7A97\u53E3:");
-  chk_player = mkCheck(L"\u4E3B\u9762\u677F", detail::IdChkPlayer);
-  chk_playlist = mkCheck(L"\u64AD\u653E\u5217\u8868", detail::IdChkPlaylist);
-  chk_lyric = mkCheck(L"\u6B4C\u8BCD\u79C0", detail::IdChkLyric);
-  chk_eq = mkCheck(L"\u5747\u8861\u5668", detail::IdChkEq);
-  chk_mini = mkCheck(L"\u8FF7\u4F60\u6A21\u5F0F", detail::IdChkMini);
-  chk_deskbar = mkCheck(L"\u684C\u9762\u6B4C\u8BCD\u64CD\u4F5C\u680F", detail::IdChkDeskBar);
+  label_windows = mkLabel(L"显示真窗口:");
+  chk_player = mkCheck(L"主面板", detail::IdChkPlayer);
+  chk_playlist = mkCheck(L"播放列表", detail::IdChkPlaylist);
+  chk_lyric = mkCheck(L"歌词秀", detail::IdChkLyric);
+  chk_eq = mkCheck(L"均衡器", detail::IdChkEq);
+  chk_mini = mkCheck(L"迷你模式", detail::IdChkMini);
+  chk_deskbar = mkCheck(L"桌面歌词操作栏", detail::IdChkDeskBar);
 
   // Tab 1 control: Diagnostics
   diag_edit = CreateWindowExW(

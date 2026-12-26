@@ -1,0 +1,30 @@
+#pragma once
+
+#include "app/player_config.hpp"
+#include "audio/audio_types.hpp"
+#include "render/d2d_context.hpp"
+
+#include <windows.h>
+
+#include <filesystem>
+#include <functional>
+#include <vector>
+
+namespace tt::app {
+
+struct OptionsDialogParams {
+  HINSTANCE instance = nullptr;
+  HWND owner = nullptr;
+  PlayerConfig* config = nullptr;
+  tt::render::GraphicsContext* gfx = nullptr;
+  std::vector<tt::audio::AudioDeviceInfo> const* shared_devices = nullptr;
+  std::vector<tt::audio::AudioDeviceInfo> const* wasapi_devices = nullptr;
+  std::vector<std::filesystem::path> skin_files;
+  std::function<void(std::wstring const& skin_path)> on_apply_skin;
+  int initial_page = 1; // Default to "常规"
+};
+
+// Shows 11-page TTPlayer Options dialog (1:1 layout); returns true if user clicked 全部保存.
+bool showOptionsDialog(OptionsDialogParams const& params);
+
+} // namespace tt::app

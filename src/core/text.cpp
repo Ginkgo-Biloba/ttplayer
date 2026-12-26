@@ -2,15 +2,9 @@
 
 #include <windows.h>
 
-#include <mutex>
-#include <unordered_map>
-
 namespace tt::core {
 
 namespace detail {
-
-static std::mutex g_tr_mutex;
-static std::unordered_map<std::wstring, std::wstring> g_tr_table;
 
 static bool tryMultiByteToWide(UINT codepage, DWORD flags, std::string_view bytes, std::wstring& out) {
   if (bytes.empty()) {
@@ -190,28 +184,6 @@ DecodedText decodeBytes(std::string_view bytes, TextEncoding hint) {
       break;
   }
   return result;
-}
-
-std::wstring tr(std::wstring_view key, std::wstring_view fallback) {
-  std::lock_guard<std::mutex> lock(detail::g_tr_mutex);
-  if (detail::g_tr_table.empty())
-    return std::wstring(fallback);
-  auto const it = detail::g_tr_table.find(std::wstring(key));
-  if (it != detail::g_tr_table.end())
-    return it->second;
-  return std::wstring(fallback);
-}
-
-void setTranslationTable(std::vector<std::pair<std::wstring, std::wstring>> entries) {
-  std::lock_guard<std::mutex> lock(detail::g_tr_mutex);
-  detail::g_tr_table.clear();
-  for (auto& entry : entries)
-    detail::g_tr_table.emplace(std::move(entry.first), std::move(entry.second));
-}
-
-void clearTranslationTable() {
-  std::lock_guard<std::mutex> lock(detail::g_tr_mutex);
-  detail::g_tr_table.clear();
 }
 
 std::wstring formatIndexed(std::wstring_view pattern, std::vector<std::wstring_view> const& args) {

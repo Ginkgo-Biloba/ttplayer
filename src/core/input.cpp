@@ -131,6 +131,15 @@ void SliderController::setCommitOnRelease(bool commit_on_releasein) {
   commit_on_release = commit_on_releasein;
 }
 
+void SliderController::setVertical(bool vertical_in, float thumb_extent_in) {
+  vertical = vertical_in;
+  thumb_extent = std::max(0.0f, thumb_extent_in);
+}
+
+bool SliderController::isVertical() const {
+  return vertical;
+}
+
 void SliderController::setEnabled(bool enabled_in) {
   if (!enabled_in) {
     control_state = ControlState::Disabled;
@@ -161,9 +170,19 @@ float SliderController::value() const {
 }
 
 float SliderController::ratioFromPoint(PointF pt) const {
+  if (vertical) {
+    if (rect.height <= 0)
+      return 0.0f;
+    float const half_thumb = thumb_extent * 0.5f;
+    float const span = std::max(1.0f, static_cast<float>(rect.height) - thumb_extent);
+    float const raw = ((static_cast<float>(rect.bottom()) - half_thumb) - pt.y) / span;
+    return std::clamp(raw, 0.0f, 1.0f);
+  }
   if (rect.width <= 0)
     return 0.0f;
-  float const raw = (pt.x - static_cast<float>(rect.x)) / static_cast<float>(rect.width);
+  float const half_thumb = thumb_extent * 0.5f;
+  float const span = std::max(1.0f, static_cast<float>(rect.width) - thumb_extent);
+  float const raw = (pt.x - (static_cast<float>(rect.left()) + half_thumb)) / span;
   return std::clamp(raw, 0.0f, 1.0f);
 }
 

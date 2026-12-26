@@ -43,12 +43,16 @@ enum class CommandId {
   ToggleEqualizer,
   ToggleLyrics,
   ToggleMiniMode,
+  CyclePlayMode,
   Minimize,
   Close,
   Options,
   Seek,
   Volume,
-  EqBand
+  EqBand,
+  EqEnable,
+  EqReset,
+  EqProfile
 };
 
 struct ActionEvent {
@@ -92,6 +96,8 @@ public:
   void setCommand(CommandId command_in);
   CommandId command() const;
   void setCommitOnRelease(bool commit_on_release_in);
+  void setVertical(bool vertical_in, float thumb_extent_in = 0.0f);
+  bool isVertical() const;
 
   void setEnabled(bool enabled_in);
   bool enabled() const;
@@ -113,6 +119,8 @@ private:
   float drag_start_value = 0.0f;
   int param = 0;
   bool commit_on_release = true;
+  bool vertical = false;
+  float thumb_extent = 0.0f;
   bool captured = false;
 };
 

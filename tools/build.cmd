@@ -23,7 +23,9 @@ if errorlevel 1 exit /b 1
 "%CTEST_EXE%" --test-dir "%BUILD_DIR%" --output-on-failure
 if errorlevel 1 exit /b 1
 
+taskkill /F /IM TTPlayer.exe >nul 2>&1
 taskkill /F /IM SkinViewer.exe >nul 2>&1
+taskkill /F /IM AudioTest.exe >nul 2>&1
 "%CMAKE_EXE%" --install "%BUILD_DIR%"
 if errorlevel 1 exit /b 1
 

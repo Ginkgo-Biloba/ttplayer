@@ -16,6 +16,7 @@ add_compile_definitions(
 )
 
 set(TT_3RDPARTY_INCLUDE "C:/appdata/3rdparty/x64-include")
+set(TT_3RDPARTY_LIB "C:/appdata/3rdparty/x64-lib")
 
 # Third-party C/C++ sources compiled without strict project warnings
 add_library(tt_thirdparty STATIC
@@ -74,12 +75,47 @@ add_library(future_render STATIC
 tt_configure_target(future_render)
 target_link_libraries(future_render PUBLIC future_skin future_win d3d11 dxgi d2d1 dwrite shlwapi)
 
+# Audio engine (BASS + BASS_FX + BASSWASAPI + TagLib)
+add_library(future_audio STATIC
+  src/audio/tag_reader.cpp
+  src/audio/bass_engine.cpp
+)
+tt_configure_target(future_audio)
+target_include_directories(future_audio PRIVATE "${TT_3RDPARTY_INCLUDE}")
+target_link_libraries(future_audio PUBLIC
+  future_core
+  "${TT_3RDPARTY_LIB}/bass.lib"
+  "${TT_3RDPARTY_LIB}/bass_fx.lib"
+  "${TT_3RDPARTY_LIB}/basswasapi.lib"
+  $<$<CONFIG:Debug>:${TT_3RDPARTY_LIB}/tagd.lib>
+  $<$<NOT:$<CONFIG:Debug>>:${TT_3RDPARTY_LIB}/tag.lib>
+)
+
+# Playlist model, CUE parser, M3U8 and XML persistence
+add_library(future_playlist STATIC
+  src/playlist/cue_parser.cpp
+  src/playlist/playlist_model.cpp
+)
+tt_configure_target(future_playlist)
+target_link_libraries(future_playlist PUBLIC future_audio future_core)
+
 # Development-only D2D SVG -> PNG debug tool
 add_executable(SvgDump
   tools/svg_dump.cpp
 )
 tt_configure_target(SvgDump)
 target_link_libraries(SvgDump PRIVATE future_render future_win future_core ole32)
+
+# Development-only BASS audio engine GUI test bench
+add_executable(AudioTest WIN32
+  tools/audio_test.cpp
+  tools/AudioTest.rc
+)
+tt_configure_target(AudioTest)
+target_link_libraries(AudioTest PRIVATE future_playlist future_audio future_win future_core user32 gdi32 comctl32 shell32 ole32)
+if(MSVC)
+  target_link_options(AudioTest PRIVATE /MANIFEST:NO)
+endif()
 
 # SkinViewer executable (M1 entry)
 add_executable(SkinViewer WIN32
@@ -94,8 +130,26 @@ if(MSVC)
   target_link_options(SkinViewer PRIVATE /MANIFEST:NO)
 endif()
 
+# Main TTPlayer executable (M2+)
+add_executable(TTPlayer WIN32
+  src/app/main.cpp
+  src/app/player_app.cpp
+  src/app/player_config.cpp
+  src/app/playlist_view.cpp
+  src/app/menu_icons.cpp
+  src/app/skin_host.cpp
+  src/app/dialogs.cpp
+  src/app/options_dialog.cpp
+  src/app/TTPlayer.rc
+)
+tt_configure_target(TTPlayer)
+target_link_libraries(TTPlayer PRIVATE future_playlist future_audio future_render future_skin future_win future_core user32 gdi32 comctl32 comdlg32 shell32 ole32)
+if(MSVC)
+  target_link_options(TTPlayer PRIVATE /MANIFEST:NO)
+endif()
+
 # Install rules
-install(TARGETS SkinViewer RUNTIME DESTINATION .)
+install(TARGETS TTPlayer SkinViewer AudioTest SvgDump RUNTIME DESTINATION .)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Skin/" DESTINATION Skin)
 
 # Unit tests
@@ -115,3 +169,8 @@ add_executable(skin_loader_test tests/skin_loader_test.cpp)
 tt_configure_target(skin_loader_test)
 target_link_libraries(skin_loader_test PRIVATE future_skin future_core)
 add_test(NAME skin_loader COMMAND skin_loader_test)
+
+add_executable(audio_playlist_test tests/audio_playlist_test.cpp)
+tt_configure_target(audio_playlist_test)
+target_link_libraries(audio_playlist_test PRIVATE future_playlist future_audio future_core)
+add_test(NAME audio_playlist COMMAND audio_playlist_test)

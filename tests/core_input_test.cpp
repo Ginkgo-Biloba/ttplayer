@@ -81,8 +81,7 @@ static void testTextAndI18n() {
   auto const d2 = tt::core::decodeBytes(gbk_bytes);
   check(!d2.had_bom && d2.detected == tt::core::TextEncoding::Gbk && d2.text == L"\u4E2D\u6587");
 
-  // Tr and formatIndexed
-  check(tt::core::tr(L"msg.missing", L"\u539F\u59CB") == L"\u539F\u59CB");
+  // formatIndexed
   auto const formatted = tt::core::formatIndexed(L"{1} \u4E2D\u7684 {0}", {L"1", L"10"});
   check(formatted == L"10 \u4E2D\u7684 1");
 

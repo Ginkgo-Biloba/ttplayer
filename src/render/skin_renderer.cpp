@@ -1,4 +1,6 @@
 #include "render/skin_renderer.hpp"
+#include "core/fonts.hpp"
+#include "core/text.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -165,11 +167,11 @@ static wchar_t const* sampleTextForTag(std::wstring_view tag, SampleTextMode mod
 
   switch (mode) {
     case SampleTextMode::Normal:
-      return L"\u7B2C\u4E00\u9996 - \u6B4C\u624B";
+      return L"第一首 - 歌手";
     case SampleTextMode::LongTitle:
-      return L"\u8D85\u957F\u6807\u9898\u6D4B\u8BD5\uFF1A\u5343\u5343\u9759\u542C\u9AD8\u5206\u5C4F\u6392\u7248\u4E0E\u7701\u7565\u53F7\u622A\u65AD\u6F14\u793A (320kbps MP3)";
+      return L"超长标题测试：千千静听高分屏排版与省略号截断演示 (320kbps MP3)";
     case SampleTextMode::CjkMixed:
-      return L"\u5343\u5343\u9759\u807D / \u3042\u3044\u3046\u3048\u304A / \uD55C\uAE00 / English Mix";
+      return L"千千靜聽 / あいうえお / 한글 / English Mix";
   }
   return L"TTPlayer";
 }
@@ -181,7 +183,15 @@ void SkinBitmapSet::clear() {
 }
 
 void SkinBitmapSet::loadFromModel(tt::skin::SkinModel const& model) {
+  auto icon_it = entries.find(L"__APP_ICON__");
+  std::optional<Entry> preserved_icon;
+  if (icon_it != entries.end())
+    preserved_icon = std::move(icon_it->second);
+
   entries.clear();
+  if (preserved_icon)
+    entries.emplace(L"__APP_ICON__", std::move(*preserved_icon));
+
   for (auto const& kv : model.images) {
     tt::win::DecodedBitmap decoded;
     if (tt::win::decodeImageFromMemory(
@@ -194,6 +204,70 @@ void SkinBitmapSet::loadFromModel(tt::skin::SkinModel const& model) {
       entries.emplace(kv.first, std::move(entry));
     }
   }
+}
+
+void SkinBitmapSet::loadAppIcon(HINSTANCE instance, UINT resource_id) {
+  if (!instance)
+    return;
+  HICON hicon = static_cast<HICON>(LoadImageW(
+      instance, MAKEINTRESOURCEW(resource_id), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+  if (!hicon)
+    return;
+
+  ICONINFO ii{};
+  if (GetIconInfo(hicon, &ii)) {
+    BITMAP bm{};
+    if (ii.hbmColor && GetObjectW(ii.hbmColor, sizeof(bm), &bm) == sizeof(bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
+      int const w = bm.bmWidth;
+      int const h = bm.bmHeight;
+      BITMAPINFO bmi{};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = w;
+      bmi.bmiHeader.biHeight = -h;
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+
+      std::vector<std::uint8_t> pixels(static_cast<size_t>(w * h * 4), 0);
+      HDC hdc = GetDC(nullptr);
+      GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(h), pixels.data(), &bmi, DIB_RGB_COLORS);
+      ReleaseDC(nullptr, hdc);
+
+      for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        std::uint8_t const a = pixels[i + 3];
+        if (a < 255) {
+          pixels[i + 0] = static_cast<std::uint8_t>((pixels[i + 0] * a + 127) / 255);
+          pixels[i + 1] = static_cast<std::uint8_t>((pixels[i + 1] * a + 127) / 255);
+          pixels[i + 2] = static_cast<std::uint8_t>((pixels[i + 2] * a + 127) / 255);
+        }
+      }
+
+      Entry entry;
+      entry.decoded.width = w;
+      entry.decoded.height = h;
+      entry.decoded.stride = w * 4;
+      entry.decoded.has_alpha = true;
+      entry.decoded.pixels = std::move(pixels);
+      entries[L"__APP_ICON__"] = std::move(entry);
+    }
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+  }
+  DestroyIcon(hicon);
+}
+
+void SkinBitmapSet::setDynamicBitmap(std::wstring const& name, tt::win::DecodedBitmap decoded) {
+  if (decoded.width <= 0 || decoded.height <= 0 || decoded.pixels.empty()) {
+    entries.erase(name);
+    return;
+  }
+  Entry entry;
+  entry.decoded = std::move(decoded);
+  entries[name] = std::move(entry);
+}
+
+void SkinBitmapSet::clearDynamicBitmap(std::wstring const& name) {
+  entries.erase(name);
 }
 
 ID2D1Bitmap* SkinBitmapSet::getBitmap(ID2D1RenderTarget* rt, std::wstring const& name) {
@@ -260,7 +334,9 @@ void SkinRenderer::drawSkinWindow(
   rt->SetTransform(D2D1::Matrix3x2F::Scale(total_scale, total_scale));
   rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
-  tt::core::SizeI const design_sz = resolveDesignSize(win, bitmaps);
+  tt::core::SizeI design_sz = resolveDesignSize(win, bitmaps);
+  if (state.override_design_size.width > 0 && state.override_design_size.height > 0)
+    design_sz = state.override_design_size;
   tt::core::RectI const dst_full{0, 0, design_sz.width, design_sz.height};
 
   // 1. Background image (or 9-patch if resize_rect is defined)
@@ -308,7 +384,14 @@ void SkinRenderer::drawSkinWindow(
         continue;
       if (ctrl.tag == L"play" && state.is_playing)
         continue;
-      if (ctrl.tag.rfind(L"mode_", 0) == 0 && ctrl.tag != L"mode_random")
+      if (state.use_live_data) {
+        if (ctrl.tag == L"mute" && state.is_muted)
+          continue;
+        if (ctrl.tag == L"unmute" && !state.is_muted)
+          continue;
+      }
+      std::wstring const& mode_tag = state.use_live_data ? state.active_play_mode_tag : std::wstring(L"mode_random");
+      if (ctrl.tag.rfind(L"mode_", 0) == 0 && ctrl.tag != mode_tag)
         continue;
 
       tt::core::ControlState st = tt::core::ControlState::Normal;
@@ -384,14 +467,27 @@ void SkinRenderer::drawSkinWindow(
       }
     } else if (ctrl.type == tt::skin::SkinControlType::Led) {
       ID2D1Bitmap* bmp = bitmaps.getBitmap(rt, ctrl.image);
-      detail::drawLedTime(rt, bmp, ctrl.bounds, L"00:02", ctrl.align);
+      std::wstring const& led_str = state.use_live_data ? state.led_text : std::wstring(L"00:02");
+      detail::drawLedTime(rt, bmp, ctrl.bounds, led_str, ctrl.align);
     } else if (ctrl.type == tt::skin::SkinControlType::Icon) {
-      if (ID2D1Bitmap* icon_bmp = bitmaps.getBitmap(rt, ctrl.image))
-        rt->DrawBitmap(icon_bmp, detail::toD2DRect(ctrl.bounds), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      ID2D1Bitmap* icon_bmp = ctrl.image.empty() ? nullptr : bitmaps.getBitmap(rt, ctrl.image);
+      if (!icon_bmp)
+        icon_bmp = bitmaps.getBitmap(rt, L"__APP_ICON__");
+      if (icon_bmp)
+        rt->DrawBitmap(icon_bmp, detail::toD2DRect(ctrl.bounds), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else if (ctrl.type == tt::skin::SkinControlType::Text && dwrite) {
       tt::win::ComPtr<IDWriteTextFormat> fmt;
-      wchar_t const* font_name = ctrl.font.empty() ? L"Microsoft YaHei UI" : ctrl.font.c_str();
-      float const font_sz = ctrl.font_size > 0 ? static_cast<float>(ctrl.font_size) : 12.0f;
+      std::wstring_view raw_font = !state.ui_font_family.empty()
+          ? std::wstring_view(state.ui_font_family)
+          : std::wstring_view(ctrl.font);
+      std::vector<std::wstring> const families = tt::core::parseFontFamilyList(raw_font);
+      wchar_t const* font_name = families.empty() ? L"" : families.front().c_str();
+      float const raw_sz = ctrl.font_size > 0 ? static_cast<float>(ctrl.font_size) : 12.0f;
+      // Skin XML font_size follows Win32 GDI positive lfHeight (cell height), which is ~20% smaller in em-size.
+      float font_sz = raw_sz * 0.80f;
+      if (ctrl.bounds.height > 0)
+        font_sz = std::min(font_sz, static_cast<float>(ctrl.bounds.height) * 0.86f);
+      font_sz = std::max(8.0f, font_sz);
       if (SUCCEEDED(dwrite->CreateTextFormat(
               font_name,
               nullptr,
@@ -399,7 +495,7 @@ void SkinRenderer::drawSkinWindow(
               DWRITE_FONT_STYLE_NORMAL,
               DWRITE_FONT_STRETCH_NORMAL,
               font_sz,
-              L"",
+              L"zh-CN",
               &fmt))) {
         if (ctrl.align == L"right")
           fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -413,27 +509,135 @@ void SkinRenderer::drawSkinWindow(
         DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         fmt->SetTrimming(&trimming, ellipsis.Get());
 
+        tt::win::ComPtr<IDWriteFontFallbackBuilder> fb_builder;
+        if (SUCCEEDED(dwrite->CreateFontFallbackBuilder(&fb_builder)) && fb_builder) {
+          static DWRITE_UNICODE_RANGE const kAllRange{0x0000, 0x10FFFF};
+          if (families.size() > 1) {
+            std::vector<wchar_t const*> custom_ptrs;
+            custom_ptrs.reserve(families.size());
+            for (auto const& f : families)
+              custom_ptrs.push_back(f.c_str());
+            fb_builder->AddMapping(
+                &kAllRange, 1,
+                custom_ptrs.data(),
+                static_cast<UINT32>(custom_ptrs.size()));
+          }
+          fb_builder->AddMapping(
+              &kAllRange, 1,
+              const_cast<wchar_t const**>(tt::core::kDefaultFontChain),
+              static_cast<UINT32>(tt::core::kDefaultFontChainCount));
+          tt::win::ComPtr<IDWriteFontFallback> sys_fb;
+          if (SUCCEEDED(dwrite->GetSystemFontFallback(&sys_fb)) && sys_fb)
+            fb_builder->AddMappings(sys_fb.Get());
+          tt::win::ComPtr<IDWriteFontFallback> fb;
+          tt::win::ComPtr<IDWriteTextFormat1> fmt1;
+          if (SUCCEEDED(fb_builder->CreateFontFallback(&fb)) && fb &&
+              SUCCEEDED(fmt.As(&fmt1)) && fmt1) {
+            fmt1->SetFontFallback(fb.Get());
+          }
+        }
+
         tt::win::ComPtr<ID2D1SolidColorBrush> brush;
         rt->CreateSolidColorBrush(detail::argbToD2DColor(ctrl.color, 1.0f), &brush);
-        wchar_t const* sample = detail::sampleTextForTag(ctrl.tag, state.text_mode);
-        if (brush)
-          rt->DrawText(sample, static_cast<UINT32>(wcslen(sample)), fmt.Get(), detail::toD2DRect(ctrl.bounds), brush.Get());
+        wchar_t const* text_ptr = nullptr;
+        if (state.use_live_data) {
+          if (ctrl.tag == L"info")
+            text_ptr = state.live_info_text.c_str();
+          else if (ctrl.tag == L"status")
+            text_ptr = state.live_status_text.c_str();
+          else if (ctrl.tag == L"stereo")
+            text_ptr = state.live_stereo_text.c_str();
+          else
+            text_ptr = detail::sampleTextForTag(ctrl.tag, state.text_mode);
+        } else {
+          text_ptr = detail::sampleTextForTag(ctrl.tag, state.text_mode);
+        }
+        if (brush && text_ptr && *text_ptr != L'\0') {
+          D2D1_RECT_F const box = detail::toD2DRect(ctrl.bounds);
+          if (state.use_live_data && ctrl.tag == L"info") {
+            float const box_h = box.bottom - box.top;
+            float const box_w = box.right - box.left;
+            float const voff = std::clamp(state.info_vertical_offset_px, 0.0f, box_h);
+            if (voff > 0.01f && !state.live_info_next_text.empty()) {
+              rt->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_ALIASED);
+              D2D1_RECT_F cur_box = D2D1::RectF(box.left, box.top - voff, box.right, box.bottom - voff);
+              D2D1_RECT_F nxt_box = D2D1::RectF(box.left, box.top + box_h - voff, box.right, box.bottom + box_h - voff);
+              rt->DrawText(text_ptr, static_cast<UINT32>(wcslen(text_ptr)), fmt.Get(), cur_box, brush.Get());
+              rt->DrawText(state.live_info_next_text.c_str(), static_cast<UINT32>(state.live_info_next_text.size()), fmt.Get(), nxt_box, brush.Get());
+              rt->PopAxisAlignedClip();
+            } else {
+              UINT32 const len = static_cast<UINT32>(wcslen(text_ptr));
+              tt::win::ComPtr<IDWriteTextLayout> layout;
+              if (SUCCEEDED(dwrite->CreateTextLayout(text_ptr, len, fmt.Get(), 4096.0f, box_h, &layout)) && layout) {
+                DWRITE_TEXT_METRICS tm{};
+                layout->GetMetrics(&tm);
+                if (tm.width > box_w + 2.0f) {
+                  float const gap = 36.0f;
+                  float const cycle = tm.width + gap;
+                  float const off = std::fmod(std::max(0.0f, state.info_scroll_px), cycle);
+                  rt->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_ALIASED);
+                  rt->DrawTextLayout(D2D1::Point2F(box.left - off, box.top), layout.Get(), brush.Get());
+                  rt->DrawTextLayout(D2D1::Point2F(box.left - off + cycle, box.top), layout.Get(), brush.Get());
+                  rt->PopAxisAlignedClip();
+                } else {
+                  rt->DrawText(text_ptr, len, fmt.Get(), box, brush.Get());
+                }
+              } else {
+                rt->DrawText(text_ptr, len, fmt.Get(), box, brush.Get());
+              }
+            }
+          } else {
+            rt->DrawText(text_ptr, static_cast<UINT32>(wcslen(text_ptr)), fmt.Get(), box, brush.Get());
+          }
+        }
       }
     } else if (ctrl.type == tt::skin::SkinControlType::Visual) {
+      if (state.use_live_data && state.visual_mode == 0)
+        continue; // Visual off
+      if (state.use_live_data && state.visual_mode == 2) {
+        if (ID2D1Bitmap* cov = bitmaps.getBitmap(rt, L"__LIVE_COVER__")) {
+          D2D1_SIZE_F const csz = cov->GetSize();
+          float const bw = static_cast<float>(ctrl.bounds.width);
+          float const bh = static_cast<float>(ctrl.bounds.height);
+          float const sc = std::min(bw / std::max(1.0f, csz.width), bh / std::max(1.0f, csz.height));
+          float const dw = csz.width * sc;
+          float const dh = csz.height * sc;
+          float const dx = static_cast<float>(ctrl.bounds.x) + (bw - dw) * 0.5f;
+          float const dy = static_cast<float>(ctrl.bounds.y) + (bh - dh) * 0.5f;
+          rt->DrawBitmap(cov, D2D1::RectF(dx, dy, dx + dw, dy + dh), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        continue;
+      }
       tt::win::ComPtr<ID2D1SolidColorBrush> brush;
-      rt->CreateSolidColorBrush(D2D1::ColorF(0.25f, 0.85f, 0.95f, 0.8f), &brush);
+      rt->CreateSolidColorBrush(D2D1::ColorF(0.25f, 0.85f, 0.95f, 0.85f), &brush);
       if (brush) {
-        int const bars = 12;
-        float const bw = static_cast<float>(ctrl.bounds.width) / static_cast<float>(bars);
-        for (int i = 0; i < bars; ++i) {
-          float const ratio = 0.25f + 0.65f * static_cast<float>((i * 7 + 3) % 10) / 10.0f;
-          float const bh = static_cast<float>(ctrl.bounds.height) * ratio;
-          D2D1_RECT_F const r = D2D1::RectF(
-              static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i) + 1.0f,
-              static_cast<float>(ctrl.bounds.bottom()) - bh,
-              static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i + 1) - 1.0f,
-              static_cast<float>(ctrl.bounds.bottom()));
-          rt->FillRectangle(r, brush.Get());
+        if (state.use_live_data) {
+          int const bars = state.spectrum_bins.empty() ? 24 : static_cast<int>(state.spectrum_bins.size());
+          float const bw = static_cast<float>(ctrl.bounds.width) / static_cast<float>(std::max(1, bars));
+          for (int i = 0; i < bars; ++i) {
+            float const ratio = state.spectrum_bins.empty() ? 0.02f : std::clamp(state.spectrum_bins[static_cast<size_t>(i)], 0.02f, 1.0f);
+            float const bh = static_cast<float>(ctrl.bounds.height) * ratio;
+            D2D1_RECT_F const r = D2D1::RectF(
+                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i) + 0.5f,
+                static_cast<float>(ctrl.bounds.bottom()) - bh,
+                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i + 1) - 0.5f,
+                static_cast<float>(ctrl.bounds.bottom()));
+            if (r.right > r.left)
+              rt->FillRectangle(r, brush.Get());
+          }
+        } else {
+          int const bars = 12;
+          float const bw = static_cast<float>(ctrl.bounds.width) / static_cast<float>(bars);
+          for (int i = 0; i < bars; ++i) {
+            float const ratio = 0.25f + 0.65f * static_cast<float>((i * 7 + 3) % 10) / 10.0f;
+            float const bh = static_cast<float>(ctrl.bounds.height) * ratio;
+            D2D1_RECT_F const r = D2D1::RectF(
+                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i) + 1.0f,
+                static_cast<float>(ctrl.bounds.bottom()) - bh,
+                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i + 1) - 1.0f,
+                static_cast<float>(ctrl.bounds.bottom()));
+            rt->FillRectangle(r, brush.Get());
+          }
         }
       }
     } else if (ctrl.type == tt::skin::SkinControlType::PlaylistArea) {
@@ -470,29 +674,42 @@ void SkinRenderer::drawSkinWindow(
           D2D1_SIZE_F const bsz = sb_btn->GetSize();
           float const bw = bsz.width / 3.0f;
           float const bh = bsz.height / 2.0f;
-          D2D1_RECT_F const src_up = D2D1::RectF(0.0f, 0.0f, bw, bh);
-          D2D1_RECT_F const src_dn = D2D1::RectF(0.0f, bh, bw, bsz.height);
+          int const up_f = std::clamp(state.playlist_sb_up_frame, 0, 2);
+          int const dn_f = std::clamp(state.playlist_sb_down_frame, 0, 2);
+          D2D1_RECT_F const src_up = D2D1::RectF(bw * static_cast<float>(up_f), 0.0f, bw * static_cast<float>(up_f + 1), bh);
+          D2D1_RECT_F const src_dn = D2D1::RectF(bw * static_cast<float>(dn_f), bh, bw * static_cast<float>(dn_f + 1), bsz.height);
           rt->DrawBitmap(sb_btn, D2D1::RectF(sb_x, sb_y, sb_x + bw, sb_y + bh), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_up);
           rt->DrawBitmap(sb_btn, D2D1::RectF(sb_x, sb_y + sb_h - bh, sb_x + bw, sb_y + sb_h), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_dn);
         }
+        float const arrow_h = sb_btn ? (sb_btn->GetSize().height / 2.0f) : 14.0f;
         if (sb_thumb) {
           D2D1_SIZE_F const tsz = sb_thumb->GetSize();
           float const tw = tsz.width / 3.0f;
-          float const th = std::min(tsz.height, std::max(12.0f, sb_h * 0.4f));
-          D2D1_RECT_F const src_t = D2D1::RectF(0.0f, 0.0f, tw, tsz.height);
-          rt->DrawBitmap(sb_thumb, D2D1::RectF(sb_x, sb_y + 16.0f, sb_x + tw, sb_y + 16.0f + th), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_t);
+          float const track_h = std::max(0.0f, sb_h - arrow_h * 2.0f);
+          float const th = state.use_live_data
+              ? std::clamp(track_h * state.playlist_thumb_ratio, std::min(tsz.height, std::max(14.0f, track_h * 0.2f)), std::max(14.0f, track_h))
+              : std::min(tsz.height, std::max(12.0f, sb_h * 0.4f));
+          float const travel = std::max(0.0f, track_h - th);
+          float const ty = sb_y + arrow_h + (state.use_live_data ? travel * std::clamp(state.playlist_scroll_ratio, 0.0f, 1.0f) : 0.0f);
+          int const tf = std::clamp(state.playlist_sb_thumb_frame, 0, 2);
+          D2D1_RECT_F const src_t = D2D1::RectF(tw * static_cast<float>(tf), 0.0f, tw * static_cast<float>(tf + 1), tsz.height);
+          rt->DrawBitmap(sb_thumb, D2D1::RectF(sb_x, ty, sb_x + tw, ty + th), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_t);
         }
       }
 
-      if (dwrite && text_brush) {
+      if (state.use_live_data && state.custom_playlist_draw) {
+        tt::core::RectI list_bounds = ctrl.bounds;
+        list_bounds.width = std::max(0, ctrl.bounds.width - sb_w);
+        state.custom_playlist_draw(rt, dwrite, ctrl.bounds, list_bounds, sb_w);
+      } else if (dwrite && text_brush) {
         tt::win::ComPtr<IDWriteTextFormat> fmt;
         if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"", &fmt))) {
           fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
           fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
           wchar_t const* rows[] = {
-            L"1. \u7B2C\u4E00\u9996 - \u6B4C\u624B        03:45",
+            L"1. 第一首 - 歌手        03:45",
             detail::sampleTextForTag(L"info", state.text_mode),
-            L"3. \u5343\u5343\u9759\u542C (Sample)    04:12"
+            L"3. 千千静听 (Sample)    04:12"
           };
           float const row_h = 18.0f;
           for (int r = 0; r < 3; ++r) {
@@ -529,9 +746,9 @@ void SkinRenderer::drawSkinWindow(
           fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
           fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
           wchar_t const* lines[] = {
-            L"\u5343\u5343\u9759\u542C \u6B4C\u8BCD\u9884\u89C8",
+            L"千千静听 歌词预览",
             detail::sampleTextForTag(L"info", state.text_mode),
-            L"\u97F3\u4E50\u968F\u5FC3\u542C"
+            L"音乐随心听"
           };
           float const line_h = 22.0f;
           float const cy = static_cast<float>(ctrl.bounds.top()) + (static_cast<float>(ctrl.bounds.height) - line_h * 3.0f) * 0.5f;
