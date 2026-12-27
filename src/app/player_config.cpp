@@ -69,6 +69,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
         muted = p.attribute("Mute").as_int(0) != 0;
         volume = std::clamp(p.attribute("Volume").as_float(80.0f) / 100.0f, 0.0f, 1.0f);
         countdown_time = p.attribute("ShowElapsedTime").as_int(1) == 0;
+        active_playlist_index = std::max(0, p.attribute("ActiveList").as_int(0));
+        play_mode = std::clamp(p.attribute("PlayMode").as_int(3), 0, 4);
       }
       if (auto g = legacy.child("General"))
       {
@@ -84,6 +86,23 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
         int const slide_raw = g.attribute("TitleSlideInterval").as_int(65541);
         title_slide_enabled = (slide_raw & 0x10000) != 0;
         title_slide_sec = std::clamp(slide_raw & 0xFFFF, 1, 60);
+      }
+      if (auto pl = legacy.child("Playlist"))
+      {
+        enable_drag_drop = pl.attribute("EnableDragDrop").as_int(1) != 0;
+        disable_delete_file = pl.attribute("DisableDelFile").as_int(0) != 0;
+        skip_invalid = pl.attribute("IgnoreBadFiles").as_int(1) != 0;
+        item_tips = pl.attribute("ItemTips").as_int(1) != 0;
+        read_info_mode = std::clamp(pl.attribute("ReadInfoMode").as_int(0), 0, 2);
+        save_tags = pl.attribute("SaveTags").as_int(1) != 0;
+        title_number = pl.attribute("TitleNumber").as_int(1) != 0;
+        tag_format = pl.attribute("TagFormat").as_int(1) != 0;
+        std::wstring const tf = tt::core::utf8ToWide(pl.attribute("TagTitleFormat").as_string());
+        if (!tf.empty())
+          tag_title_format = tf;
+        std::wstring const df = tt::core::utf8ToWide(pl.attribute("DefTitleFormat").as_string());
+        if (!df.empty())
+          default_title_format = df;
       }
       return true;
     }
@@ -115,6 +134,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     menu_bar_playlist = ui.attribute("menu_bar_playlist").as_bool(false);
     snap_windows = ui.attribute("snap_windows").as_bool(true);
     snap_px = std::clamp(ui.attribute("snap_px").as_int(10), 0, 50);
+    ui_theme = std::clamp(ui.attribute("ui_theme").as_int(0), 0, 2);
     ui_scale_percent = std::clamp(ui.attribute("ui_scale_percent").as_int(0), 0, 400);
     scroll_taskbar_title = ui.attribute("scroll_taskbar_title").as_bool(true);
     title_slide_enabled = ui.attribute("title_slide_enabled").as_bool(true);
@@ -122,7 +142,21 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     cmdline_clear_playlist = ui.attribute("cmdline_clear_playlist").as_bool(false);
     cmdline_target_list = tt::core::utf8ToWide(ui.attribute("cmdline_target_list").as_string());
     dblclick_play = ui.attribute("dblclick_play").as_bool(true);
+    enable_drag_drop = ui.attribute("enable_drag_drop").as_bool(true);
+    disable_delete_file = ui.attribute("disable_delete_file").as_bool(false);
     skip_invalid = ui.attribute("skip_invalid").as_bool(true);
+    item_tips = ui.attribute("item_tips").as_bool(true);
+    read_info_mode = std::clamp(ui.attribute("read_info_mode").as_int(0), 0, 2);
+    save_tags = ui.attribute("save_tags").as_bool(true);
+    title_number = ui.attribute("title_number").as_bool(true);
+    tag_format = ui.attribute("tag_format").as_bool(true);
+    if (auto a = ui.attribute("tag_title_format"))
+      tag_title_format = tt::core::utf8ToWide(a.as_string("%A - %T"));
+    if (auto a = ui.attribute("default_title_format"))
+      default_title_format = tt::core::utf8ToWide(a.as_string("%F"));
+    playlist_font_family = tt::core::utf8ToWide(ui.attribute("playlist_font_family").as_string());
+    active_playlist_index = std::max(0, ui.attribute("active_playlist_index").as_int(0));
+    play_mode = std::clamp(ui.attribute("play_mode").as_int(3), 0, 4);
     global_hotkeys_enabled = ui.attribute("global_hotkeys_enabled").as_bool(false);
     detail::loadWindowPos(ui, "player_pos", player_pos);
     detail::loadWindowPos(ui, "mini_pos", mini_pos);
@@ -136,22 +170,56 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     muted = audio.attribute("muted").as_bool(false);
     int const m = audio.attribute("output_mode").as_int(0);
     output_mode = (m == 1) ? tt::audio::OutputMode::WasapiExclusive : tt::audio::OutputMode::Shared;
+    int const oc = std::clamp(audio.attribute("output_channels").as_int(0), 0, 2);
+    mix_opts.channels = static_cast<tt::audio::OutputChannels>(oc);
+    mix_opts.normalize_matrix = audio.attribute("normalize_matrix").as_bool(false);
+    mix_opts.resample_rate = std::max(0, audio.attribute("resample_rate").as_int(0));
+    mix_opts.resample_quality = std::clamp(audio.attribute("resample_quality").as_int(2), 0, 4);
     output_device_id = audio.attribute("output_device_id").as_int(-1);
     auto_play_on_start = audio.attribute("auto_play_on_start").as_bool(false);
-    fade_on_switch = audio.attribute("fade_on_switch").as_bool(false);
-    fade_ms = std::clamp(audio.attribute("fade_ms").as_int(300), 0, 5000);
+    track_interval_sec = std::clamp(audio.attribute("track_interval_sec").as_int(0), 0, 60);
+    thread_priority = std::clamp(audio.attribute("thread_priority").as_int(2), 0, 5);
     buffer_ms = std::clamp(audio.attribute("buffer_ms").as_int(500), 100, 5000);
-    playback_speed = std::clamp(audio.attribute("playback_speed").as_float(1.0f), 0.5f, 2.0f);
+    playback_speed = std::clamp(audio.attribute("playback_speed").as_float(1.0f), 0.25f, 4.0f);
     replay_gain_mode = std::clamp(audio.attribute("replay_gain_mode").as_int(0), 0, 2);
-    replay_gain_preamp_db = std::clamp(audio.attribute("replay_gain_preamp_db").as_float(0.0f), -12.0f, 12.0f);
+    replay_gain_preamp_db = std::clamp(audio.attribute("replay_gain_preamp_db").as_float(0.0f), -96.0f, 96.0f);
   }
 
   if (auto vis = root.child("visual"))
   {
-    spectrum_bars = std::clamp(vis.attribute("spectrum_bars").as_int(24), 16, 64);
+    visual_mode = static_cast<tt::visual::VisualMode>(std::clamp(vis.attribute("visual_mode").as_int(2), 0, 4));
+    visual_fps = std::clamp(vis.attribute("visual_fps").as_int(30), 10, 120);
+    spectrum_bars = std::clamp(vis.attribute("spectrum_bars").as_int(256), 128, 512);
     spectrum_peak_hold = vis.attribute("spectrum_peak_hold").as_bool(true);
-    starfield_fps = std::clamp(vis.attribute("starfield_fps").as_int(60), 30, 120);
-    starfield_show_lyric = vis.attribute("starfield_show_lyric").as_bool(true);
+    scope_samples = std::clamp(vis.attribute("scope_samples").as_int(512), 384, 1024);
+    scope_line_width = std::clamp(vis.attribute("scope_line_width").as_float(4.0f), 0.5f, 16.0f);
+  }
+
+  if (auto fs = root.child("fullscreen"))
+  {
+    fs_unified = fs.attribute("unified").as_bool(true);
+    fs_edit_visual_type = std::clamp(fs.attribute("edit_visual_type").as_int(1), 1, 4);
+    constexpr std::array<char const*, 5> kRelAttrs = {"rel_all", "rel_star", "rel_spec", "rel_wave", "rel_album"};
+    constexpr std::array<char const*, 5> kPctAttrs = {"pct_all", "pct_star", "pct_spec", "pct_wave", "pct_album"};
+    for (size_t i = 0; i < 5; ++i)
+    {
+      fs_pos_relation[i] = std::clamp(fs.attribute(kRelAttrs[i]).as_int(0), 0, 4);
+      fs_lyric_percent[i] = std::clamp(fs.attribute(kPctAttrs[i]).as_int(100), 10, 100);
+    }
+    fs_lyric_scroll_mode = std::clamp(fs.attribute("lyric_scroll_mode").as_int(0), 0, 3);
+    fs_lyric_align = std::clamp(fs.attribute("lyric_align").as_int(1), 0, 2);
+    fs_lyric_fade_mode = std::clamp(fs.attribute("lyric_fade_mode").as_int(1), 0, 3);
+    fs_lyric_line_space = std::clamp(fs.attribute("lyric_line_space").as_int(6), 0, 64);
+    fs_lyric_fade_current = fs.attribute("lyric_fade_current").as_bool(true);
+    fs_lyric_karaoke = fs.attribute("lyric_karaoke").as_bool(true);
+    fs_lyric_transparent = fs.attribute("lyric_transparent").as_bool(false);
+    fs_lyric_auto_font = fs.attribute("lyric_auto_font").as_bool(true);
+    fs_lyric_color_text = static_cast<std::uint32_t>(fs.attribute("lyric_color_text").as_uint(0xFF80A6D5U));
+    fs_lyric_color_hilight = static_cast<std::uint32_t>(fs.attribute("lyric_color_hilight").as_uint(0xFFFFFFFFU));
+    fs_lyric_color_bg = static_cast<std::uint32_t>(fs.attribute("lyric_color_bg").as_uint(0xFF000000U));
+    fs_lyric_font_family = tt::core::utf8ToWide(fs.attribute("lyric_font_family").as_string());
+    fs_render_scale_percent = std::clamp(fs.attribute("render_scale_percent").as_int(100), 5, 100);
+    fs_display_mode = std::clamp(fs.attribute("display_mode").as_int(0), 0, 1);
   }
 
   if (auto lrc = root.child("lyrics"))
@@ -173,6 +241,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     desklrc_color_hilight = lrc.attribute("desk_color_hilight").as_uint(0xFFFFFF66);
     desklrc_outline = lrc.attribute("desk_outline").as_bool(true);
     desklrc_two_lines = lrc.attribute("desk_two_lines").as_bool(true);
+    desklrc_mode = lrc.attribute("desk_mode").as_bool(false);
     desklrc_locked = lrc.attribute("desk_locked").as_bool(false);
 
     lyric_search_auto = lrc.attribute("search_auto").as_bool(false);
@@ -236,6 +305,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   ui.append_attribute("menu_bar_playlist") = menu_bar_playlist;
   ui.append_attribute("snap_windows") = snap_windows;
   ui.append_attribute("snap_px") = snap_px;
+  ui.append_attribute("ui_theme") = ui_theme;
   ui.append_attribute("ui_scale_percent") = ui_scale_percent;
   ui.append_attribute("scroll_taskbar_title") = scroll_taskbar_title;
   ui.append_attribute("title_slide_enabled") = title_slide_enabled;
@@ -244,7 +314,20 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   if (!cmdline_target_list.empty())
     ui.append_attribute("cmdline_target_list") = tt::core::wideToUtf8(cmdline_target_list).c_str();
   ui.append_attribute("dblclick_play") = dblclick_play;
+  ui.append_attribute("enable_drag_drop") = enable_drag_drop;
+  ui.append_attribute("disable_delete_file") = disable_delete_file;
   ui.append_attribute("skip_invalid") = skip_invalid;
+  ui.append_attribute("item_tips") = item_tips;
+  ui.append_attribute("read_info_mode") = read_info_mode;
+  ui.append_attribute("save_tags") = save_tags;
+  ui.append_attribute("title_number") = title_number;
+  ui.append_attribute("tag_format") = tag_format;
+  ui.append_attribute("tag_title_format") = tt::core::wideToUtf8(tag_title_format).c_str();
+  ui.append_attribute("default_title_format") = tt::core::wideToUtf8(default_title_format).c_str();
+  if (!playlist_font_family.empty())
+    ui.append_attribute("playlist_font_family") = tt::core::wideToUtf8(playlist_font_family).c_str();
+  ui.append_attribute("active_playlist_index") = active_playlist_index;
+  ui.append_attribute("play_mode") = play_mode;
   ui.append_attribute("global_hotkeys_enabled") = global_hotkeys_enabled;
   detail::saveWindowPos(ui, "player_pos", player_pos);
   detail::saveWindowPos(ui, "mini_pos", mini_pos);
@@ -255,20 +338,52 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   audio.append_attribute("volume") = volume;
   audio.append_attribute("muted") = muted;
   audio.append_attribute("output_mode") = (output_mode == tt::audio::OutputMode::WasapiExclusive) ? 1 : 0;
+  audio.append_attribute("output_channels") = static_cast<int>(mix_opts.channels);
+  audio.append_attribute("normalize_matrix") = mix_opts.normalize_matrix;
+  audio.append_attribute("resample_rate") = mix_opts.resample_rate;
+  audio.append_attribute("resample_quality") = mix_opts.resample_quality;
   audio.append_attribute("output_device_id") = output_device_id;
   audio.append_attribute("auto_play_on_start") = auto_play_on_start;
-  audio.append_attribute("fade_on_switch") = fade_on_switch;
-  audio.append_attribute("fade_ms") = fade_ms;
+  audio.append_attribute("track_interval_sec") = track_interval_sec;
+  audio.append_attribute("thread_priority") = thread_priority;
   audio.append_attribute("buffer_ms") = buffer_ms;
   audio.append_attribute("playback_speed") = playback_speed;
   audio.append_attribute("replay_gain_mode") = replay_gain_mode;
   audio.append_attribute("replay_gain_preamp_db") = replay_gain_preamp_db;
 
   auto vis = root.append_child("visual");
+  vis.append_attribute("visual_mode") = static_cast<int>(visual_mode);
+  vis.append_attribute("visual_fps") = visual_fps;
   vis.append_attribute("spectrum_bars") = spectrum_bars;
   vis.append_attribute("spectrum_peak_hold") = spectrum_peak_hold;
-  vis.append_attribute("starfield_fps") = starfield_fps;
-  vis.append_attribute("starfield_show_lyric") = starfield_show_lyric;
+  vis.append_attribute("scope_samples") = scope_samples;
+  vis.append_attribute("scope_line_width") = scope_line_width;
+
+  auto fs = root.append_child("fullscreen");
+  fs.append_attribute("unified") = fs_unified;
+  fs.append_attribute("edit_visual_type") = fs_edit_visual_type;
+  constexpr std::array<char const*, 5> kRelAttrs = {"rel_all", "rel_star", "rel_spec", "rel_wave", "rel_album"};
+  constexpr std::array<char const*, 5> kPctAttrs = {"pct_all", "pct_star", "pct_spec", "pct_wave", "pct_album"};
+  for (size_t i = 0; i < 5; ++i)
+  {
+    fs.append_attribute(kRelAttrs[i]) = fs_pos_relation[i];
+    fs.append_attribute(kPctAttrs[i]) = fs_lyric_percent[i];
+  }
+  fs.append_attribute("lyric_scroll_mode") = fs_lyric_scroll_mode;
+  fs.append_attribute("lyric_align") = fs_lyric_align;
+  fs.append_attribute("lyric_fade_mode") = fs_lyric_fade_mode;
+  fs.append_attribute("lyric_line_space") = fs_lyric_line_space;
+  fs.append_attribute("lyric_fade_current") = fs_lyric_fade_current;
+  fs.append_attribute("lyric_karaoke") = fs_lyric_karaoke;
+  fs.append_attribute("lyric_transparent") = fs_lyric_transparent;
+  fs.append_attribute("lyric_auto_font") = fs_lyric_auto_font;
+  fs.append_attribute("lyric_color_text") = fs_lyric_color_text;
+  fs.append_attribute("lyric_color_hilight") = fs_lyric_color_hilight;
+  fs.append_attribute("lyric_color_bg") = fs_lyric_color_bg;
+  if (!fs_lyric_font_family.empty())
+    fs.append_attribute("lyric_font_family") = tt::core::wideToUtf8(fs_lyric_font_family).c_str();
+  fs.append_attribute("render_scale_percent") = fs_render_scale_percent;
+  fs.append_attribute("display_mode") = fs_display_mode;
 
   auto lrc = root.append_child("lyrics");
   if (!lyric_font_family.empty())
@@ -291,6 +406,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   lrc.append_attribute("desk_color_hilight") = desklrc_color_hilight;
   lrc.append_attribute("desk_outline") = desklrc_outline;
   lrc.append_attribute("desk_two_lines") = desklrc_two_lines;
+  lrc.append_attribute("desk_mode") = desklrc_mode;
   lrc.append_attribute("desk_locked") = desklrc_locked;
 
   lrc.append_attribute("search_auto") = lyric_search_auto;

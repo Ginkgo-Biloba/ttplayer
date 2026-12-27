@@ -22,6 +22,9 @@ std::optional<EmbeddedCover> readEmbeddedCover(std::filesystem::path const& path
 // Reads embedded synchronized or unsynchronized lyrics if present in tags.
 std::optional<std::wstring> readEmbeddedLyrics(std::filesystem::path const& path);
 
+// Reads embedded ReplayGain tags (track/album gain & peak) if present.
+ReplayGainInfo readReplayGain(std::filesystem::path const& path);
+
 // Formats display title as "Artist - Title" or falls back to filename stem.
 std::wstring formatDisplayTitle(
     std::filesystem::path const& path,

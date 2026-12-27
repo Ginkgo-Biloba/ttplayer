@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 
 namespace tt::audio {
 
@@ -199,6 +200,20 @@ bool readTrackMetadata(
     out_meta.bitrate_kbps = props->bitrate();
   }
 
+  if (ref.file())
+  {
+    TagLib::PropertyMap const pm = ref.file()->properties();
+    for (auto const& kv : pm)
+    {
+      if (kv.second.isEmpty())
+        continue;
+      std::wstring key = detail::trimSpaces(detail::decodeTagLibString(kv.first));
+      std::wstring val = detail::trimSpaces(detail::decodeTagLibString(kv.second.toString(L" / ")));
+      if (!key.empty() && !val.empty())
+        out_meta.extra_tags.emplace_back(std::move(key), std::move(val));
+    }
+  }
+
   if (check_cover)
     out_meta.has_embedded_cover = readEmbeddedCover(path).has_value();
 
@@ -362,6 +377,48 @@ std::optional<std::wstring> readEmbeddedLyrics(std::filesystem::path const& path
   }
 
   return std::nullopt;
+}
+
+ReplayGainInfo readReplayGain(std::filesystem::path const& path)
+{
+  ReplayGainInfo info;
+  TagLib::FileRef ref(path.c_str(), false);
+  if (ref.isNull() || !ref.file())
+    return info;
+
+  auto parseDb = [](std::string const& s) -> std::optional<float> {
+    char const* start = s.c_str();
+    while (*start == ' ' || *start == '\t')
+      ++start;
+    if (*start == '\0')
+      return std::nullopt;
+    char* end = nullptr;
+    float const val = std::strtof(start, &end);
+    if (end == start)
+      return std::nullopt;
+    return val;
+  };
+
+  auto props = ref.file()->properties();
+  for (auto const& kv : props)
+  {
+    if (kv.second.isEmpty())
+      continue;
+    std::string key = kv.first.to8Bit(true);
+    for (char& ch : key)
+      ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+
+    std::string const val_str = kv.second.front().to8Bit(true);
+    if (key == "REPLAYGAIN_TRACK_GAIN")
+      info.track_gain_db = parseDb(val_str);
+    else if (key == "REPLAYGAIN_TRACK_PEAK")
+      info.track_peak = parseDb(val_str);
+    else if (key == "REPLAYGAIN_ALBUM_GAIN")
+      info.album_gain_db = parseDb(val_str);
+    else if (key == "REPLAYGAIN_ALBUM_PEAK")
+      info.album_peak = parseDb(val_str);
+  }
+  return info;
 }
 
 std::wstring formatDisplayTitle(

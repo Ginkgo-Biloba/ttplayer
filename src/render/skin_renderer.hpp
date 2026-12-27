@@ -4,6 +4,9 @@
 #include "core/input.hpp"
 #include "render/d2d_context.hpp"
 #include "skin/skin_model.hpp"
+#include "visual/scope_renderer.hpp"
+#include "visual/starfield_renderer.hpp"
+#include "visual/visual_types.hpp"
 #include "win/com_ptr.hpp"
 #include "win/wic_decoder.hpp"
 
@@ -41,10 +44,18 @@ struct WindowRenderState {
   std::wstring live_status_text;
   std::wstring live_stereo_text;
   std::wstring ui_font_family;
-  int visual_mode = 1; // 0 = Off, 1 = Spectrum, 2 = AlbumCover
+  tt::visual::VisualMode visual_mode = tt::visual::VisualMode::Spectrum;
   float info_scroll_px = 0.0f;
   float info_vertical_offset_px = 0.0f;
   std::vector<float> spectrum_bins;
+  std::vector<float> spectrum_peaks;
+  bool spectrum_peak_hold = true;
+  std::vector<float> waveform_samples;
+  float visual_dt_sec = 0.033f;
+  bool is_paused = false;
+  float scope_line_width = 1.5f;
+  tt::visual::ScopeRenderer* scope_renderer = nullptr;
+  tt::visual::StarfieldRenderer* starfield_renderer = nullptr;
   tt::core::SizeI override_design_size{};
   float playlist_scroll_ratio = 0.0f;
   float playlist_thumb_ratio = 1.0f;

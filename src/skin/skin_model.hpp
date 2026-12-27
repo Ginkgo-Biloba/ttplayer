@@ -5,6 +5,7 @@
 #include "core/text.hpp"
 #include "skin/skin_archive.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -89,6 +90,7 @@ struct SkinImageAsset {
 struct PlaylistColors {
   std::uint32_t text = 0xFFCCCCCCU;
   std::uint32_t hilight = 0xFFFFFFFFU;
+  std::uint32_t duration = 0; // 0 = fallback to text
   std::uint32_t select_bg = 0xFF3A5A8AU;
   std::uint32_t select_text = 0xFFFFFFFFU;
   std::uint32_t bkgnd = 0xFF1A2436U;
@@ -99,6 +101,33 @@ struct LyricColors {
   std::uint32_t text = 0xFFCCCCCCU;
   std::uint32_t hilight = 0xFFFFFFFFU;
   std::uint32_t bkgnd = 0xFF1A2436U;
+};
+
+enum class ScopeFadeMode : int {
+  Off = 0,
+  Slow = 1,
+  Medium = 2,
+  Fast = 3,
+  LEN
+};
+
+inline constexpr size_t ScopeFadeModeLen = static_cast<size_t>(ScopeFadeMode::LEN);
+
+inline constexpr std::array<wchar_t const*, ScopeFadeModeLen> kScopeFadeLabels = {
+    L"禁用",
+    L"慢速",
+    L"中速",
+    L"快速",
+};
+
+struct VisualColors {
+  std::uint32_t spectrum_peak = 0xFFFF8080U;
+  std::uint32_t spectrum_top = 0xFFFF8080U;
+  std::uint32_t spectrum_mid = 0xFF008000U;
+  std::uint32_t spectrum_btm = 0xFF004040U;
+  std::uint32_t blur_scope = 0xFF40D8F0U;
+  std::uint32_t text = 0xFF345986U;
+  ScopeFadeMode scope_fade = ScopeFadeMode::Medium;
 };
 
 struct SkinMetadata {
@@ -116,6 +145,7 @@ struct SkinModel {
   SkinMetadata metadata;
   PlaylistColors playlist_colors;
   LyricColors lyric_colors;
+  VisualColors visual_colors;
   std::vector<SkinWindow> windows;
   std::unordered_map<std::wstring, SkinImageAsset> images;
   std::vector<SkinDiagnostic> diagnostics;

@@ -1,4 +1,5 @@
 #include "render/skin_renderer.hpp"
+#include "visual/spectrum_renderer.hpp"
 #include "core/fonts.hpp"
 #include "core/text.hpp"
 
@@ -6,7 +7,7 @@
 #include <cmath>
 
 namespace tt::render {
-
+using VisualMode = tt::visual::VisualMode;
 namespace detail {
 
 static D2D1_RECT_F toD2DRect(tt::core::RectI const& r) {
@@ -592,9 +593,9 @@ void SkinRenderer::drawSkinWindow(
         }
       }
     } else if (ctrl.type == tt::skin::SkinControlType::Visual) {
-      if (state.use_live_data && state.visual_mode == 0)
+      if (state.use_live_data && state.visual_mode == tt::visual::VisualMode::Off)
         continue; // Visual off
-      if (state.use_live_data && state.visual_mode == 2) {
+      if (state.use_live_data && state.visual_mode == tt::visual::VisualMode::AlbumCover) {
         if (ID2D1Bitmap* cov = bitmaps.getBitmap(rt, L"__LIVE_COVER__")) {
           D2D1_SIZE_F const csz = cov->GetSize();
           float const bw = static_cast<float>(ctrl.bounds.width);
@@ -608,37 +609,51 @@ void SkinRenderer::drawSkinWindow(
         }
         continue;
       }
-      tt::win::ComPtr<ID2D1SolidColorBrush> brush;
-      rt->CreateSolidColorBrush(D2D1::ColorF(0.25f, 0.85f, 0.95f, 0.85f), &brush);
-      if (brush) {
-        if (state.use_live_data) {
-          int const bars = state.spectrum_bins.empty() ? 24 : static_cast<int>(state.spectrum_bins.size());
-          float const bw = static_cast<float>(ctrl.bounds.width) / static_cast<float>(std::max(1, bars));
-          for (int i = 0; i < bars; ++i) {
-            float const ratio = state.spectrum_bins.empty() ? 0.02f : std::clamp(state.spectrum_bins[static_cast<size_t>(i)], 0.02f, 1.0f);
-            float const bh = static_cast<float>(ctrl.bounds.height) * ratio;
-            D2D1_RECT_F const r = D2D1::RectF(
-                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i) + 0.5f,
-                static_cast<float>(ctrl.bounds.bottom()) - bh,
-                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i + 1) - 0.5f,
-                static_cast<float>(ctrl.bounds.bottom()));
-            if (r.right > r.left)
-              rt->FillRectangle(r, brush.Get());
-          }
-        } else {
-          int const bars = 12;
-          float const bw = static_cast<float>(ctrl.bounds.width) / static_cast<float>(bars);
-          for (int i = 0; i < bars; ++i) {
-            float const ratio = 0.25f + 0.65f * static_cast<float>((i * 7 + 3) % 10) / 10.0f;
-            float const bh = static_cast<float>(ctrl.bounds.height) * ratio;
-            D2D1_RECT_F const r = D2D1::RectF(
-                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i) + 1.0f,
-                static_cast<float>(ctrl.bounds.bottom()) - bh,
-                static_cast<float>(ctrl.bounds.x) + bw * static_cast<float>(i + 1) - 1.0f,
-                static_cast<float>(ctrl.bounds.bottom()));
-            rt->FillRectangle(r, brush.Get());
-          }
+      D2D1_RECT_F const vis_rect = D2D1::RectF(
+          static_cast<float>(ctrl.bounds.x),
+          static_cast<float>(ctrl.bounds.y),
+          static_cast<float>(ctrl.bounds.right()),
+          static_cast<float>(ctrl.bounds.bottom()));
+      if (state.use_live_data) {
+        if (state.visual_mode == VisualMode::Starfield && state.starfield_renderer) {
+          state.starfield_renderer->drawToRenderTarget(rt, vis_rect);
+        } else if (state.visual_mode == VisualMode::Oscilloscope && state.scope_renderer) {
+          float const mini_line_w = std::max(
+              0.6f,
+              state.scope_line_width * std::min(1.0f, static_cast<float>(ctrl.bounds.height) / 480.0f));
+          state.scope_renderer->draw(
+              rt,
+              vis_rect,
+              model.visual_colors,
+              state.waveform_samples,
+              state.visual_dt_sec,
+              state.is_paused,
+              mini_line_w);
+        } else if (!state.spectrum_bins.empty()) {
+          tt::visual::drawSpectrumBars(
+              rt,
+              vis_rect,
+              model.visual_colors,
+              state.spectrum_bins,
+              state.spectrum_peaks,
+              state.spectrum_peak_hold,
+              0.0f);
         }
+      } else {
+        std::vector<float> const sample_bins{
+            0.30f, 0.52f, 0.78f, 0.64f, 0.88f, 0.71f,
+            0.46f, 0.60f, 0.82f, 0.55f, 0.38f, 0.24f};
+        std::vector<float> const sample_peaks{
+            0.40f, 0.62f, 0.88f, 0.72f, 0.94f, 0.80f,
+            0.58f, 0.68f, 0.90f, 0.64f, 0.48f, 0.34f};
+        tt::visual::drawSpectrumBars(
+            rt,
+            vis_rect,
+            model.visual_colors,
+            sample_bins,
+            sample_peaks,
+            true,
+            1.5f);
       }
     } else if (ctrl.type == tt::skin::SkinControlType::PlaylistArea) {
       tt::win::ComPtr<ID2D1SolidColorBrush> bg_brush;

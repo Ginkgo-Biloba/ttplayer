@@ -5,13 +5,17 @@
 #include "core/text.hpp"
 #include "skin_viewer/resource_ids.hpp"
 #include "win/dpi.hpp"
+#include "win/theme.hpp"
 #include "win/wic_decoder.hpp"
 
 #include <commctrl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace tt::app {
@@ -838,6 +842,249 @@ bool showFilePropertiesDialog(
   if (st.cover_bmp) DeleteObject(st.cover_bmp);
   if (font) DeleteObject(font);
   return st.saved;
+}
+
+namespace detail {
+
+struct ImportProgressState {
+  HWND dlg = nullptr;
+  HWND lbl_status = nullptr;
+  HWND lbl_path = nullptr;
+  HWND prog_bar = nullptr;
+  HWND btn_cancel = nullptr;
+  HBRUSH dark_bg_brush = nullptr;
+  bool dark_mode = false;
+  bool done = false;
+
+  std::mutex mtx;
+  size_t current = 0;
+  size_t total = 0;
+  std::wstring current_path;
+  std::atomic<bool> canceled{false};
+  std::atomic<bool> worker_done{false};
+  std::vector<tt::playlist::TrackItem> items;
+};
+
+LRESULT CALLBACK importProgressWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+  auto* st = reinterpret_cast<ImportProgressState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg)
+  {
+    case WM_NCCREATE:
+    {
+      auto const* cs = reinterpret_cast<CREATESTRUCTW const*>(lp);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
+    case WM_ERASEBKGND:
+      if (st && st->dark_mode && st->dark_bg_brush)
+      {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(reinterpret_cast<HDC>(wp), &rc, st->dark_bg_brush);
+        return TRUE;
+      }
+      break;
+    case WM_CTLCOLORSTATIC:
+      if (st && st->dark_mode && st->dark_bg_brush)
+      {
+        HDC hdc = reinterpret_cast<HDC>(wp);
+        SetTextColor(hdc, RGB(230, 230, 230));
+        SetBkColor(hdc, RGB(32, 32, 32));
+        return reinterpret_cast<LRESULT>(st->dark_bg_brush);
+      }
+      break;
+    case WM_TIMER:
+      if (st && wp == 1)
+      {
+        size_t cur = 0;
+        size_t tot = 0;
+        std::wstring path_txt;
+        {
+          std::lock_guard<std::mutex> lk(st->mtx);
+          cur = st->current;
+          tot = st->total;
+          path_txt = st->current_path;
+        }
+        std::wstring const status_txt = st->canceled.load(std::memory_order_acquire)
+            ? L"正在取消，请稍候..."
+            : tt::core::formatString(L"正在添加文件 (%zu / %zu)...", cur, tot);
+        SetWindowTextW(st->lbl_status, status_txt.c_str());
+        SetWindowTextW(st->lbl_path, path_txt.c_str());
+        SendMessageW(st->prog_bar, PBM_SETPOS, static_cast<WPARAM>(cur), 0);
+        if (st->worker_done.load(std::memory_order_acquire))
+        {
+          KillTimer(hwnd, 1);
+          st->done = true;
+        }
+        return 0;
+      }
+      break;
+    case WM_COMMAND:
+      if (st && LOWORD(wp) == IDCANCEL)
+      {
+        st->canceled.store(true, std::memory_order_release);
+        EnableWindow(st->btn_cancel, FALSE);
+        return 0;
+      }
+      break;
+    case WM_CLOSE:
+      if (st)
+      {
+        st->canceled.store(true, std::memory_order_release);
+        if (st->btn_cancel)
+          EnableWindow(st->btn_cancel, FALSE);
+      }
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace detail
+
+bool showImportProgressDialog(
+    HWND owner,
+    HINSTANCE instance,
+    std::wstring const& font_family,
+    tt::playlist::PlaylistManager& mgr,
+    std::vector<std::filesystem::path> const& files,
+    bool probe_metadata,
+    std::vector<tt::playlist::TrackItem>& out_items)
+{
+  out_items.clear();
+  if (files.empty())
+    return true;
+
+  int const dpi = owner ? tt::win::windowDpi(owner) : 96;
+  auto px = [dpi](int v) { return MulDiv(v, dpi, 96); };
+  {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = detail::importProgressWndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"TTPlayerImportProgressDlg";
+    RegisterClassExW(&wc);
+  }
+
+  detail::ImportProgressState st;
+  st.total = files.size();
+  st.dark_mode = tt::win::resolveDarkMode(0);
+  if (st.dark_mode)
+    st.dark_bg_brush = CreateSolidBrush(RGB(32, 32, 32));
+
+  RECT wr{0, 0, px(420), px(124)};
+  DWORD const style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+  AdjustWindowRectExForDpi(&wr, style, FALSE, WS_EX_DLGMODALFRAME, static_cast<UINT>(dpi));
+  int const w = wr.right - wr.left;
+  int const h = wr.bottom - wr.top;
+  RECT orc{};
+  if (owner) GetWindowRect(owner, &orc);
+  int x = owner ? (orc.left + (orc.right - orc.left - w) / 2) : CW_USEDEFAULT;
+  int y = owner ? (orc.top + (orc.bottom - orc.top - h) / 2) : CW_USEDEFAULT;
+  if (owner)
+  {
+    HMONITOR mon = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi))
+    {
+      x = std::clamp(x, static_cast<int>(mi.rcWork.left), static_cast<int>(std::max<LONG>(mi.rcWork.left, mi.rcWork.right - w)));
+      y = std::clamp(y, static_cast<int>(mi.rcWork.top), static_cast<int>(std::max<LONG>(mi.rcWork.top, mi.rcWork.bottom - h)));
+    }
+  }
+
+  HWND dlg = CreateWindowExW(
+      WS_EX_DLGMODALFRAME,
+      L"TTPlayerImportProgressDlg",
+      L"正在添加文件",
+      style,
+      x, y,
+      w, h,
+      owner,
+      nullptr,
+      instance,
+      &st);
+  if (!dlg)
+  {
+    if (st.dark_bg_brush)
+      DeleteObject(st.dark_bg_brush);
+    return false;
+  }
+  st.dlg = dlg;
+  tt::win::applyWindowDarkTitleBar(dlg, st.dark_mode);
+
+  st.lbl_status = CreateWindowExW(0, L"STATIC", L"正在准备...", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP, px(14), px(12), px(392), px(18), dlg, nullptr, instance, nullptr);
+  st.lbl_path = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_PATHELLIPSIS, px(14), px(34), px(392), px(18), dlg, nullptr, instance, nullptr);
+  st.prog_bar = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE | PBS_SMOOTH, px(14), px(58), px(392), px(18), dlg, nullptr, instance, nullptr);
+  SendMessageW(st.prog_bar, PBM_SETRANGE32, 0, static_cast<LPARAM>(files.size()));
+  st.btn_cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(326), px(86), px(80), px(26), dlg, reinterpret_cast<HMENU>(IDCANCEL), instance, nullptr);
+
+  HFONT font = detail::createDialogFont(dpi, font_family);
+  detail::setChildrenFont(dlg, font);
+
+  // Pre-allocate track IDs on the calling thread so PlaylistManager stays single-threaded.
+  std::vector<std::uint64_t> pre_ids;
+  pre_ids.reserve(files.size());
+  for (size_t i = 0; i < files.size(); ++i)
+    pre_ids.push_back(mgr.allocateTrackId());
+
+  std::thread worker([&]() {
+    std::vector<tt::playlist::TrackItem> built;
+    built.reserve(files.size());
+    std::error_code ec;
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+      if (st.canceled.load(std::memory_order_acquire))
+        break;
+      std::filesystem::path const& p = files[i];
+      {
+        std::lock_guard<std::mutex> lk(st.mtx);
+        st.current = i + 1;
+        st.current_path = p.wstring();
+      }
+      tt::playlist::TrackItem item;
+      item.id = pre_ids[i];
+      item.file = p;
+      item.available = std::filesystem::exists(p, ec);
+      if (probe_metadata && item.available)
+      {
+        tt::audio::TrackMetadata meta;
+        if (tt::audio::readTrackMetadata(p, meta, false))
+        {
+          item.title = std::move(meta.title);
+          item.artist = std::move(meta.artist);
+          item.album = std::move(meta.album);
+          item.genre = std::move(meta.genre);
+          item.comment = std::move(meta.comment);
+          item.year = static_cast<int>(meta.year);
+          item.track_number = static_cast<int>(meta.track_number);
+          item.duration_us = meta.duration_us;
+          item.sample_rate = meta.sample_rate;
+          item.channels = meta.channels;
+          item.bitrate_kbps = meta.bitrate_kbps;
+          item.extra_tags = std::move(meta.extra_tags);
+        }
+        item.info_loaded = true;
+      }
+      built.push_back(std::move(item));
+    }
+    st.items = std::move(built);
+    st.worker_done.store(true, std::memory_order_release);
+  });
+
+  SetTimer(dlg, 1, 50, nullptr);
+  detail::runModalLoop(dlg, owner, st.done);
+  if (worker.joinable())
+    worker.join();
+
+  out_items = std::move(st.items);
+  if (st.dark_bg_brush)
+    DeleteObject(st.dark_bg_brush);
+  if (font)
+    DeleteObject(font);
+  return true;
 }
 
 } // namespace tt::app

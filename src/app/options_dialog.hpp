@@ -3,6 +3,7 @@
 #include "app/player_config.hpp"
 #include "audio/audio_types.hpp"
 #include "render/d2d_context.hpp"
+#include "skin/skin_model.hpp"
 
 #include <windows.h>
 
@@ -20,7 +21,12 @@ struct OptionsDialogParams {
   std::vector<tt::audio::AudioDeviceInfo> const* shared_devices = nullptr;
   std::vector<tt::audio::AudioDeviceInfo> const* wasapi_devices = nullptr;
   std::vector<std::filesystem::path> skin_files;
+  tt::skin::PlaylistColors* playlist_colors = nullptr;
+  tt::skin::VisualColors* visual_colors = nullptr;
   std::function<void(std::wstring const& skin_path)> on_apply_skin;
+  std::function<void(tt::audio::ChannelMixOptions const& opts)> on_live_mix_opts;
+  std::function<void(double rate)> on_live_playback_rate;
+  std::function<void()> on_save;
   int initial_page = 1; // Default to "常规"
 };
 

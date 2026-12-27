@@ -53,6 +53,19 @@ void PlaylistView::setFontFamily(std::wstring_view font_family_in)
   invalidateLayoutCache();
 }
 
+void PlaylistView::setTitleFormatOptions(tt::playlist::TitleFormatOptions const& opts)
+{
+  if (title_format_opts.show_number == opts.show_number &&
+      title_format_opts.use_tag_format == opts.use_tag_format &&
+      title_format_opts.tag_format == opts.tag_format &&
+      title_format_opts.default_format == opts.default_format)
+  {
+    return;
+  }
+  title_format_opts = opts;
+  invalidateLayoutCache();
+}
+
 void PlaylistView::setScrollOffset(int offset_y, int total_tracks, int view_height)
 {
   int const max_scroll = std::max(0, total_tracks * row_height - std::max(0, view_height));
@@ -204,9 +217,7 @@ PlaylistView::LayoutCacheEntry* PlaylistView::getOrCreateLayout(
   if (!dwrite || !title_fmt || !dur_fmt)
     return nullptr;
 
-  wchar_t num_buf[16]{};
-  swprintf_s(num_buf, L"%d. ", index + 1);
-  std::wstring const full_title = std::wstring(num_buf) + item.displayTitle();
+  std::wstring const full_title = tt::playlist::formatPlaylistTitle(item, title_format_opts, index);
 
   std::uint64_t const cache_key = (item.id << 16) ^ static_cast<std::uint64_t>(index);
   auto it = lru_map.find(cache_key);
@@ -272,7 +283,8 @@ void PlaylistView::draw(
     tt::playlist::PlaylistManager const& mgr,
     tt::core::RectI const& /*area_bounds*/,
     tt::core::RectI const& list_bounds,
-    int /*sb_width*/)
+    int /*sb_width*/,
+    bool has_focus)
 {
   if (!rt || !dwrite || list_bounds.width <= left_pane_width + 10 || list_bounds.height <= 4)
     return;
@@ -363,6 +375,7 @@ void PlaylistView::draw(
   tt::win::ComPtr<ID2D1SolidColorBrush> text_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> dim_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> hi_brush;
+  tt::win::ComPtr<ID2D1SolidColorBrush> bg2_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> sel_bg_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> sel_text_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> dur_brush;
@@ -371,9 +384,11 @@ void PlaylistView::draw(
   rt->CreateSolidColorBrush(detail::argbColor(colors.text, 1.0f), &text_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.text, 0.45f), &dim_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.hilight, 1.0f), &hi_brush);
-  rt->CreateSolidColorBrush(detail::argbColor(colors.select_bg, 0.45f), &sel_bg_brush);
+  rt->CreateSolidColorBrush(detail::argbColor(colors.bkgnd2, 1.0f), &bg2_brush);
+  rt->CreateSolidColorBrush(detail::argbColor(colors.select_bg, 1.0f), &sel_bg_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.select_text, 1.0f), &sel_text_brush);
-  rt->CreateSolidColorBrush(detail::argbColor(colors.text, 0.78f), &dur_brush);
+  std::uint32_t const dur_col = colors.duration ? colors.duration : colors.text;
+  rt->CreateSolidColorBrush(detail::argbColor(dur_col, colors.duration ? 1.0f : 0.78f), &dur_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.text, 0.25f), &sep_brush);
 
   // Draw left playlist-names pane
@@ -396,13 +411,19 @@ void PlaylistView::draw(
         break;
       bool const is_active = (all_lists[i].id == mgr.activePlaylistId());
       bool const is_playing_list = (all_lists[i].id == mgr.playingPlaylistId());
-      D2D1_RECT_F const cell{left_x + 2.0f, ly + 1.0f, div_x - 3.0f, ly + static_cast<float>(row_height) - 1.0f};
-      if (is_active && hi_brush)
-        rt->DrawRectangle(cell, hi_brush.Get(), 1.0f);
+      D2D1_RECT_F const row_rc{left_x + 1.0f, ly, div_x - 1.0f, ly + static_cast<float>(row_height)};
+      if ((i % 2) == 1 && bg2_brush)
+        rt->FillRectangle(row_rc, bg2_brush.Get());
+      if (is_active && has_focus && sel_bg_brush)
+        rt->FillRectangle(row_rc, sel_bg_brush.Get());
       std::wstring label = (i == 0 && all_lists[i].name == L"默认")
                                ? L"[默认]"
                                : all_lists[i].name;
-      ID2D1SolidColorBrush* fg = (is_playing_list && hi_brush) ? hi_brush.Get() : text_brush.Get();
+      ID2D1SolidColorBrush* fg = text_brush.Get();
+      if (is_playing_list && hi_brush)
+        fg = hi_brush.Get();
+      else if (is_active && has_focus && sel_text_brush)
+        fg = sel_text_brush.Get();
       D2D1_RECT_F const trc{left_x + 5.0f, ly - 1.0f, div_x - 5.0f, ly + static_cast<float>(row_height) - 1.0f};
       rt->DrawText(label.c_str(), static_cast<UINT32>(label.size()), cached_title_fmt.Get(), trc, fg);
     }
@@ -449,18 +470,18 @@ void PlaylistView::draw(
   for (int i = first; i <= last; ++i)
   {
     float const row_y = static_cast<float>(right_bounds.top() + i * row_height - scroll_offset_y);
-    bool const is_playing = (i == pl->playing_index);
+    bool const is_playing = (pl->id == mgr.playingPlaylistId() && i == pl->playing_index);
     bool const is_selected = detail::isSelectedIndex(*pl, i);
 
+    D2D1_RECT_F const row_rect = D2D1::RectF(
+        static_cast<float>(right_bounds.left() + 1),
+        row_y,
+        static_cast<float>(right_bounds.right() - 1),
+        row_y + static_cast<float>(row_height));
+    if ((i % 2) == 1 && bg2_brush)
+      rt->FillRectangle(row_rect, bg2_brush.Get());
     if (is_selected && sel_bg_brush)
-    {
-      D2D1_RECT_F const sel_rect = D2D1::RectF(
-          static_cast<float>(right_bounds.left() + 1),
-          row_y,
-          static_cast<float>(right_bounds.right() - 1),
-          row_y + static_cast<float>(row_height));
-      rt->FillRectangle(sel_rect, sel_bg_brush.Get());
-    }
+      rt->FillRectangle(row_rect, sel_bg_brush.Get());
 
     auto const& item = pl->tracks[static_cast<size_t>(i)];
     auto* entry = getOrCreateLayout(
@@ -477,6 +498,14 @@ void PlaylistView::draw(
 
     if (entry && entry->title_layout && fg)
     {
+      UINT32 const total_len = static_cast<UINT32>(entry->text.size());
+      entry->title_layout->SetDrawingEffect(nullptr, DWRITE_TEXT_RANGE{0, total_len});
+      if (item.available && !is_playing && title_format_opts.show_number && dur_brush)
+      {
+        UINT32 const num_len = static_cast<UINT32>(std::to_wstring(i + 1).size() + 1);
+        if (num_len <= total_len)
+          entry->title_layout->SetDrawingEffect(dur_brush.Get(), DWRITE_TEXT_RANGE{0, num_len});
+      }
       rt->DrawTextLayout(
           D2D1::Point2F(static_cast<float>(right_bounds.left()) + pad_x, row_y - 1.0f),
           entry->title_layout.Get(),
@@ -484,11 +513,10 @@ void PlaylistView::draw(
     }
     if (entry && entry->dur_layout && dur_brush)
     {
-      ID2D1SolidColorBrush* dfg = is_playing && hi_brush ? hi_brush.Get() : dur_brush.Get();
       rt->DrawTextLayout(
           D2D1::Point2F(static_cast<float>(right_bounds.right()) - pad_x - dur_w, row_y - 1.0f),
           entry->dur_layout.Get(),
-          dfg);
+          dur_brush.Get());
     }
   }
 

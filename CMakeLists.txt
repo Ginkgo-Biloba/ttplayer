@@ -60,11 +60,23 @@ target_link_libraries(future_skin PUBLIC future_core)
 # Win32 platform helpers (DPI, WIC, file dialogs)
 add_library(future_win STATIC
   src/win/dpi.cpp
+  src/win/theme.cpp
   src/win/wic_decoder.cpp
   src/win/file_dialog.cpp
 )
 tt_configure_target(future_win)
 target_link_libraries(future_win PUBLIC future_core user32 gdi32 ole32 windowscodecs shell32)
+
+# Visual effects & fullscreen layout library
+add_library(future_visual STATIC
+  src/visual/spectrum_analyzer.cpp
+  src/visual/spectrum_renderer.cpp
+  src/visual/scope_renderer.cpp
+  src/visual/starfield_renderer.cpp
+  src/visual/fullscreen_layout.cpp
+)
+tt_configure_target(future_visual)
+target_link_libraries(future_visual PUBLIC future_skin future_win future_core d2d1 d3d11 d3dcompiler)
 
 # Direct3D 11 / Direct2D 1.3 / DirectWrite 3 renderer
 add_library(future_render STATIC
@@ -73,7 +85,7 @@ add_library(future_render STATIC
   src/render/svg_renderer.cpp
 )
 tt_configure_target(future_render)
-target_link_libraries(future_render PUBLIC future_skin future_win d3d11 dxgi d2d1 dwrite shlwapi)
+target_link_libraries(future_render PUBLIC future_visual future_skin future_win d3d11 dxgi d2d1 dwrite shlwapi)
 
 # Audio engine (BASS + BASS_FX + BASSWASAPI + TagLib)
 add_library(future_audio STATIC
@@ -86,6 +98,7 @@ target_link_libraries(future_audio PUBLIC
   future_core
   "${TT_3RDPARTY_LIB}/bass.lib"
   "${TT_3RDPARTY_LIB}/bass_fx.lib"
+  "${TT_3RDPARTY_LIB}/bassmix.lib"
   "${TT_3RDPARTY_LIB}/basswasapi.lib"
   $<$<CONFIG:Debug>:${TT_3RDPARTY_LIB}/tagd.lib>
   $<$<NOT:$<CONFIG:Debug>>:${TT_3RDPARTY_LIB}/tag.lib>
@@ -138,12 +151,13 @@ add_executable(TTPlayer WIN32
   src/app/playlist_view.cpp
   src/app/menu_icons.cpp
   src/app/skin_host.cpp
+  src/app/fullscreen_window.cpp
   src/app/dialogs.cpp
   src/app/options_dialog.cpp
   src/app/TTPlayer.rc
 )
 tt_configure_target(TTPlayer)
-target_link_libraries(TTPlayer PRIVATE future_playlist future_audio future_render future_skin future_win future_core user32 gdi32 comctl32 comdlg32 shell32 ole32)
+target_link_libraries(TTPlayer PRIVATE future_playlist future_audio future_render future_visual future_skin future_win future_core user32 gdi32 comctl32 comdlg32 shell32 ole32)
 if(MSVC)
   target_link_options(TTPlayer PRIVATE /MANIFEST:NO)
 endif()

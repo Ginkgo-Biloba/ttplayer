@@ -21,6 +21,7 @@ public:
 
   void invalidateLayoutCache();
   void setFontFamily(std::wstring_view font_family_in);
+  void setTitleFormatOptions(tt::playlist::TitleFormatOptions const& opts);
   void setScrollOffset(int offset_y, int total_tracks, int view_height);
   void scrollBy(int delta_y, int total_tracks, int view_height);
   void ensureVisible(int index, int total_tracks, int view_height);
@@ -61,7 +62,8 @@ public:
       tt::playlist::PlaylistManager const& mgr,
       tt::core::RectI const& area_bounds,
       tt::core::RectI const& list_bounds,
-      int sb_width);
+      int sb_width,
+      bool has_focus = true);
 
   static constexpr int kDefaultLeftPaneWidth = 72;
 
@@ -92,6 +94,7 @@ private:
   tt::win::ComPtr<IDWriteTextFormat> cached_title_fmt;
   tt::win::ComPtr<IDWriteTextFormat> cached_dur_fmt;
   std::wstring font_family;
+  tt::playlist::TitleFormatOptions title_format_opts;
 
   std::list<LayoutCacheEntry> lru_list;
   std::unordered_map<std::uint64_t, std::list<LayoutCacheEntry>::iterator> lru_map;

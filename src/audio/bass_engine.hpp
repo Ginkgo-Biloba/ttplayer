@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace tt::audio {
@@ -29,7 +30,7 @@ public:
   void shutdown();
 
   // Control commands (serialized on worker thread)
-  std::uint64_t open(TrackRef const& track, bool auto_play = true);
+  std::uint64_t open(TrackRef const& track, bool auto_play = true, bool is_auto_switch = false);
   void pause();
   void resume();
   void stop();
@@ -41,6 +42,10 @@ public:
   void setSurround(int level_0_to_16);
   void setPlaybackRate(double rate);
   void setEq(EqSettings const& eq);
+  void setChannelMixOptions(ChannelMixOptions const& opts);
+  void setReplayGainOptions(ReplayGainOptions const& opts);
+  void setBufferMs(int ms);
+  void setThreadPriorityLevel(int level_0_to_5);
   void selectDevice(OutputMode mode, int device_id);
 
   // Power management
@@ -55,6 +60,7 @@ public:
   int sampleRate() const;
   int channels() const;
   EqSettings eqSettings() const;
+  ChannelMixOptions channelMixOptions() const;
   OutputMode outputMode() const;
   int currentDeviceId() const;
 
@@ -81,6 +87,10 @@ private:
     SetSurround,
     SetPlaybackRate,
     SetEq,
+    SetChannelMixOptions,
+    SetReplayGainOptions,
+    SetBufferMs,
+    SetThreadPriority,
     SelectDevice,
     PowerSuspend,
     PowerResume,
@@ -92,10 +102,13 @@ private:
     std::uint64_t generation = 0;
     TrackRef track;
     bool flag = false;
+    bool flag2 = false;
     TimeUs time_us = 0;
     float value = 1.0f;
     EqSettings eq;
     OutputMode mode = OutputMode::Shared;
+    ChannelMixOptions mix_opts;
+    ReplayGainOptions rg_opts;
     int device_id = -1;
   };
 
@@ -107,8 +120,10 @@ private:
   void freeOutputDevice();
   void freeStream();
   void applyVolumeLocked();
+  void applyReplayGainLocked();
   void applyEqLocked();
   void applySurroundLocked();
+  void applyDownmixMatrixLocked();
   void updateSnapshotLocked();
   void pollPlayback();
 
@@ -130,6 +145,8 @@ private:
   std::vector<std::uint32_t> plugin_handles;
 
   std::uint32_t stream_handle = 0;
+  std::uint32_t mixer_handle = 0;
+  std::uint32_t source_decode_handle = 0;
   std::uint32_t eq_fx_handle = 0;
   std::uint32_t surround_dsp_handle = 0;
   bool is_tempo_stream = false;
@@ -153,8 +170,24 @@ private:
   size_t surround_delay_pos = 0;
   double current_rate = 1.0;
   EqSettings current_eq;
+  ChannelMixOptions current_mix;
+  ReplayGainOptions current_rg;
+  ReplayGainInfo active_rg_info;
+  int active_mixer_channels = 0;
   OutputMode current_mode = OutputMode::Shared;
   int current_device_id = -1;
+
+  struct MelBandWeights {
+    int start_bin = 1;
+    std::vector<float> weights;
+  };
+  struct MelFilterBank {
+    int sample_rate = 0;
+    int band_count = 0;
+    std::vector<MelBandWeights> bands;
+  };
+  static MelFilterBank buildMelFilterBank(int sample_rate, int band_count);
+  std::unordered_map<std::uint64_t, MelFilterBank> mel_cache;
 
   std::mutex cmd_mutex;
   std::condition_variable cmd_cv;

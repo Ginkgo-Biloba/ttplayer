@@ -7,6 +7,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tt::playlist {
@@ -27,11 +28,18 @@ struct TrackItem {
   std::wstring title;
   std::wstring artist;
   std::wstring album;
+  std::wstring genre;
+  std::wstring comment;
+  int year = 0;
+  int track_number = 0;
+  int rating = 0;
   tt::audio::TimeUs duration_us = 0;
   int sample_rate = 0;
   int channels = 0;
   int bitrate_kbps = 0;
   bool available = true;
+  bool info_loaded = false;
+  std::vector<std::pair<std::wstring, std::wstring>> extra_tags;
 
   tt::audio::TrackRef toTrackRef() const
   {
@@ -41,6 +49,18 @@ struct TrackItem {
   std::wstring displayTitle() const;
 };
 
+struct TitleFormatOptions {
+  bool show_number = true;
+  bool use_tag_format = true;
+  std::wstring tag_format = L"%A - %T";
+  std::wstring default_format = L"%F";
+};
+
+std::wstring formatPlaylistTitle(
+    TrackItem const& item,
+    TitleFormatOptions const& opts,
+    int row_index = -1);
+
 struct Playlist {
   std::uint64_t id = 0;
   std::wstring name;
@@ -49,6 +69,8 @@ struct Playlist {
   int playing_index = -1;
   int focused_index = -1;
   int last_track_index = -1;
+  int scroll_offset_y = 0;
+  bool has_scroll_offset = false;
   std::vector<int> selected_indices;
 
   // Random shuffle bag and history stack (indices into tracks)
@@ -86,11 +108,16 @@ public:
 
   // Track operations on a specific playlist
   int addTrack(std::uint64_t playlist_id, TrackItem item);
-  int addFileWithProbe(std::uint64_t playlist_id, std::filesystem::path const& path);
-  int addDirectoryRecursive(std::uint64_t playlist_id, std::filesystem::path const& dir);
+  int addFileWithProbe(std::uint64_t playlist_id, std::filesystem::path const& path, bool probe_metadata = true);
+  int addDirectoryRecursive(std::uint64_t playlist_id, std::filesystem::path const& dir, bool probe_metadata = true);
+  bool probeTrackMetadata(std::uint64_t playlist_id, int index, bool force = false);
   bool removeTracks(std::uint64_t playlist_id, std::vector<int> indices);
   bool moveTracksTo(std::uint64_t playlist_id, std::vector<int> const& indices, int insert_index);
   void clearPlaylist(std::uint64_t playlist_id);
+  void setIgnoreMissingOnLoad(bool ignore) { ignore_missing_on_load = ignore; }
+  bool ignoreMissingOnLoad() const { return ignore_missing_on_load; }
+  void setSaveTagsCache(bool save) { save_tags_cache = save; }
+  bool saveTagsCache() const { return save_tags_cache; }
 
   // Playback navigation on playing playlist
   std::optional<int> advanceNext(bool auto_advance);
@@ -105,9 +132,15 @@ public:
   bool saveToXml(std::filesystem::path const& xml_path) const;
   bool loadFromXml(std::filesystem::path const& xml_path);
   bool saveToDirectory(std::filesystem::path const& dir_path) const;
-  bool loadFromDirectory(std::filesystem::path const& dir_path);
+  bool loadFromDirectory(std::filesystem::path const& dir_path, int active_index_hint = 0, PlayMode mode_hint = PlayMode::Loop);
+  int activePlaylistIndex() const;
+  void setActivePlaylistByIndex(int index);
 
   static bool isSupportedAudioExtension(std::filesystem::path const& path);
+  static std::vector<std::filesystem::path> collectAudioFilesInDirectory(
+      std::filesystem::path const& dir,
+      bool recursive);
+  TrackItem buildTrackItemFromPath(std::filesystem::path const& path, bool probe_metadata);
 
 private:
   void refillShuffleBag(Playlist& pl, int exclude_index);
@@ -119,6 +152,8 @@ private:
   std::uint64_t active_list_id = 0;
   std::uint64_t playing_list_id = 0;
   PlayMode mode = PlayMode::Loop;
+  bool ignore_missing_on_load = true;
+  bool save_tags_cache = true;
   std::mt19937 rng;
 };
 

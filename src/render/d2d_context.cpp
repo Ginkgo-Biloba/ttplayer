@@ -114,6 +114,10 @@ ID3D11Device* GraphicsContext::d3dDevice() const {
   return d3d_device.Get();
 }
 
+ID3D11DeviceContext* GraphicsContext::d3dContext() const {
+  return d3d_context.Get();
+}
+
 IDXGIFactory4* GraphicsContext::dxgiFactory() const {
   return dxgi_factory.Get();
 }

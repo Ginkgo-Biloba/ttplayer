@@ -432,7 +432,7 @@ struct PlaybackSnapshot {
 3. **「千千选项」11 页完整设置与 `TTPlayer.xml` Key 规划**（保留原版命名与顺序，剔除「媒体库 / 网络连接 / 音效插件 / 系统关联」与底部相关链接，先搭好完整 UI 骨架与 XML 持久化字段供 M2 完善与 M3/M4 读取）：
    - **关于**：原样参照原版/Sonic 文案，构建日期使用编译期 `__DATE__` 动态生成。
    - **常规**：`start_minimized`（启动时最小化）、`minimize_to_tray`（最小化到托盘）、`close_to_tray`（关闭时最小化到托盘）、`always_on_top`（窗口总在最前）、`snap_windows`（吸附屏幕边缘）、`scroll_taskbar_title`（在任务栏滚动歌曲标题）、`scroll_info`（主面板滚动曲目信息）、`font_family`（全局界面字体）。
-   - **播放**：`auto_play_on_start`（启动时自动播放）、`fade_on_switch` / `fade_ms`（淡入淡出切歌与时长）、`buffer_ms`（播放缓冲毫秒）、`playback_speed`（变速 `0.5x~2.0x`）、`replay_gain_mode`（关闭/音轨/专辑）、`replay_gain_preamp`（防削波前级）。
+   - **播放**：`auto_play_on_start`（启动时自动播放）、`track_interval_sec`（连续播放文件时间间隔，秒）、`thread_priority`（音频线程优先级，6 档）、`playback_speed`（变速 `0.25x~4.0x`）、`replay_gain_mode`（关闭/音轨/专辑，读取内嵌 ReplayGain 标签；自动扫描不计划实现）、`replay_gain_preamp_db`（前置增益 `-96~+96 dB`）。**声音淡入淡出不计划实现**（已移除相关开关与逻辑）。
    - **快捷键**：`global_hotkeys_enabled` 与常用播放控制快捷键绑定。
    - **视觉效果**：`visual.spectrum_bars`、峰值/下落速度等频谱与视觉参数。
    - **播放列表**：`follow_cursor`、`auto_switch_list`、`dblclick_action`（双击播放/定位）、`skip_invalid`（自动跳过无效文件）。

@@ -26,9 +26,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
   HANDLE single_mutex = CreateMutexW(nullptr, TRUE, L"Local\\TTPlayerRebuild_SingleInstance");
   if (single_mutex && GetLastError() == ERROR_ALREADY_EXISTS)
   {
-    HWND existing = FindWindowW(L"TTPlayerSkinHost", L"千千静听");
+    HWND existing = FindWindowW(L"TTPlayerRebuildSkinWindow", L"千千静听");
     if (!existing)
-      existing = FindWindowW(L"TTPlayerSkinHost", nullptr);
+      existing = FindWindowW(L"TTPlayerRebuildSkinWindow", nullptr);
     if (existing)
     {
       if (!startup_files.empty())
@@ -49,6 +49,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
       if (IsIconic(existing))
         ShowWindow(existing, SW_RESTORE);
       ShowWindow(existing, SW_SHOW);
+      BringWindowToTop(existing);
       SetForegroundWindow(existing);
     }
     CloseHandle(single_mutex);

@@ -32,4 +32,14 @@ bool showFilePropertiesDialog(
     int initial_index,
     std::wstring_view font_family = {});
 
+// Runs a modal progress dialog while probing metadata for a batch of audio files.
+bool showImportProgressDialog(
+    HWND owner,
+    HINSTANCE instance,
+    std::wstring const& font_family,
+    tt::playlist::PlaylistManager& mgr,
+    std::vector<std::filesystem::path> const& files,
+    bool probe_metadata,
+    std::vector<tt::playlist::TrackItem>& out_items);
+
 } // namespace tt::app

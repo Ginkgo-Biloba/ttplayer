@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/fullscreen_window.hpp"
 #include "app/menu_icons.hpp"
 #include "app/player_config.hpp"
 #include "app/playlist_view.hpp"
@@ -9,6 +10,8 @@
 #include "render/d2d_context.hpp"
 #include "render/skin_renderer.hpp"
 #include "skin/skin_model.hpp"
+#include "visual/fullscreen_layout.hpp"
+#include "visual/spectrum_analyzer.hpp"
 
 #include <windows.h>
 
@@ -20,7 +23,7 @@
 
 namespace tt::app {
 
-class PlayerApp final : public ISkinHostDelegate {
+class PlayerApp final : public ISkinHostDelegate, public IFullscreenDelegate {
 public:
   PlayerApp() = default;
   ~PlayerApp() override;
@@ -43,9 +46,11 @@ private:
   void onPowerSuspend() override;
   void onPowerResume() override;
   void onMainWindowActivated() override;
+  void onVisualClick() override { cycleVisualMode(); }
   void onMainWindowClose() override;
   void onAuxiliaryWindowClose(tt::skin::SkinWindowKind kind) override;
   void onTimer(UINT_PTR timer_id) override;
+  void onTrayIconEvent(LPARAM lparam) override { handleTrayNotification(lparam); }
   void onPlaylistToolbarClick(int button_index, RECT button_screen_rect) override;
   std::wstring getSkinTooltipText(std::wstring_view tag) override;
   std::wstring getPlaylistRowTooltipText(int index) override;
@@ -70,7 +75,7 @@ private:
   void layoutDefaultWindowPositions();
   void syncConfigFromWindows();
 
-  void playTrackAt(std::uint64_t playlist_id, int index);
+  void playTrackAt(std::uint64_t playlist_id, int index, bool is_auto_switch = false);
   void playPauseToggle();
   void stopPlayback();
   void playNext(bool auto_advance);
@@ -87,7 +92,16 @@ private:
       SkinHost* sender);
 
   void updateLiveState();
-  void showContextMenu(POINT screen_pt, SkinHost* sender);
+  void enterFullscreen(tt::visual::FullscreenMode mode);
+  void exitFullscreen();
+  void renderFullscreen();
+  void showFullscreenContextMenu(POINT screen_pt);
+  void onFullscreenExitRequest() override { exitFullscreen(); }
+  void onFullscreenContextMenu(POINT screen_pt) override { showFullscreenContextMenu(screen_pt); }
+  void onFullscreenPaintRequest() override { renderFullscreen(); }
+  void onFullscreenCycleVisual() override { cycleVisualMode(); }
+  void cycleVisualMode();
+  void showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_override = nullptr);
   void addTrayIcon();
   void removeTrayIcon();
   void handleTrayNotification(LPARAM lparam);
@@ -100,9 +114,12 @@ private:
   void applyTopmostForCurrentMode();
   void scrollToActivePlaylistLastTrack();
   void applyFontSettings();
+  void syncPlaylistTitleFormat();
+  void deleteSelectedFilesPhysically(HWND owner);
   void openOptionsDialog(HWND owner, int initial_page = 1);
   void raiseVisibleSiblings();
   void syncPlaylistScrollState();
+  void switchActivePlaylist(std::uint64_t new_id);
   void setPlayMode(tt::playlist::PlayMode mode);
 
   static std::wstring playModeToTag(tt::playlist::PlayMode mode);
@@ -127,17 +144,29 @@ private:
   std::vector<SkinHost*> all_windows;
 
   std::uint64_t active_audio_gen = 0;
+  std::optional<std::chrono::steady_clock::time_point> pending_next_at;
   std::wstring current_track_title;
   std::wstring current_taskbar_title;
   std::wstring current_track_status;
   int current_track_channels = 0;
-  int visual_mode = 1; // 0 = Off, 1 = Spectrum, 2 = AlbumCover
+  tt::visual::VisualMode visual_mode = tt::visual::VisualMode::Spectrum;
   std::vector<std::wstring> info_items;
   size_t info_item_index = 0;
   int info_hold_ticks = 0;
   float info_vertical_offset = 0.0f;
   tt::audio::TimeUs current_duration_us = 0;
   std::vector<float> spectrum_bins;
+  std::vector<float> waveform_samples;
+  tt::visual::SpectrumAnalyzer spectrum_analyzer;
+  ULONGLONG last_visual_tick_ms = 0;
+  float last_visual_dt_sec = 0.033f;
+  bool last_is_paused = false;
+  FullscreenWindow fullscreen_win;
+  tt::visual::FullscreenMode fullscreen_mode = tt::visual::FullscreenMode::None;
+  bool fs_saved_mini = false;
+  bool fs_saved_player_vis = false;
+  bool fs_saved_playlist_vis = false;
+  bool fs_saved_eq_vis = false;
   std::wstring type_ahead_buf;
   ULONGLONG type_ahead_tick = 0;
   int taskbar_scroll_ticks = 0;

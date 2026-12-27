@@ -35,9 +35,11 @@ public:
   virtual void onPowerSuspend() = 0;
   virtual void onPowerResume() = 0;
   virtual void onMainWindowActivated() = 0;
+  virtual void onVisualClick() {}
   virtual void onMainWindowClose() = 0;
   virtual void onAuxiliaryWindowClose(tt::skin::SkinWindowKind kind) = 0;
   virtual void onTimer(UINT_PTR timer_id) = 0;
+  virtual void onTrayIconEvent(LPARAM lparam) { (void)lparam; }
   virtual std::wstring getSkinTooltipText(std::wstring_view tag) = 0;
   virtual std::wstring getPlaylistRowTooltipText(int index)
   {
@@ -157,6 +159,7 @@ public:
   bool isScreenPointInLeftPlaylistPane(POINT screen_pt) const;
   tt::core::PointI screenToDesignPoint(POINT screen_pt) const;
   tt::core::RectI playlistListBoundsPublic() const { return playlistListBounds(); }
+  bool hitTestVisualAtScreenPoint(POINT screen_pt) const;
   RECT controlScreenRect(std::wstring_view tag) const;
   void beginPlaylistInlineEdit(
       int list_index,
@@ -216,6 +219,8 @@ private:
 
   tt::render::LayeredDibTarget target;
   tt::render::WindowRenderState render_state;
+  tt::visual::ScopeRenderer scope_renderer;
+  tt::visual::StarfieldRenderer starfield_renderer;
   std::vector<ControlBinding> controls;
 
   bool visible = false;

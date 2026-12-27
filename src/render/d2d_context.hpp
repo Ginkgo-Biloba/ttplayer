@@ -18,6 +18,7 @@ public:
   void shutdown();
 
   ID3D11Device* d3dDevice() const;
+  ID3D11DeviceContext* d3dContext() const;
   IDXGIFactory4* dxgiFactory() const;
   ID2D1Factory2* d2dFactory() const;
   ID2D1Device1* d2dDevice() const;

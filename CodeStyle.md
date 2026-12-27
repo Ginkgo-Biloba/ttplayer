@@ -13,6 +13,7 @@
 - **参数冲突处理**：如果函数参数名与成员变量名相同，给参数添加 `_in` 后缀。
 - **类型别名**：使用 `using`，不用 `typedef`。
 - **指针判断**：禁止 `ptr == nullptr` 或 `ptr == NULL`。条件判断直接使用 `if (ptr)` / `if (!ptr)`；需要显式转成 `bool`（如函数参数、返回值）时使用 `static_cast<bool>(ptr)`。
+- **无符号索引边界检查**：容器/数组下标及 `CB_GETCURSEL` / `LB_GETCURSEL` 等可能返回 `-1`（`CB_ERR` / `LB_ERR`）的索引返回值，优先转为 `size_t` 并仅做单次上界判断 `if (idx < arr.size())`（负值会自然回绕为极大无符号数被拒绝）；固定选项表优先使用单一 `constexpr std::array` 定义，禁止多处重复维护数组与计数。
 - **Lambda**：尽量少用 lambda，仅允许极简的一两行回调（如 `std::sort` 比较器）；超过 6 条逻辑语句禁止使用 lambda，改用命名函数或仿函数 `struct`。
 - **日志与输出**：禁止在日志中输出 Emoji 符号（处理 Emoji 逻辑本身除外）。不使用 `printf` / `fprintf`，统一使用项目日志宏（`TT_LOG_*`）或宽字符安全格式化封装。
 

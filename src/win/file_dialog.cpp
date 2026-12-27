@@ -124,6 +124,61 @@ std::optional<std::filesystem::path> openFolderDialog(HWND owner, wchar_t const*
   return result;
 }
 
+std::optional<FolderDialogResult> openFolderDialogWithSubfolders(
+    HWND owner,
+    wchar_t const* title,
+    bool default_include_subfolders) {
+  ComPtr<IFileOpenDialog> dialog;
+  HRESULT hr = CoCreateInstance(
+      CLSID_FileOpenDialog,
+      nullptr,
+      CLSCTX_INPROC_SERVER,
+      IID_PPV_ARGS(&dialog));
+  if (FAILED(hr))
+    return std::nullopt;
+
+  DWORD opts = 0;
+  if (SUCCEEDED(dialog->GetOptions(&opts)))
+    dialog->SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST);
+  if (title)
+    dialog->SetTitle(title);
+
+  constexpr DWORD kChkSubfoldersId = 1001;
+  ComPtr<IFileDialogCustomize> customize;
+  if (SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&customize))) && customize) {
+    customize->AddCheckButton(
+        kChkSubfoldersId,
+        L"包含子目录",
+        default_include_subfolders ? TRUE : FALSE);
+  }
+
+  hr = dialog->Show(owner);
+  if (FAILED(hr))
+    return std::nullopt;
+
+  FolderDialogResult out;
+  out.include_subfolders = default_include_subfolders;
+  if (customize) {
+    BOOL checked = default_include_subfolders ? TRUE : FALSE;
+    if (SUCCEEDED(customize->GetCheckButtonState(kChkSubfoldersId, &checked)))
+      out.include_subfolders = (checked != FALSE);
+  }
+
+  ComPtr<IShellItem> item;
+  hr = dialog->GetResult(&item);
+  if (FAILED(hr) || !item)
+    return std::nullopt;
+
+  PWSTR folder_path = nullptr;
+  hr = item->GetDisplayName(SIGDN_FILESYSPATH, &folder_path);
+  if (FAILED(hr) || !folder_path)
+    return std::nullopt;
+
+  out.path = folder_path;
+  CoTaskMemFree(folder_path);
+  return out;
+}
+
 std::optional<std::filesystem::path> savePlaylistFileDialog(HWND owner, std::wstring const& default_name) {
   ComPtr<IFileSaveDialog> dialog;
   HRESULT hr = CoCreateInstance(

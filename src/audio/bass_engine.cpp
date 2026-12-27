@@ -1,9 +1,11 @@
 #include "audio/bass_engine.hpp"
+#include "audio/tag_reader.hpp"
 #include "core/logger.hpp"
 #include "core/text.hpp"
 
 #include <bass/bass.h>
 #include <bass/bass_fx.h>
+#include <bass/bassmix.h>
 #include <bass/basswasapi.h>
 
 #include <windows.h>
@@ -140,7 +142,7 @@ void BassEngine::shutdown()
   initialized = false;
 }
 
-std::uint64_t BassEngine::open(TrackRef const& track, bool auto_play)
+std::uint64_t BassEngine::open(TrackRef const& track, bool auto_play, bool is_auto_switch)
 {
   std::uint64_t const gen = ++generation_counter;
   active_generation.store(gen, std::memory_order_release);
@@ -160,6 +162,7 @@ std::uint64_t BassEngine::open(TrackRef const& track, bool auto_play)
   cmd.generation = gen;
   cmd.track = track;
   cmd.flag = auto_play;
+  cmd.flag2 = is_auto_switch;
 
   {
     std::lock_guard<std::mutex> lock(cmd_mutex);
@@ -272,7 +275,7 @@ void BassEngine::setSurround(int level_0_to_16)
 
 void BassEngine::setPlaybackRate(double rate)
 {
-  double const clamped = std::clamp(rate, 0.5, 2.0);
+  double const clamped = std::clamp(rate, 0.25, 4.0);
   Command cmd;
   cmd.type = CmdType::SetPlaybackRate;
   cmd.value = static_cast<float>(clamped);
@@ -288,6 +291,57 @@ void BassEngine::setEq(EqSettings const& eq)
   Command cmd;
   cmd.type = CmdType::SetEq;
   cmd.eq = eq;
+  {
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    cmd_queue.push_back(cmd);
+  }
+  cmd_cv.notify_one();
+}
+
+void BassEngine::setChannelMixOptions(ChannelMixOptions const& opts)
+{
+  Command cmd;
+  cmd.type = CmdType::SetChannelMixOptions;
+  cmd.mix_opts = opts;
+  cmd.mix_opts.resample_quality = std::clamp(cmd.mix_opts.resample_quality, 0, 4);
+  {
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    cmd_queue.push_back(cmd);
+  }
+  cmd_cv.notify_one();
+}
+
+void BassEngine::setReplayGainOptions(ReplayGainOptions const& opts)
+{
+  Command cmd;
+  cmd.type = CmdType::SetReplayGainOptions;
+  cmd.rg_opts = opts;
+  cmd.rg_opts.mode = std::clamp(cmd.rg_opts.mode, 0, 2);
+  cmd.rg_opts.preamp_db = std::clamp(cmd.rg_opts.preamp_db, -96.0f, 96.0f);
+  {
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    cmd_queue.push_back(cmd);
+  }
+  cmd_cv.notify_one();
+}
+
+void BassEngine::setBufferMs(int ms)
+{
+  Command cmd;
+  cmd.type = CmdType::SetBufferMs;
+  cmd.device_id = std::clamp(ms, 100, 5000);
+  {
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    cmd_queue.push_back(cmd);
+  }
+  cmd_cv.notify_one();
+}
+
+void BassEngine::setThreadPriorityLevel(int level_0_to_5)
+{
+  Command cmd;
+  cmd.type = CmdType::SetThreadPriority;
+  cmd.device_id = std::clamp(level_0_to_5, 0, 5);
   {
     std::lock_guard<std::mutex> lock(cmd_mutex);
     cmd_queue.push_back(cmd);
@@ -388,6 +442,12 @@ EqSettings BassEngine::eqSettings() const
   return current_eq;
 }
 
+ChannelMixOptions BassEngine::channelMixOptions() const
+{
+  std::lock_guard<std::mutex> lock(state_mutex);
+  return current_mix;
+}
+
 OutputMode BassEngine::outputMode() const
 {
   std::lock_guard<std::mutex> lock(state_mutex);
@@ -405,10 +465,22 @@ std::vector<AudioDeviceInfo> BassEngine::enumerateDevices(OutputMode mode) const
   std::vector<AudioDeviceInfo> devices;
   if (mode == OutputMode::Shared)
   {
+    BASS_INFO binfo{};
+    bool const has_binfo = (BASS_GetInfo(&binfo) != FALSE);
+    DWORD const cur_dev = BASS_GetDevice();
+
     AudioDeviceInfo def;
     def.id = -1;
     def.name = L"默认音频设备";
     def.is_default = true;
+    if (has_binfo)
+    {
+      def.mix_freq = static_cast<int>(binfo.freq);
+      def.speakers = static_cast<int>(binfo.speakers);
+      def.latency_ms = static_cast<int>(binfo.latency);
+      def.min_buf_ms = static_cast<int>(binfo.minbuf);
+      def.certified = (binfo.flags & DSCAPS_CERTIFIED) != 0;
+    }
     devices.push_back(std::move(def));
 
     BASS_DEVICEINFO info{};
@@ -419,7 +491,16 @@ std::vector<AudioDeviceInfo> BassEngine::enumerateDevices(OutputMode mode) const
       AudioDeviceInfo item;
       item.id = static_cast<int>(dev);
       item.name = info.name ? tt::core::decodeBytes(info.name, tt::core::TextEncoding::Auto).text : L"";
+      item.driver = info.driver ? tt::core::decodeBytes(info.driver, tt::core::TextEncoding::Auto).text : L"";
       item.is_default = (info.flags & BASS_DEVICE_DEFAULT) != 0;
+      if (has_binfo && (dev == cur_dev || item.is_default))
+      {
+        item.mix_freq = static_cast<int>(binfo.freq);
+        item.speakers = static_cast<int>(binfo.speakers);
+        item.latency_ms = static_cast<int>(binfo.latency);
+        item.min_buf_ms = static_cast<int>(binfo.minbuf);
+        item.certified = (binfo.flags & DSCAPS_CERTIFIED) != 0;
+      }
       devices.push_back(std::move(item));
     }
   }
@@ -435,12 +516,88 @@ std::vector<AudioDeviceInfo> BassEngine::enumerateDevices(OutputMode mode) const
       AudioDeviceInfo item;
       item.id = static_cast<int>(dev);
       item.name = info.name ? tt::core::decodeBytes(info.name, tt::core::TextEncoding::Auto).text : L"";
+      item.driver = info.id ? tt::core::decodeBytes(info.id, tt::core::TextEncoding::Auto).text : L"";
       item.is_default = (info.flags & BASS_DEVICE_DEFAULT) != 0;
       item.is_wasapi = true;
+      item.mix_freq = static_cast<int>(info.mixfreq);
+      item.mix_chans = static_cast<int>(info.mixchans);
       devices.push_back(std::move(item));
     }
   }
   return devices;
+}
+
+BassEngine::MelFilterBank BassEngine::buildMelFilterBank(int sample_rate, int band_count)
+{
+  MelFilterBank bank;
+  bank.sample_rate = sample_rate;
+  bank.band_count = band_count;
+  bank.bands.resize(static_cast<size_t>(band_count));
+
+  double const nyquist = std::max(1000.0, static_cast<double>(sample_rate) * 0.5);
+  double const min_freq = 20.0;
+  double const max_freq = std::min(20000.0, nyquist);
+  auto hzToMel = [](double hz) {
+    return 2595.0 * std::log10(1.0 + hz / 700.0);
+  };
+  auto melToHz = [](double mel) {
+    return 700.0 * (std::pow(10.0, mel / 2595.0) - 1.0);
+  };
+  double const mel_min = hzToMel(min_freq);
+  double const mel_max = hzToMel(max_freq);
+
+  std::vector<double> bin_pos(static_cast<size_t>(band_count + 2), 1.0);
+  for (int k = 0; k < band_count + 2; ++k)
+  {
+    double const mel = mel_min + (mel_max - mel_min) * (static_cast<double>(k) / static_cast<double>(band_count + 1));
+    double const hz = melToHz(mel);
+    bin_pos[static_cast<size_t>(k)] = hz * 4096.0 / nyquist;
+  }
+
+  for (int b = 0; b < band_count; ++b)
+  {
+    double const left = bin_pos[static_cast<size_t>(b)];
+    double const center = bin_pos[static_cast<size_t>(b + 1)];
+    double const right = bin_pos[static_cast<size_t>(b + 2)];
+
+    int const k_start = std::clamp(static_cast<int>(std::ceil(left)), 1, 4095);
+    int const k_end = std::clamp(static_cast<int>(std::floor(right)), 1, 4095);
+
+    MelBandWeights bw;
+    float weight_sum = 0.0f;
+    if (k_end >= k_start)
+    {
+      bw.start_bin = k_start;
+      for (int k = k_start; k <= k_end; ++k)
+      {
+        double w = 0.0;
+        if (static_cast<double>(k) <= center)
+          w = (static_cast<double>(k) - left) / std::max(1e-6, center - left);
+        else
+          w = (right - static_cast<double>(k)) / std::max(1e-6, right - center);
+        float const wf = static_cast<float>(std::max(0.0, w));
+        bw.weights.push_back(wf);
+        weight_sum += wf;
+      }
+    }
+
+    if (weight_sum <= 1e-6f)
+    {
+      int const i0 = std::clamp(static_cast<int>(std::floor(center)), 1, 4094);
+      float const frac = static_cast<float>(std::clamp(center - static_cast<double>(i0), 0.0, 1.0));
+      bw.start_bin = i0;
+      bw.weights = {1.0f - frac, frac};
+    }
+    else
+    {
+      float const inv = 1.0f / weight_sum;
+      for (float& w : bw.weights)
+        w *= inv;
+    }
+
+    bank.bands[static_cast<size_t>(b)] = std::move(bw);
+  }
+  return bank;
 }
 
 bool BassEngine::getSpectrum(std::vector<float>& out_bins, int band_count)
@@ -453,35 +610,46 @@ bool BassEngine::getSpectrum(std::vector<float>& out_bins, int band_count)
   if (!stream_handle || cached_snapshot.state != AudioState::Playing)
     return false;
 
-  float fft[1024]{};
-  DWORD const got = BASS_ChannelGetData(stream_handle, fft, BASS_DATA_FFT2048);
+  float fft[4096]{};
+  DWORD const got = BASS_ChannelGetData(stream_handle, fft, BASS_DATA_FFT8192);
   if (got == static_cast<DWORD>(-1))
     return false;
 
-  double const nyquist = std::max(1000.0, static_cast<double>(stream_sample_rate) * 0.5);
-  double const min_freq = 20.0;
-  double const max_freq = std::min(20000.0, nyquist);
-  double const log_min = std::log10(min_freq);
-  double const log_max = std::log10(max_freq);
+  int const sr = std::max(8000, stream_sample_rate);
+  std::uint64_t const cache_key = (static_cast<std::uint64_t>(sr) << 16) | static_cast<std::uint64_t>(band_count);
+  auto it = mel_cache.find(cache_key);
+  if (it == mel_cache.end())
+  {
+    if (mel_cache.size() >= 256)
+      mel_cache.clear();
+    it = mel_cache.emplace(cache_key, buildMelFilterBank(sr, band_count)).first;
+  }
+  MelFilterBank const& bank = it->second;
 
   for (int b = 0; b < band_count; ++b)
   {
-    double const f0 = std::pow(10.0, log_min + (log_max - log_min) * (static_cast<double>(b) / band_count));
-    double const f1 = std::pow(10.0, log_min + (log_max - log_min) * (static_cast<double>(b + 1) / band_count));
+    MelBandWeights const& bw = bank.bands[static_cast<size_t>(b)];
+    float mag = 0.0f;
+    size_t const w_count = bw.weights.size();
+    for (size_t j = 0; j < w_count; ++j)
+      mag += fft[bw.start_bin + static_cast<int>(j)] * bw.weights[j];
 
-    int idx0 = static_cast<int>(std::floor(f0 * 1024.0 / nyquist));
-    int idx1 = static_cast<int>(std::ceil(f1 * 1024.0 / nyquist));
-    idx0 = std::clamp(idx0, 1, 1023);
-    idx1 = std::clamp(std::max(idx0, idx1), idx0, 1023);
+    // Map linear magnitude to [-68 dB .. -2 dB] -> [0.0 .. 1.0]
+    float const db = (mag > 1e-6f) ? (20.0f * std::log10(mag)) : -80.0f;
+    out_bins[static_cast<size_t>(b)] = std::clamp((db + 68.0f) / 66.0f, 0.0f, 1.0f);
+  }
 
-    float peak = 0.0f;
-    for (int i = idx0; i <= idx1; ++i)
-      peak = std::max(peak, fft[i]);
-
-    // Map linear magnitude to [-72 dB .. 0 dB] -> [0.0 .. 1.0]
-    float const db = (peak > 1e-6f) ? (20.0f * std::log10(peak)) : -80.0f;
-    float const norm = std::clamp((db + 72.0f) / 72.0f, 0.0f, 1.0f);
-    out_bins[static_cast<size_t>(b)] = norm;
+  if (band_count >= 64)
+  {
+    std::vector<float> smoothed = out_bins;
+    for (int b = 0; b < band_count; ++b)
+    {
+      float const left = (b > 0) ? out_bins[static_cast<size_t>(b - 1)] : out_bins[0];
+      float const cur = out_bins[static_cast<size_t>(b)];
+      float const right = (b + 1 < band_count) ? out_bins[static_cast<size_t>(b + 1)] : out_bins[static_cast<size_t>(b)];
+      smoothed[static_cast<size_t>(b)] = (left + cur * 2.0f + right) * 0.25f;
+    }
+    out_bins.swap(smoothed);
   }
   return true;
 }
@@ -573,9 +741,61 @@ void BassEngine::processCommand(Command const& cmd)
 
       DWORD const dec_flags = BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN | BASS_STREAM_DECODE;
       HSTREAM h = BASS_StreamCreateFile(FALSE, cmd.track.file.c_str(), 0, 0, dec_flags);
+      HSTREAM src_dec = h;
+      HSTREAM mix_h = 0;
+      int source_sr = 44100;
+      int source_ch = 2;
+      if (h)
+      {
+        BASS_CHANNELINFO src_info{};
+        BASS_ChannelGetInfo(h, &src_info);
+        source_sr = src_info.freq > 0 ? static_cast<int>(src_info.freq) : 44100;
+        source_ch = src_info.chans > 0 ? static_cast<int>(src_info.chans) : 2;
+      }
+
+      int mixer_out_ch = 0;
       bool tempo_used = false;
       if (h && current_mode == OutputMode::Shared)
       {
+        ChannelMixOptions mix_opts;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex);
+          mix_opts = current_mix;
+        }
+        int target_ch = source_ch;
+        if (mix_opts.channels == OutputChannels::Mono)
+          target_ch = 1;
+        else if (mix_opts.channels == OutputChannels::Stereo)
+          target_ch = 2;
+
+        int const target_sr = (mix_opts.resample_rate > 0) ? mix_opts.resample_rate : source_sr;
+        bool const need_mixer = (target_ch != source_ch) || (target_sr != source_sr);
+
+        if (need_mixer)
+        {
+          BASS_SetConfig(BASS_CONFIG_SRC, static_cast<DWORD>(std::clamp(mix_opts.resample_quality, 0, 4)));
+          HSTREAM mixer = BASS_Mixer_StreamCreate(
+              static_cast<DWORD>(target_sr), static_cast<DWORD>(target_ch),
+              BASS_MIXER_END | BASS_SAMPLE_FLOAT | BASS_STREAM_DECODE);
+          if (mixer)
+          {
+            DWORD const add_flags = (target_ch != source_ch)
+                ? (BASS_MIXER_CHAN_MATRIX | BASS_MIXER_CHAN_NORAMPIN)
+                : BASS_MIXER_CHAN_NORAMPIN;
+            if (BASS_Mixer_StreamAddChannel(mixer, h, add_flags))
+            {
+              BASS_ChannelSetAttribute(h, BASS_ATTRIB_SRC, static_cast<float>(std::clamp(mix_opts.resample_quality, 0, 4)));
+              mix_h = mixer;
+              mixer_out_ch = target_ch;
+              h = mixer;
+            }
+            else
+            {
+              BASS_StreamFree(mixer);
+            }
+          }
+        }
+
         HSTREAM tempo = BASS_FX_TempoCreate(h, BASS_FX_FREESOURCE);
         if (tempo)
         {
@@ -585,7 +805,13 @@ void BassEngine::processCommand(Command const& cmd)
         else
         {
           BASS_StreamFree(h);
+          if (mix_h && src_dec)
+            BASS_StreamFree(src_dec);
+          mix_h = 0;
+          mixer_out_ch = 0;
+          src_dec = 0;
           h = BASS_StreamCreateFile(FALSE, cmd.track.file.c_str(), 0, 0, BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN);
+          src_dec = h;
         }
       }
       if (!h)
@@ -613,8 +839,8 @@ void BassEngine::processCommand(Command const& cmd)
 
       BASS_CHANNELINFO cinfo{};
       BASS_ChannelGetInfo(h, &cinfo);
-      int const sr = cinfo.freq > 0 ? static_cast<int>(cinfo.freq) : 44100;
-      int const ch = cinfo.chans > 0 ? static_cast<int>(cinfo.chans) : 2;
+      int const sr = source_sr > 0 ? source_sr : (cinfo.freq > 0 ? static_cast<int>(cinfo.freq) : 44100);
+      int const ch = source_ch > 0 ? source_ch : (cinfo.chans > 0 ? static_cast<int>(cinfo.chans) : 2);
 
       if (current_mode == OutputMode::WasapiExclusive)
       {
@@ -648,16 +874,17 @@ void BassEngine::processCommand(Command const& cmd)
         wasapi_active = true;
       }
 
+      HSTREAM const pos_handle = (mix_h && src_dec) ? src_dec : h;
       if (cmd.track.begin_us > 0)
       {
         double const sec = static_cast<double>(cmd.track.begin_us) / 1000000.0;
-        QWORD const pos = BASS_ChannelSeconds2Bytes(h, sec);
-        BASS_ChannelSetPosition(h, pos, BASS_POS_BYTE);
+        QWORD const pos = BASS_ChannelSeconds2Bytes(pos_handle, sec);
+        BASS_ChannelSetPosition(pos_handle, pos, BASS_POS_BYTE);
       }
 
-      QWORD const total_bytes = BASS_ChannelGetLength(h, BASS_POS_BYTE);
+      QWORD const total_bytes = BASS_ChannelGetLength(pos_handle, BASS_POS_BYTE);
       double const total_sec = (total_bytes != static_cast<QWORD>(-1))
-          ? BASS_ChannelBytes2Seconds(h, total_bytes)
+          ? BASS_ChannelBytes2Seconds(pos_handle, total_bytes)
           : 0.0;
       TimeUs file_dur_us = static_cast<TimeUs>(total_sec * 1000000.0);
       TimeUs track_dur_us = file_dur_us - cmd.track.begin_us;
@@ -665,15 +892,22 @@ void BassEngine::processCommand(Command const& cmd)
         track_dur_us = *cmd.track.end_us - cmd.track.begin_us;
       track_dur_us = std::max<TimeUs>(0, track_dur_us);
 
+      ReplayGainInfo const rg_info = readReplayGain(cmd.track.file);
       {
         std::lock_guard<std::mutex> lock(state_mutex);
         stream_handle = h;
+        mixer_handle = mix_h;
+        active_mixer_channels = mixer_out_ch;
+        source_decode_handle = (mix_h && src_dec) ? src_dec : 0;
         is_tempo_stream = tempo_used;
         stream_sample_rate = sr;
         stream_channels = ch;
+        active_rg_info = rg_info;
         applyVolumeLocked();
+        applyReplayGainLocked();
         applyEqLocked();
         applySurroundLocked();
+        applyDownmixMatrixLocked();
         if (is_tempo_stream && std::abs(current_rate - 1.0) > 1e-4)
         {
           float const tempo_pct = static_cast<float>((current_rate - 1.0) * 100.0);
@@ -776,8 +1010,16 @@ void BassEngine::processCommand(Command const& cmd)
       if (current_track.end_us && target > *current_track.end_us)
         target = *current_track.end_us;
       double const sec = static_cast<double>(target) / 1000000.0;
-      QWORD const pos = BASS_ChannelSeconds2Bytes(stream_handle, sec);
-      BASS_ChannelSetPosition(stream_handle, pos, BASS_POS_BYTE);
+      if (mixer_handle && source_decode_handle)
+      {
+        QWORD const pos = BASS_ChannelSeconds2Bytes(source_decode_handle, sec);
+        BASS_Mixer_ChannelSetPosition(source_decode_handle, pos, BASS_POS_BYTE);
+      }
+      else
+      {
+        QWORD const pos = BASS_ChannelSeconds2Bytes(stream_handle, sec);
+        BASS_ChannelSetPosition(stream_handle, pos, BASS_POS_BYTE);
+      }
       updateSnapshotLocked();
       break;
     }
@@ -839,6 +1081,46 @@ void BassEngine::processCommand(Command const& cmd)
       std::lock_guard<std::mutex> lock(state_mutex);
       current_eq = cmd.eq;
       applyEqLocked();
+      break;
+    }
+
+    case CmdType::SetChannelMixOptions:
+    {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      current_mix = cmd.mix_opts;
+      BASS_SetConfig(BASS_CONFIG_SRC, static_cast<DWORD>(std::clamp(current_mix.resample_quality, 0, 4)));
+      if (source_decode_handle)
+        BASS_ChannelSetAttribute(source_decode_handle, BASS_ATTRIB_SRC, static_cast<float>(std::clamp(current_mix.resample_quality, 0, 4)));
+      applyDownmixMatrixLocked();
+      break;
+    }
+
+    case CmdType::SetReplayGainOptions:
+    {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      current_rg = cmd.rg_opts;
+      applyReplayGainLocked();
+      break;
+    }
+
+    case CmdType::SetBufferMs:
+    {
+      BASS_SetConfig(BASS_CONFIG_BUFFER, static_cast<DWORD>(std::clamp(cmd.device_id, 100, 5000)));
+      break;
+    }
+
+    case CmdType::SetThreadPriority:
+    {
+      static int const kPriorities[6] = {
+          THREAD_PRIORITY_IDLE,
+          THREAD_PRIORITY_BELOW_NORMAL,
+          THREAD_PRIORITY_NORMAL,
+          THREAD_PRIORITY_ABOVE_NORMAL,
+          THREAD_PRIORITY_HIGHEST,
+          THREAD_PRIORITY_TIME_CRITICAL,
+      };
+      int const lvl = std::clamp(cmd.device_id, 0, 5);
+      SetThreadPriority(GetCurrentThread(), kPriorities[lvl]);
       break;
     }
 
@@ -987,7 +1269,12 @@ void BassEngine::freeStream()
       eq_fx_handle = 0;
     }
     BASS_StreamFree(stream_handle);
+    if (mixer_handle && source_decode_handle)
+      BASS_StreamFree(source_decode_handle);
     stream_handle = 0;
+    mixer_handle = 0;
+    active_mixer_channels = 0;
+    source_decode_handle = 0;
     is_tempo_stream = false;
   }
 }
@@ -1004,6 +1291,25 @@ void BassEngine::applyVolumeLocked()
     BASS_ChannelSetAttribute(stream_handle, BASS_ATTRIB_VOL, vol);
     BASS_ChannelSetAttribute(stream_handle, BASS_ATTRIB_PAN, current_balance);
   }
+}
+
+void BassEngine::applyReplayGainLocked()
+{
+  if (!stream_handle)
+    return;
+
+  float scale = 1.0f;
+  if (current_rg.mode > 0)
+  {
+    float tag_db = 0.0f;
+    if (current_rg.mode == 2 && active_rg_info.album_gain_db)
+      tag_db = *active_rg_info.album_gain_db;
+    else if (active_rg_info.track_gain_db)
+      tag_db = *active_rg_info.track_gain_db;
+    float const total_db = std::clamp(tag_db + current_rg.preamp_db, -96.0f, 96.0f);
+    scale = std::pow(10.0f, total_db / 20.0f);
+  }
+  BASS_ChannelSetAttribute(stream_handle, BASS_ATTRIB_VOLDSP, scale);
 }
 
 void BassEngine::applyEqLocked()
@@ -1124,14 +1430,118 @@ void __stdcall BassEngine::onSurroundDsp(
   self->surround_delay_pos = dpos;
 }
 
+void BassEngine::applyDownmixMatrixLocked()
+{
+  if (!mixer_handle || !source_decode_handle || active_mixer_channels <= 0)
+    return;
+
+  int const in_ch = std::clamp(stream_channels, 1, 8);
+  int const out_ch = active_mixer_channels;
+  if (in_ch == out_ch)
+    return;
+
+  std::vector<float> matrix(static_cast<size_t>(out_ch * in_ch), 0.0f);
+  constexpr float kSqrtHalf = 0.70710678f;
+
+  // Build standard ITU-R BS.775 stereo rows first (handles 1..8 channels).
+  std::vector<float> left(static_cast<size_t>(in_ch), 0.0f);
+  std::vector<float> right(static_cast<size_t>(in_ch), 0.0f);
+
+  switch (in_ch)
+  {
+    case 1: // Mono
+      left[0] = 1.0f;
+      right[0] = 1.0f;
+      break;
+    case 2: // Stereo
+      left[0] = 1.0f;
+      right[1] = 1.0f;
+      break;
+    case 3: // FL, FR, FC
+      left[0] = 1.0f; right[1] = 1.0f;
+      left[2] = kSqrtHalf; right[2] = kSqrtHalf;
+      break;
+    case 4: // FL, FR, BL, BR
+      left[0] = 1.0f; right[1] = 1.0f;
+      left[2] = kSqrtHalf; right[3] = kSqrtHalf;
+      break;
+    case 5: // FL, FR, FC, BL, BR
+      left[0] = 1.0f; right[1] = 1.0f;
+      left[2] = kSqrtHalf; right[2] = kSqrtHalf;
+      left[3] = kSqrtHalf; right[4] = kSqrtHalf;
+      break;
+    case 6: // FL, FR, FC, LFE, BL, BR (5.1)
+      left[0] = 1.0f; right[1] = 1.0f;
+      left[2] = kSqrtHalf; right[2] = kSqrtHalf;
+      left[4] = kSqrtHalf; right[5] = kSqrtHalf;
+      break;
+    case 7: // FL, FR, FC, LFE, BC, SL, SR
+      left[0] = 1.0f; right[1] = 1.0f;
+      left[2] = kSqrtHalf; right[2] = kSqrtHalf;
+      left[4] = 0.5f; right[4] = 0.5f;
+      left[5] = kSqrtHalf; right[6] = kSqrtHalf;
+      break;
+    default: // 8ch: FL, FR, FC, LFE, BL, BR, SL, SR (7.1)
+      left[0] = 1.0f; right[1] = 1.0f;
+      left[2] = kSqrtHalf; right[2] = kSqrtHalf;
+      left[4] = kSqrtHalf; right[5] = kSqrtHalf;
+      left[6] = kSqrtHalf; right[7] = kSqrtHalf;
+      break;
+  }
+
+  if (out_ch == 1)
+  {
+    float* mono = matrix.data();
+    float sum = 0.0f;
+    for (int i = 0; i < in_ch; ++i)
+    {
+      mono[i] = 0.5f * (left[i] + right[i]);
+      sum += mono[i];
+    }
+    if (current_mix.normalize_matrix && sum > 1.0f)
+    {
+      for (int i = 0; i < in_ch; ++i)
+        mono[i] /= sum;
+    }
+  }
+  else if (out_ch == 2)
+  {
+    float* out_l = matrix.data();
+    float* out_r = matrix.data() + in_ch;
+    float lsum = 0.0f;
+    float rsum = 0.0f;
+    for (int i = 0; i < in_ch; ++i)
+    {
+      out_l[i] = left[i];
+      out_r[i] = right[i];
+      lsum += out_l[i];
+      rsum += out_r[i];
+    }
+    if (current_mix.normalize_matrix)
+    {
+      float const norm = std::max(1.0f, std::max(lsum, rsum));
+      for (int i = 0; i < in_ch; ++i)
+      {
+        out_l[i] /= norm;
+        out_r[i] /= norm;
+      }
+    }
+  }
+
+  BASS_Mixer_ChannelSetMatrix(source_decode_handle, matrix.data());
+}
+
 void BassEngine::updateSnapshotLocked()
 {
   if (!stream_handle)
     return;
-  QWORD const bytes = BASS_ChannelGetPosition(stream_handle, BASS_POS_BYTE);
+  HSTREAM const pos_handle = (mixer_handle && source_decode_handle) ? source_decode_handle : stream_handle;
+  QWORD const bytes = (mixer_handle && source_decode_handle)
+      ? BASS_Mixer_ChannelGetPosition(source_decode_handle, BASS_POS_BYTE)
+      : BASS_ChannelGetPosition(stream_handle, BASS_POS_BYTE);
   if (bytes != static_cast<QWORD>(-1))
   {
-    double const sec = BASS_ChannelBytes2Seconds(stream_handle, bytes);
+    double const sec = BASS_ChannelBytes2Seconds(pos_handle, bytes);
     TimeUs const file_us = static_cast<TimeUs>(sec * 1000000.0);
     cached_snapshot.audible_us = std::max<TimeUs>(0, file_us - current_track.begin_us);
   }

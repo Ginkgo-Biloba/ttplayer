@@ -56,7 +56,280 @@ bool atomicReplaceFile(std::filesystem::path const& tmp_path, std::filesystem::p
   return false;
 }
 
+bool equalsIgnoreCase(std::wstring_view a, std::wstring_view b)
+{
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+  {
+    if (std::towlower(a[i]) != std::towlower(b[i]))
+      return false;
+  }
+  return true;
+}
+
+std::wstring lookupTrackField(TrackItem const& item, std::wstring_view name)
+{
+  if (equalsIgnoreCase(name, L"Title"))
+    return item.title;
+  if (equalsIgnoreCase(name, L"Artist"))
+    return item.artist;
+  if (equalsIgnoreCase(name, L"Album"))
+    return item.album;
+  if (equalsIgnoreCase(name, L"Genre"))
+    return item.genre;
+  if (equalsIgnoreCase(name, L"Comment"))
+    return item.comment;
+  if (equalsIgnoreCase(name, L"Date") || equalsIgnoreCase(name, L"Year"))
+    return item.year > 0 ? std::to_wstring(item.year) : L"";
+  if (equalsIgnoreCase(name, L"Tracknumber") || equalsIgnoreCase(name, L"Track"))
+    return item.track_number > 0 ? std::to_wstring(item.track_number) : L"";
+  for (auto const& kv : item.extra_tags)
+  {
+    if (equalsIgnoreCase(kv.first, name))
+      return kv.second;
+  }
+  return {};
+}
+
+std::wstring formatCodecName(std::filesystem::path const& path)
+{
+  std::wstring ext = toLowerWide(path.extension().wstring());
+  if (!ext.empty() && ext.front() == L'.')
+    ext.erase(ext.begin());
+  if (ext == L"mp3" || ext == L"mp2" || ext == L"mp1")
+    return L"MPEG";
+  for (wchar_t& ch : ext)
+    ch = static_cast<wchar_t>(std::towupper(ch));
+  return ext.empty() ? L"N/A" : ext;
+}
+
+bool tryFormatPattern(
+    TrackItem const& item,
+    std::wstring_view pattern,
+    std::wstring& out_text)
+{
+  out_text.clear();
+  if (pattern.empty())
+    return false;
+
+  size_t actual_length = 0;
+  size_t last_rating_length = 0;
+
+  for (size_t offset = 0; offset < pattern.size();)
+  {
+    size_t const marker = pattern.find(L'%', offset);
+    if (marker == std::wstring_view::npos)
+    {
+      out_text.append(pattern.substr(offset));
+      break;
+    }
+    out_text.append(pattern.substr(offset, marker - offset));
+    if (marker + 1 >= pattern.size())
+      return false;
+
+    wchar_t const token = pattern[marker + 1];
+    std::wstring_view long_name;
+    size_t next = marker + 2;
+    if (token == L'(')
+    {
+      size_t const close = pattern.find(L')', next);
+      if (close == std::wstring_view::npos || close == next)
+        return false;
+      long_name = pattern.substr(next, close - next);
+      next = close + 1;
+    }
+
+    if (!long_name.empty())
+    {
+      std::wstring val = lookupTrackField(item, long_name);
+      if (!val.empty())
+      {
+        actual_length += val.size();
+        out_text += val;
+      }
+      else
+      {
+        out_text += L"<未知 ";
+        out_text += long_name;
+        out_text += L">";
+      }
+    }
+    else if (token == L'F')
+    {
+      std::wstring const val = item.file.stem().wstring();
+      actual_length += val.size();
+      out_text += val;
+    }
+    else if (token == L'E')
+    {
+      std::wstring ext = item.file.extension().wstring();
+      if (!ext.empty() && ext.front() == L'.')
+        ext.erase(ext.begin());
+      actual_length += ext.size();
+      out_text += ext;
+    }
+    else if (token == L'P')
+    {
+      std::wstring const parent = item.file.parent_path().filename().wstring();
+      actual_length += parent.size();
+      out_text += parent;
+    }
+    else if (token == L'C')
+    {
+      std::wstring const codec = formatCodecName(item.file);
+      if (codec != L"N/A")
+        actual_length += codec.size();
+      out_text += codec;
+    }
+    else if (token == L'B')
+    {
+      if (item.bitrate_kbps <= 0)
+      {
+        out_text += L"N/A";
+      }
+      else if (item.bitrate_kbps <= 1000)
+      {
+        std::wstring const br = std::to_wstring(item.bitrate_kbps) + L"K";
+        actual_length += br.size();
+        out_text += br;
+      }
+      else
+      {
+        wchar_t buf[32]{};
+        swprintf_s(buf, L"%.2fM", static_cast<double>(item.bitrate_kbps) / 1000.0);
+        std::wstring const br(buf);
+        actual_length += br.size();
+        out_text += br;
+      }
+    }
+    else if (token == L'R')
+    {
+      int const stars = std::clamp(item.rating, 0, 5);
+      std::wstring r;
+      for (int s = 0; s < 5; ++s)
+        r.push_back(s < stars ? L'★' : L'☆');
+      actual_length += r.size();
+      last_rating_length = r.size();
+      out_text += r;
+    }
+    else if (token == L'A')
+    {
+      if (!item.artist.empty())
+      {
+        actual_length += item.artist.size();
+        out_text += item.artist;
+      }
+      else
+      {
+        out_text += L"<未知艺术家>";
+      }
+    }
+    else if (token == L'T')
+    {
+      if (!item.title.empty())
+      {
+        actual_length += item.title.size();
+        out_text += item.title;
+      }
+      else
+      {
+        out_text += L"<未知标题>";
+      }
+    }
+    else if (token == L'L')
+    {
+      if (!item.album.empty())
+      {
+        actual_length += item.album.size();
+        out_text += item.album;
+      }
+      else
+      {
+        out_text += L"<未知专辑>";
+      }
+    }
+    else if (token == L'I')
+    {
+      if (item.track_number > 0)
+      {
+        std::wstring const s = std::to_wstring(item.track_number);
+        actual_length += s.size();
+        out_text += s;
+      }
+      else
+      {
+        out_text += L"0";
+      }
+    }
+    else if (token == L'G')
+    {
+      if (!item.genre.empty())
+      {
+        actual_length += item.genre.size();
+        out_text += item.genre;
+      }
+      else
+      {
+        out_text += L"<未知流派>";
+      }
+    }
+    else if (token == L'Y')
+    {
+      if (item.year > 0)
+      {
+        std::wstring const s = std::to_wstring(item.year);
+        actual_length += s.size();
+        out_text += s;
+      }
+      else
+      {
+        out_text += L"<未知年代>";
+      }
+    }
+    else if (token == L'D')
+    {
+      if (!item.comment.empty())
+      {
+        actual_length += item.comment.size();
+        out_text += item.comment;
+      }
+      else
+      {
+        out_text += L"<未知备注>";
+      }
+    }
+    else
+    {
+      out_text.push_back(token);
+    }
+
+    offset = next;
+  }
+
+  return actual_length != last_rating_length;
+}
+
 } // namespace detail
+
+std::wstring formatPlaylistTitle(
+    TrackItem const& item,
+    TitleFormatOptions const& opts,
+    int row_index)
+{
+  std::wstring body;
+  bool ok = false;
+  if (opts.use_tag_format && !opts.tag_format.empty())
+    ok = detail::tryFormatPattern(item, opts.tag_format, body);
+  if (!ok && !opts.default_format.empty())
+    ok = detail::tryFormatPattern(item, opts.default_format, body);
+  if (!ok || body.empty())
+    body = item.file.stem().wstring();
+
+  if (opts.show_number && row_index >= 0)
+    return std::to_wstring(row_index + 1) + L". " + body;
+  return body;
+}
 
 std::wstring TrackItem::displayTitle() const
 {
@@ -195,7 +468,71 @@ int PlaylistManager::addTrack(std::uint64_t playlist_id, TrackItem item)
   return idx;
 }
 
-int PlaylistManager::addFileWithProbe(std::uint64_t playlist_id, std::filesystem::path const& path)
+TrackItem PlaylistManager::buildTrackItemFromPath(std::filesystem::path const& path, bool probe_metadata)
+{
+  TrackItem item;
+  item.id = allocateTrackId();
+  item.file = path;
+  std::error_code ec;
+  item.available = std::filesystem::exists(path, ec);
+
+  if (probe_metadata && item.available)
+  {
+    tt::audio::TrackMetadata meta;
+    if (tt::audio::readTrackMetadata(path, meta, false))
+    {
+      item.title = std::move(meta.title);
+      item.artist = std::move(meta.artist);
+      item.album = std::move(meta.album);
+      item.genre = std::move(meta.genre);
+      item.comment = std::move(meta.comment);
+      item.year = static_cast<int>(meta.year);
+      item.track_number = static_cast<int>(meta.track_number);
+      item.duration_us = meta.duration_us;
+      item.sample_rate = meta.sample_rate;
+      item.channels = meta.channels;
+      item.bitrate_kbps = meta.bitrate_kbps;
+      item.extra_tags = std::move(meta.extra_tags);
+    }
+    item.info_loaded = true;
+  }
+  return item;
+}
+
+std::vector<std::filesystem::path> PlaylistManager::collectAudioFilesInDirectory(
+    std::filesystem::path const& dir,
+    bool recursive)
+{
+  std::vector<std::filesystem::path> files;
+  std::error_code ec;
+  if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec))
+    return files;
+
+  if (recursive)
+  {
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec);
+         it != std::filesystem::recursive_directory_iterator(); ++it)
+    {
+      if (it->is_regular_file(ec) && isSupportedAudioExtension(it->path()))
+        files.push_back(it->path());
+    }
+  }
+  else
+  {
+    for (auto it = std::filesystem::directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec);
+         it != std::filesystem::directory_iterator(); ++it)
+    {
+      if (it->is_regular_file(ec) && isSupportedAudioExtension(it->path()))
+        files.push_back(it->path());
+    }
+  }
+  std::sort(files.begin(), files.end());
+  return files;
+}
+
+int PlaylistManager::addFileWithProbe(std::uint64_t playlist_id, std::filesystem::path const& path, bool probe_metadata)
 {
   auto* pl = findPlaylist(playlist_id);
   if (!pl)
@@ -218,10 +555,12 @@ int PlaylistManager::addFileWithProbe(std::uint64_t playlist_id, std::filesystem
       item.title = ct.title.empty() ? tt::core::formatString(L"Track %02d", ct.track_number) : ct.title;
       item.artist = ct.performer;
       item.album = ct.album;
+      item.track_number = ct.track_number;
       if (ct.end_us && *ct.end_us > ct.begin_us)
         item.duration_us = *ct.end_us - ct.begin_us;
       std::error_code ec;
       item.available = std::filesystem::exists(ct.audio_file, ec);
+      item.info_loaded = true;
       pl->tracks.push_back(std::move(item));
       ++added;
     }
@@ -241,26 +580,33 @@ int PlaylistManager::addFileWithProbe(std::uint64_t playlist_id, std::filesystem
   std::error_code ec;
   item.available = std::filesystem::exists(path, ec);
 
-  tt::audio::TrackMetadata meta;
-  if (tt::audio::readTrackMetadata(path, meta, false))
+  if (probe_metadata)
   {
-    item.title = std::move(meta.title);
-    item.artist = std::move(meta.artist);
-    item.album = std::move(meta.album);
-    item.duration_us = meta.duration_us;
-    item.sample_rate = meta.sample_rate;
-    item.channels = meta.channels;
-    item.bitrate_kbps = meta.bitrate_kbps;
+    tt::audio::TrackMetadata meta;
+    if (tt::audio::readTrackMetadata(path, meta, false))
+    {
+      item.title = std::move(meta.title);
+      item.artist = std::move(meta.artist);
+      item.album = std::move(meta.album);
+      item.genre = std::move(meta.genre);
+      item.comment = std::move(meta.comment);
+      item.year = static_cast<int>(meta.year);
+      item.track_number = static_cast<int>(meta.track_number);
+      item.duration_us = meta.duration_us;
+      item.sample_rate = meta.sample_rate;
+      item.channels = meta.channels;
+      item.bitrate_kbps = meta.bitrate_kbps;
+      item.extra_tags = std::move(meta.extra_tags);
+    }
+    item.info_loaded = true;
   }
-  if (item.title.empty())
-    item.title = path.stem().wstring();
 
   pl->tracks.push_back(std::move(item));
   pl->shuffle_bag.clear();
   return 1;
 }
 
-int PlaylistManager::addDirectoryRecursive(std::uint64_t playlist_id, std::filesystem::path const& dir)
+int PlaylistManager::addDirectoryRecursive(std::uint64_t playlist_id, std::filesystem::path const& dir, bool probe_metadata)
 {
   std::error_code ec;
   if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec))
@@ -278,8 +624,47 @@ int PlaylistManager::addDirectoryRecursive(std::uint64_t playlist_id, std::files
   std::sort(files.begin(), files.end());
   int total = 0;
   for (auto const& f : files)
-    total += addFileWithProbe(playlist_id, f);
+    total += addFileWithProbe(playlist_id, f, probe_metadata);
   return total;
+}
+
+bool PlaylistManager::probeTrackMetadata(std::uint64_t playlist_id, int index, bool force)
+{
+  auto* pl = findPlaylist(playlist_id);
+  if (!pl || index < 0 || static_cast<size_t>(index) >= pl->tracks.size())
+    return false;
+  auto& item = pl->tracks[static_cast<size_t>(index)];
+  if (item.info_loaded && !force)
+    return false;
+  item.info_loaded = true;
+  if (detail::isUrlLike(item.file.wstring()))
+    return false;
+  std::error_code ec;
+  item.available = std::filesystem::exists(item.file, ec);
+  if (!item.available)
+    return false;
+
+  tt::audio::TrackMetadata meta;
+  if (!tt::audio::readTrackMetadata(item.file, meta, false))
+    return false;
+
+  item.title = std::move(meta.title);
+  item.artist = std::move(meta.artist);
+  item.album = std::move(meta.album);
+  item.genre = std::move(meta.genre);
+  item.comment = std::move(meta.comment);
+  item.year = static_cast<int>(meta.year);
+  item.track_number = static_cast<int>(meta.track_number);
+  if (meta.duration_us > 0)
+    item.duration_us = meta.duration_us;
+  if (meta.sample_rate > 0)
+    item.sample_rate = meta.sample_rate;
+  if (meta.channels > 0)
+    item.channels = meta.channels;
+  if (meta.bitrate_kbps > 0)
+    item.bitrate_kbps = meta.bitrate_kbps;
+  item.extra_tags = std::move(meta.extra_tags);
+  return true;
 }
 
 bool PlaylistManager::removeTracks(std::uint64_t playlist_id, std::vector<int> indices)
@@ -476,6 +861,8 @@ std::optional<int> PlaylistManager::advancePrev()
 
 void PlaylistManager::setPlayingTrack(std::uint64_t playlist_id, int index)
 {
+  for (auto& other : lists)
+    other.playing_index = -1;
   if (auto* pl = findPlaylist(playlist_id))
   {
     playing_list_id = playlist_id;
@@ -568,6 +955,12 @@ int PlaylistManager::importM3u8(std::uint64_t playlist_id, std::filesystem::path
       item.duration_us = pending_dur_us;
       std::error_code ec;
       item.available = std::filesystem::exists(p, ec);
+      if (ignore_missing_on_load && !item.available)
+      {
+        pending_title.clear();
+        pending_dur_us = 0;
+        continue;
+      }
     }
 
     pl->tracks.push_back(std::move(item));
@@ -650,6 +1043,14 @@ bool PlaylistManager::saveToXml(std::filesystem::path const& xml_path) const
         t_node.append_attribute("artist") = tt::core::wideToUtf8(tr.artist).c_str();
       if (!tr.album.empty())
         t_node.append_attribute("album") = tt::core::wideToUtf8(tr.album).c_str();
+      if (!tr.genre.empty())
+        t_node.append_attribute("genre") = tt::core::wideToUtf8(tr.genre).c_str();
+      if (!tr.comment.empty())
+        t_node.append_attribute("comment") = tt::core::wideToUtf8(tr.comment).c_str();
+      if (tr.year > 0)
+        t_node.append_attribute("year") = tr.year;
+      if (tr.track_number > 0)
+        t_node.append_attribute("track_number") = tr.track_number;
       if (tr.duration_us > 0)
         t_node.append_attribute("duration_us") = static_cast<long long>(tr.duration_us);
       if (tr.sample_rate > 0)
@@ -658,6 +1059,8 @@ bool PlaylistManager::saveToXml(std::filesystem::path const& xml_path) const
         t_node.append_attribute("channels") = tr.channels;
       if (tr.bitrate_kbps > 0)
         t_node.append_attribute("bitrate_kbps") = tr.bitrate_kbps;
+      if (tr.info_loaded)
+        t_node.append_attribute("info_loaded") = true;
     }
   }
 
@@ -720,7 +1123,10 @@ bool PlaylistManager::loadFromXml(std::filesystem::path const& xml_path)
       item.sample_rate = t_node.attribute("sample_rate").as_int(0);
       item.channels = t_node.attribute("channels").as_int(0);
       item.bitrate_kbps = t_node.attribute("bitrate_kbps").as_int(0);
-      item.available = !detail::isUrlLike(item.file.wstring()) && std::filesystem::exists(item.file, ec);
+      bool const is_url = detail::isUrlLike(item.file.wstring());
+      item.available = !is_url && std::filesystem::exists(item.file, ec);
+      if (ignore_missing_on_load && !is_url && !item.available)
+        continue;
       pl.tracks.push_back(std::move(item));
     }
     loaded.push_back(std::move(pl));
@@ -741,48 +1147,140 @@ bool PlaylistManager::loadFromXml(std::filesystem::path const& xml_path)
   return true;
 }
 
+int PlaylistManager::activePlaylistIndex() const
+{
+  for (size_t i = 0; i < lists.size(); ++i)
+  {
+    if (lists[i].id == active_list_id)
+      return static_cast<int>(i);
+  }
+  return 0;
+}
+
+void PlaylistManager::setActivePlaylistByIndex(int index)
+{
+  if (lists.empty())
+    return;
+  int const clamped = std::clamp(index, 0, static_cast<int>(lists.size()) - 1);
+  active_list_id = lists[static_cast<size_t>(clamped)].id;
+  playing_list_id = active_list_id;
+}
+
+namespace detail {
+
+void writeTrackXmlNode(pugi::xml_node pl_node, TrackItem const& tr, bool save_tags_cache)
+{
+  auto t_node = pl_node.append_child("track");
+  t_node.append_attribute("file") = tt::core::wideToUtf8(tr.file.wstring()).c_str();
+  if (tr.begin_us > 0)
+    t_node.append_attribute("begin_us") = static_cast<long long>(tr.begin_us);
+  if (tr.end_us)
+    t_node.append_attribute("end_us") = static_cast<long long>(*tr.end_us);
+
+  if (!save_tags_cache || !tr.info_loaded)
+    return;
+
+  if (!tr.title.empty())
+    t_node.append_attribute("title") = tt::core::wideToUtf8(tr.title).c_str();
+  if (!tr.artist.empty())
+    t_node.append_attribute("artist") = tt::core::wideToUtf8(tr.artist).c_str();
+  if (!tr.album.empty())
+    t_node.append_attribute("album") = tt::core::wideToUtf8(tr.album).c_str();
+  if (!tr.genre.empty())
+    t_node.append_attribute("genre") = tt::core::wideToUtf8(tr.genre).c_str();
+  if (!tr.comment.empty())
+    t_node.append_attribute("comment") = tt::core::wideToUtf8(tr.comment).c_str();
+  if (tr.year > 0)
+    t_node.append_attribute("year") = tr.year;
+  if (tr.track_number > 0)
+    t_node.append_attribute("track_number") = tr.track_number;
+  if (tr.duration_us > 0)
+    t_node.append_attribute("duration_us") = static_cast<long long>(tr.duration_us);
+  if (tr.sample_rate > 0)
+    t_node.append_attribute("sample_rate") = tr.sample_rate;
+  if (tr.channels > 0)
+    t_node.append_attribute("channels") = tr.channels;
+  if (tr.bitrate_kbps > 0)
+    t_node.append_attribute("bitrate_kbps") = tr.bitrate_kbps;
+  t_node.append_attribute("info_loaded") = true;
+
+  if (!tr.extra_tags.empty())
+  {
+    auto tag_node = t_node.append_child("tag");
+    for (auto const& kv : tr.extra_tags)
+    {
+      if (kv.first.empty() || kv.second.empty())
+        continue;
+      auto f_node = tag_node.append_child("f");
+      f_node.append_attribute("name") = tt::core::wideToUtf8(kv.first).c_str();
+      f_node.append_attribute("val") = tt::core::wideToUtf8(kv.second).c_str();
+    }
+  }
+}
+
+TrackItem readTrackXmlNode(pugi::xml_node t_node, std::uint64_t id, std::error_code& ec)
+{
+  TrackItem item;
+  item.id = id;
+  item.file = tt::core::utf8ToWide(t_node.attribute("file").as_string());
+  item.begin_us = t_node.attribute("begin_us").as_llong(0);
+  if (auto end_attr = t_node.attribute("end_us"))
+    item.end_us = end_attr.as_llong(0);
+  item.title = tt::core::utf8ToWide(t_node.attribute("title").as_string());
+  item.artist = tt::core::utf8ToWide(t_node.attribute("artist").as_string());
+  item.album = tt::core::utf8ToWide(t_node.attribute("album").as_string());
+  item.genre = tt::core::utf8ToWide(t_node.attribute("genre").as_string());
+  item.comment = tt::core::utf8ToWide(t_node.attribute("comment").as_string());
+  item.year = t_node.attribute("year").as_int(0);
+  item.track_number = t_node.attribute("track_number").as_int(0);
+  item.duration_us = t_node.attribute("duration_us").as_llong(0);
+  item.sample_rate = t_node.attribute("sample_rate").as_int(0);
+  item.channels = t_node.attribute("channels").as_int(0);
+  item.bitrate_kbps = t_node.attribute("bitrate_kbps").as_int(0);
+  item.info_loaded = t_node.attribute("info_loaded").as_bool(
+      item.duration_us > 0 || !item.artist.empty() || !item.album.empty());
+
+  if (auto tag_node = t_node.child("tag"))
+  {
+    for (auto f_node : tag_node.children("f"))
+    {
+      std::wstring key = tt::core::utf8ToWide(f_node.attribute("name").as_string());
+      std::wstring val = tt::core::utf8ToWide(f_node.attribute("val").as_string());
+      if (!key.empty() && !val.empty())
+        item.extra_tags.emplace_back(std::move(key), std::move(val));
+    }
+  }
+
+  bool const is_url = isUrlLike(item.file.wstring());
+  item.available = !is_url && std::filesystem::exists(item.file, ec);
+  return item;
+}
+
+bool isFourDigitXmlSlot(std::filesystem::path const& path, int& out_slot)
+{
+  std::wstring const name = path.filename().wstring();
+  if (name.size() != 8 || toLowerWide(path.extension().wstring()) != L".xml")
+    return false;
+  for (int i = 0; i < 4; ++i)
+  {
+    if (name[static_cast<size_t>(i)] < L'0' || name[static_cast<size_t>(i)] > L'9')
+      return false;
+  }
+  out_slot = _wtoi(name.substr(0, 4).c_str());
+  return true;
+}
+
+} // namespace detail
+
 bool PlaylistManager::saveToDirectory(std::filesystem::path const& dir_path) const
 {
   std::error_code ec;
   std::filesystem::create_directories(dir_path, ec);
 
-  // Save index manifest (list order, names, active/playing IDs, play_mode)
+  // Save each playlist as 0000.xml, 0001.xml, ... (official slot-ordered storage)
+  for (size_t i = 0; i < lists.size(); ++i)
   {
-    pugi::xml_document idx_doc;
-    auto decl = idx_doc.prepend_child(pugi::node_declaration);
-    decl.append_attribute("version") = "1.0";
-    decl.append_attribute("encoding") = "UTF-8";
-
-    auto root = idx_doc.append_child("ttplayer_playlist_index");
-    root.append_attribute("schema") = 1;
-    root.append_attribute("active_id") = static_cast<unsigned long long>(active_list_id);
-    root.append_attribute("playing_id") = static_cast<unsigned long long>(playing_list_id);
-    root.append_attribute("play_mode") = static_cast<int>(mode);
-
-    for (auto const& pl : lists)
-    {
-      auto entry = root.append_child("list");
-      entry.append_attribute("id") = static_cast<unsigned long long>(pl.id);
-      entry.append_attribute("name") = tt::core::wideToUtf8(pl.name).c_str();
-      std::wstring const fname = tt::core::formatString(L"list_%llu.xml", static_cast<unsigned long long>(pl.id));
-      entry.append_attribute("file") = tt::core::wideToUtf8(fname).c_str();
-    }
-
-    std::filesystem::path const idx_path = dir_path / L"index.xml";
-    std::filesystem::path idx_tmp = idx_path;
-    idx_tmp += L".tmp";
-    std::ofstream ofs(idx_tmp, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open())
-      return false;
-    idx_doc.save(ofs, "  ", pugi::format_default, pugi::encoding_utf8);
-    ofs.close();
-    if (!ofs || !detail::atomicReplaceFile(idx_tmp, idx_path))
-      return false;
-  }
-
-  // Save each playlist into its own file
-  for (auto const& pl : lists)
-  {
+    auto const& pl = lists[i];
     pugi::xml_document doc;
     auto decl = doc.prepend_child(pugi::node_declaration);
     decl.append_attribute("version") = "1.0";
@@ -796,30 +1294,9 @@ bool PlaylistManager::saveToDirectory(std::filesystem::path const& dir_path) con
     pl_node.append_attribute("focused_index") = pl.focused_index;
 
     for (auto const& tr : pl.tracks)
-    {
-      auto t_node = pl_node.append_child("track");
-      t_node.append_attribute("file") = tt::core::wideToUtf8(tr.file.wstring()).c_str();
-      if (tr.begin_us > 0)
-        t_node.append_attribute("begin_us") = static_cast<long long>(tr.begin_us);
-      if (tr.end_us)
-        t_node.append_attribute("end_us") = static_cast<long long>(*tr.end_us);
-      if (!tr.title.empty())
-        t_node.append_attribute("title") = tt::core::wideToUtf8(tr.title).c_str();
-      if (!tr.artist.empty())
-        t_node.append_attribute("artist") = tt::core::wideToUtf8(tr.artist).c_str();
-      if (!tr.album.empty())
-        t_node.append_attribute("album") = tt::core::wideToUtf8(tr.album).c_str();
-      if (tr.duration_us > 0)
-        t_node.append_attribute("duration_us") = static_cast<long long>(tr.duration_us);
-      if (tr.sample_rate > 0)
-        t_node.append_attribute("sample_rate") = tr.sample_rate;
-      if (tr.channels > 0)
-        t_node.append_attribute("channels") = tr.channels;
-      if (tr.bitrate_kbps > 0)
-        t_node.append_attribute("bitrate_kbps") = tr.bitrate_kbps;
-    }
+      detail::writeTrackXmlNode(pl_node, tr, save_tags_cache);
 
-    std::filesystem::path const file_path = dir_path / tt::core::formatString(L"list_%llu.xml", static_cast<unsigned long long>(pl.id));
+    std::filesystem::path const file_path = dir_path / tt::core::formatString(L"%04zu.xml", i);
     std::filesystem::path tmp = file_path;
     tmp += L".tmp";
     std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
@@ -831,12 +1308,97 @@ bool PlaylistManager::saveToDirectory(std::filesystem::path const& dir_path) con
       detail::atomicReplaceFile(tmp, file_path);
   }
 
+  // Remove stale slot files beyond lists.size() and legacy index.xml / list_*.xml
+  std::filesystem::remove(dir_path / L"index.xml", ec);
+  for (auto it = std::filesystem::directory_iterator(dir_path, ec);
+       it != std::filesystem::directory_iterator(); ++it)
+  {
+    if (!it->is_regular_file(ec))
+      continue;
+    std::wstring const fname = it->path().filename().wstring();
+    int slot = -1;
+    if (detail::isFourDigitXmlSlot(it->path(), slot))
+    {
+      if (slot >= static_cast<int>(lists.size()))
+        std::filesystem::remove(it->path(), ec);
+    }
+    else if (fname.rfind(L"list_", 0) == 0 && detail::toLowerWide(it->path().extension().wstring()) == L".xml")
+    {
+      std::filesystem::remove(it->path(), ec);
+    }
+  }
+
   return true;
 }
 
-bool PlaylistManager::loadFromDirectory(std::filesystem::path const& dir_path)
+bool PlaylistManager::loadFromDirectory(
+    std::filesystem::path const& dir_path,
+    int active_index_hint,
+    PlayMode mode_hint)
 {
   std::error_code ec;
+  if (!std::filesystem::exists(dir_path, ec))
+    return false;
+
+  // Prefer slot-numbered 0000.xml, 0001.xml, ...
+  std::vector<std::pair<int, std::filesystem::path>> slot_files;
+  for (auto it = std::filesystem::directory_iterator(dir_path, ec);
+       it != std::filesystem::directory_iterator(); ++it)
+  {
+    if (!it->is_regular_file(ec))
+      continue;
+    int slot = -1;
+    if (detail::isFourDigitXmlSlot(it->path(), slot))
+      slot_files.emplace_back(slot, it->path());
+  }
+
+  if (!slot_files.empty())
+  {
+    std::sort(slot_files.begin(), slot_files.end(), [](auto const& a, auto const& b) {
+      return a.first < b.first;
+    });
+
+    std::vector<Playlist> loaded;
+    std::uint64_t max_list_id = 0;
+    for (auto const& sf : slot_files)
+    {
+      std::ifstream lifs(sf.second, std::ios::binary);
+      pugi::xml_document ldoc;
+      if (!lifs.is_open() || !ldoc.load(lifs))
+        continue;
+      auto pl_node = ldoc.child("playlist");
+      if (!pl_node)
+        continue;
+
+      Playlist pl;
+      pl.id = pl_node.attribute("id").as_ullong(next_list_id++);
+      max_list_id = std::max(max_list_id, pl.id);
+      pl.name = tt::core::utf8ToWide(pl_node.attribute("name").as_string("默认列表"));
+      pl.playing_index = pl_node.attribute("playing_index").as_int(-1);
+      pl.last_track_index = pl_node.attribute("last_track_index").as_int(pl.playing_index);
+      pl.focused_index = pl_node.attribute("focused_index").as_int(-1);
+      for (auto t_node : pl_node.children("track"))
+      {
+        TrackItem item = detail::readTrackXmlNode(t_node, allocateTrackId(), ec);
+        bool const is_url = detail::isUrlLike(item.file.wstring());
+        if (ignore_missing_on_load && !is_url && !item.available)
+          continue;
+        pl.tracks.push_back(std::move(item));
+      }
+      loaded.push_back(std::move(pl));
+    }
+
+    if (loaded.empty())
+      return false;
+
+    lists = std::move(loaded);
+    next_list_id = std::max(next_list_id, max_list_id + 1);
+    setActivePlaylistByIndex(active_index_hint);
+    mode = mode_hint;
+    return true;
+  }
+
+  // Legacy fallback: index.xml + list_*.xml
   std::filesystem::path const idx_path = dir_path / L"index.xml";
   if (!std::filesystem::exists(idx_path, ec))
     return loadFromXml(dir_path / L"playlists.xml");
@@ -872,25 +1434,14 @@ bool PlaylistManager::loadFromDirectory(std::filesystem::path const& dir_path)
       if (auto pl_node = ldoc.child("playlist"))
       {
         pl.playing_index = pl_node.attribute("playing_index").as_int(-1);
-    pl.last_track_index = pl_node.attribute("last_track_index").as_int(pl.playing_index);
         pl.last_track_index = pl_node.attribute("last_track_index").as_int(pl.playing_index);
         pl.focused_index = pl_node.attribute("focused_index").as_int(-1);
         for (auto t_node : pl_node.children("track"))
         {
-          TrackItem item;
-          item.id = allocateTrackId();
-          item.file = tt::core::utf8ToWide(t_node.attribute("file").as_string());
-          item.begin_us = t_node.attribute("begin_us").as_llong(0);
-          if (auto end_attr = t_node.attribute("end_us"))
-            item.end_us = end_attr.as_llong(0);
-          item.title = tt::core::utf8ToWide(t_node.attribute("title").as_string());
-          item.artist = tt::core::utf8ToWide(t_node.attribute("artist").as_string());
-          item.album = tt::core::utf8ToWide(t_node.attribute("album").as_string());
-          item.duration_us = t_node.attribute("duration_us").as_llong(0);
-          item.sample_rate = t_node.attribute("sample_rate").as_int(0);
-          item.channels = t_node.attribute("channels").as_int(0);
-          item.bitrate_kbps = t_node.attribute("bitrate_kbps").as_int(0);
-          item.available = !detail::isUrlLike(item.file.wstring()) && std::filesystem::exists(item.file, ec);
+          TrackItem item = detail::readTrackXmlNode(t_node, allocateTrackId(), ec);
+          bool const is_url = detail::isUrlLike(item.file.wstring());
+          if (ignore_missing_on_load && !is_url && !item.available)
+            continue;
           pl.tracks.push_back(std::move(item));
         }
       }

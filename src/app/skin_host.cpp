@@ -72,6 +72,9 @@ bool SkinHost::create(
   window_kind = kind_in;
   delegate = delegate_in;
   render_state.use_live_data = true;
+  render_state.scope_renderer = &scope_renderer;
+  starfield_renderer.initialize(gfx_in.d3dDevice(), gfx_in.d3dContext());
+  render_state.starfield_renderer = &starfield_renderer;
 
   DWORD ex_style = WS_EX_LAYERED;
   if (kind_in != tt::skin::SkinWindowKind::Player && kind_in != tt::skin::SkinWindowKind::Mini)
@@ -270,6 +273,19 @@ bool SkinHost::isSliderDragging(std::wstring const& tag) const
   {
     if (b.is_slider && b.tag == tag)
       return b.slider.hasCapture();
+  }
+  return false;
+}
+
+bool SkinHost::hitTestVisualAtScreenPoint(POINT screen_pt) const
+{
+  if (!skin_win || !window_hwnd)
+    return false;
+  tt::core::PointI const pt = screenToDesignPoint(screen_pt);
+  for (auto const& c : skin_win->controls)
+  {
+    if (c.type == tt::skin::SkinControlType::Visual && c.bounds.contains(pt))
+      return true;
   }
   return false;
 }
@@ -560,6 +576,27 @@ void SkinHost::redraw()
     return;
 
   float const scale = effectiveScale();
+
+  if (render_state.visual_mode == tt::visual::VisualMode::Starfield)
+  {
+    for (auto const& c : skin_win->controls)
+    {
+      if (c.type == tt::skin::SkinControlType::Visual)
+      {
+        int const vw = std::max(8, static_cast<int>(std::roundf(static_cast<float>(c.bounds.width) * scale)));
+        int const vh = std::max(8, static_cast<int>(std::roundf(static_cast<float>(c.bounds.height) * scale)));
+        starfield_renderer.updateAndRender(
+            vw,
+            vh,
+            render_state.visual_dt_sec,
+            render_state.is_playing,
+            render_state.is_paused,
+            render_state.spectrum_bins,
+            render_state.waveform_samples);
+        break;
+      }
+    }
+  }
 
   ID2D1DCRenderTarget* rt = target.beginDraw();
   if (!rt)
@@ -929,6 +966,24 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
     docked_siblings.clear();
     if (GetCapture() == window_hwnd)
       ReleaseCapture();
+    POINT cur_sc{};
+    GetCursorPos(&cur_sc);
+    if (std::abs(cur_sc.x - drag_start_cursor.x) <= 3 &&
+        std::abs(cur_sc.y - drag_start_cursor.y) <= 3 &&
+        skin_win && delegate)
+    {
+      tt::core::PointI const pt_i{
+          static_cast<int>(std::lround(design_pt.x)),
+          static_cast<int>(std::lround(design_pt.y))};
+      for (auto const& c : skin_win->controls)
+      {
+        if (c.type == tt::skin::SkinControlType::Visual && c.bounds.contains(pt_i))
+        {
+          delegate->onVisualClick();
+          break;
+        }
+      }
+    }
   }
 
   if (dirty)
@@ -1465,6 +1520,11 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
         delegate->onPowerResume();
       return TRUE;
 
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+      redraw();
+      return 0;
+
     case WM_ACTIVATE:
     {
       if (LOWORD(wparam) != WA_INACTIVE)
@@ -1644,7 +1704,11 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
   }
 
   if (msg == kTrayCallbackMsg)
+  {
+    if (delegate)
+      delegate->onTrayIconEvent(lparam);
     return 0;
+  }
 
   return DefWindowProcW(window_hwnd, msg, wparam, lparam);
 }
