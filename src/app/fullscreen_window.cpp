@@ -212,6 +212,7 @@ void FullscreenWindow::render(
     bool peak_hold,
     std::vector<float> const& waveform_samples,
     float dt_sec,
+    bool is_playing,
     bool is_paused,
     float scope_line_width,
     int render_scale_percent,
@@ -229,7 +230,6 @@ void FullscreenWindow::render(
       float const effective_scale = std::min(std::max(10.0f / std::max(1.0f, min_dim), req_scale), 1.0f);
       int const rt_w = std::max(8, static_cast<int>(std::roundf(vw * effective_scale)));
       int const rt_h = std::max(8, static_cast<int>(std::roundf(vh * effective_scale)));
-      bool const is_playing = !is_paused && !bins.empty();
       starfield_renderer.setMaxLogicalPixels(dream_logical_pixels);
       starfield_renderer.updateAndRender(rt_w, rt_h, dt_sec, is_playing, is_paused, bins, waveform_samples);
     }

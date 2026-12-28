@@ -17,6 +17,12 @@ struct WindowPosConfig {
   int height = 0;
 };
 
+struct DeskLrcProfile {
+  std::uint32_t text = 0xFF0080FFU;
+  std::uint32_t hilight = 0xFFFF8080U;
+  std::uint32_t outline = 0xFF000000U;
+};
+
 struct PlayerConfig {
   std::wstring skin_path; // Empty or "<DEFAULT_SKIN>" uses built-in default skin
   bool mini_mode = false;
@@ -95,6 +101,8 @@ struct PlayerConfig {
   // Lyrics (M3)
   std::wstring lyric_font_family;
   int lyric_font_size = 14;
+  int lyric_font_weight = 400;
+  bool lyric_font_italic = false;
   std::uint32_t lyric_color_text = 0xFF80A6D5;
   std::uint32_t lyric_color_hilight = 0xFFFFFFFF;
   std::uint32_t lyric_color_bg = 0xFF1F314B;
@@ -103,15 +111,40 @@ struct PlayerConfig {
   bool lyric_karaoke = true;
   std::wstring lyric_search_dirs;
   int lyric_encoding = 0; // 0 = auto
+  bool lyric_auto_load = true;
+  bool lyric_trim_spaces = true;
+  bool lyric_dont_load_tag = false;
+  bool lyric_auto_visible = false;
 
   std::wstring desklrc_font_family;
   int desklrc_font_size = 28;
+  int desklrc_font_weight = 700;
+  bool desklrc_font_italic = false;
   std::uint32_t desklrc_color_text = 0xFF99CCFF;
   std::uint32_t desklrc_color_hilight = 0xFFFFFF66;
+  std::uint32_t desklrc_color_outline = 0xFF000000;
+  std::uint32_t desklrc_color_bg = 0xFF000000;
+  int desklrc_align = 3; // 0 = center, 1 = left, 2 = right, 3 = split two-line
+  int desklrc_text_alpha = 255; // 0..255 (255 = opaque)
+  int desklrc_bg_alpha = 50;    // 0..255 (0 = transparent)
+  bool desklrc_karaoke = true;
+  bool desklrc_auto_width = false;
+  bool desklrc_unlock_on_close = true;
   bool desklrc_outline = true;
+  bool desklrc_shadow = true;
+  bool desklrc_smooth = true;
+  bool desklrc_show_bg = false;
   bool desklrc_two_lines = true;
   bool desklrc_mode = false;
   bool desklrc_locked = false;
+  bool desklrc_topmost = true;
+  bool desklrc_bg_passthrough = false;
+  std::array<DeskLrcProfile, 3> desklrc_profiles = {{
+      {0xFF0080FFU, 0xFFFF8080U, 0xFF000000U}, // 千千物语
+      {0xFF25980AU, 0xFFFDE800U, 0xFF000000U}, // 盛夏果实
+      {0xFF5E10DFU, 0xFFFFCEDFU, 0xFF000000U}, // 桃之夭夭
+  }};
+  WindowPosConfig desklrc_pos;
 
   // Lyrics Search (WinHTTP skeleton)
   bool lyric_search_auto = false;

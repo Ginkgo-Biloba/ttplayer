@@ -49,6 +49,7 @@ public:
       bool peak_hold,
       std::vector<float> const& waveform_samples,
       float dt_sec,
+      bool is_playing,
       bool is_paused,
       float scope_line_width,
       int render_scale_percent,

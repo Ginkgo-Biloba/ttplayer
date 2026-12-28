@@ -1,11 +1,13 @@
 #pragma once
 
+#include "app/desktop_lyrics_window.hpp"
 #include "app/fullscreen_window.hpp"
 #include "app/menu_icons.hpp"
 #include "app/player_config.hpp"
 #include "app/playlist_view.hpp"
 #include "app/skin_host.hpp"
 #include "audio/bass_engine.hpp"
+#include "lyrics/lrc_parser.hpp"
 #include "playlist/playlist_model.hpp"
 #include "render/d2d_context.hpp"
 #include "render/skin_renderer.hpp"
@@ -128,6 +130,7 @@ private:
   void syncPlaylistTitleFormat();
   void deleteSelectedFilesPhysically(HWND owner);
   void openOptionsDialog(HWND owner, int initial_page = 1);
+  void applyDesktopLyricsConfig();
   void raiseVisibleSiblings();
   void syncPlaylistScrollState();
   void switchActivePlaylist(std::uint64_t new_id);
@@ -173,8 +176,12 @@ private:
   tt::visual::SpectrumAnalyzer spectrum_analyzer;
   ULONGLONG last_visual_tick_ms = 0;
   float last_visual_dt_sec = 0.033f;
+  bool last_is_playing = false;
   bool last_is_paused = false;
   FullscreenWindow fullscreen_win;
+  DesktopLyricsWindow desktop_lyrics_win;
+  tt::lyrics::Lyrics current_lyrics;
+  std::int64_t current_lyric_advance_us = 0;
   tt::visual::FullscreenMode fullscreen_mode = tt::visual::FullscreenMode::None;
   bool fs_saved_mini = false;
   bool fs_saved_player_vis = false;

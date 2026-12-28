@@ -232,6 +232,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
   {
     lyric_font_family = tt::core::utf8ToWide(lrc.attribute("font_family").as_string());
     lyric_font_size = std::clamp(lrc.attribute("font_size").as_int(14), 8, 48);
+    lyric_font_weight = std::clamp(lrc.attribute("font_weight").as_int(400), 100, 900);
+    lyric_font_italic = lrc.attribute("font_italic").as_bool(false);
     lyric_color_text = lrc.attribute("color_text").as_uint(0xFF80A6D5);
     lyric_color_hilight = lrc.attribute("color_hilight").as_uint(0xFFFFFFFF);
     lyric_color_bg = lrc.attribute("color_bg").as_uint(0xFF1F314B);
@@ -240,15 +242,45 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     lyric_karaoke = lrc.attribute("karaoke").as_bool(true);
     lyric_search_dirs = tt::core::utf8ToWide(lrc.attribute("search_dirs").as_string());
     lyric_encoding = std::clamp(lrc.attribute("encoding").as_int(0), 0, 5);
+    lyric_auto_load = lrc.attribute("auto_load").as_bool(true);
+    lyric_trim_spaces = lrc.attribute("trim_spaces").as_bool(true);
+    lyric_dont_load_tag = lrc.attribute("dont_load_tag").as_bool(false);
+    lyric_auto_visible = lrc.attribute("auto_visible").as_bool(false);
 
     desklrc_font_family = tt::core::utf8ToWide(lrc.attribute("desk_font_family").as_string());
     desklrc_font_size = std::clamp(lrc.attribute("desk_font_size").as_int(28), 12, 72);
+    desklrc_font_weight = std::clamp(lrc.attribute("desk_font_weight").as_int(700), 100, 900);
+    desklrc_font_italic = lrc.attribute("desk_font_italic").as_bool(false);
     desklrc_color_text = lrc.attribute("desk_color_text").as_uint(0xFF99CCFF);
     desklrc_color_hilight = lrc.attribute("desk_color_hilight").as_uint(0xFFFFFF66);
+    desklrc_color_outline = lrc.attribute("desk_color_outline").as_uint(0xFF000000);
+    desklrc_color_bg = lrc.attribute("desk_color_bg").as_uint(0xFF000000);
+    desklrc_align = std::clamp(lrc.attribute("desk_align").as_int(3), 0, 3);
+    desklrc_text_alpha = std::clamp(lrc.attribute("desk_text_alpha").as_int(255), 0, 255);
+    desklrc_bg_alpha = std::clamp(lrc.attribute("desk_bg_alpha").as_int(50), 0, 255);
+    desklrc_karaoke = lrc.attribute("desk_karaoke").as_bool(true);
+    desklrc_auto_width = lrc.attribute("desk_auto_width").as_bool(false);
+    desklrc_unlock_on_close = lrc.attribute("desk_unlock_on_close").as_bool(true);
     desklrc_outline = lrc.attribute("desk_outline").as_bool(true);
+    desklrc_shadow = lrc.attribute("desk_shadow").as_bool(true);
+    desklrc_smooth = lrc.attribute("desk_smooth").as_bool(true);
+    desklrc_show_bg = lrc.attribute("desk_show_bg").as_bool(false);
     desklrc_two_lines = lrc.attribute("desk_two_lines").as_bool(true);
     desklrc_mode = lrc.attribute("desk_mode").as_bool(false);
     desklrc_locked = lrc.attribute("desk_locked").as_bool(false);
+    desklrc_topmost = lrc.attribute("desk_topmost").as_bool(true);
+    desklrc_bg_passthrough = lrc.attribute("desk_bg_passthrough").as_bool(false);
+    for (auto pn : lrc.children("desk_profile"))
+    {
+      int const idx = pn.attribute("idx").as_int(-1);
+      if (idx >= 0 && idx < 3)
+      {
+        desklrc_profiles[static_cast<size_t>(idx)].text = pn.attribute("text").as_uint(desklrc_profiles[static_cast<size_t>(idx)].text);
+        desklrc_profiles[static_cast<size_t>(idx)].hilight = pn.attribute("hilight").as_uint(desklrc_profiles[static_cast<size_t>(idx)].hilight);
+        desklrc_profiles[static_cast<size_t>(idx)].outline = pn.attribute("outline").as_uint(desklrc_profiles[static_cast<size_t>(idx)].outline);
+      }
+    }
+    detail::loadWindowPos(lrc, "desk_pos", desklrc_pos);
 
     lyric_search_auto = lrc.attribute("search_auto").as_bool(false);
     lyric_search_save_to_song_dir = lrc.attribute("search_save_to_song_dir").as_bool(true);
@@ -399,6 +431,8 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   if (!lyric_font_family.empty())
     lrc.append_attribute("font_family") = tt::core::wideToUtf8(lyric_font_family).c_str();
   lrc.append_attribute("font_size") = lyric_font_size;
+  lrc.append_attribute("font_weight") = lyric_font_weight;
+  lrc.append_attribute("font_italic") = lyric_font_italic;
   lrc.append_attribute("color_text") = lyric_color_text;
   lrc.append_attribute("color_hilight") = lyric_color_hilight;
   lrc.append_attribute("color_bg") = lyric_color_bg;
@@ -408,16 +442,44 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   if (!lyric_search_dirs.empty())
     lrc.append_attribute("search_dirs") = tt::core::wideToUtf8(lyric_search_dirs).c_str();
   lrc.append_attribute("encoding") = lyric_encoding;
+  lrc.append_attribute("auto_load") = lyric_auto_load;
+  lrc.append_attribute("trim_spaces") = lyric_trim_spaces;
+  lrc.append_attribute("dont_load_tag") = lyric_dont_load_tag;
+  lrc.append_attribute("auto_visible") = lyric_auto_visible;
 
   if (!desklrc_font_family.empty())
     lrc.append_attribute("desk_font_family") = tt::core::wideToUtf8(desklrc_font_family).c_str();
   lrc.append_attribute("desk_font_size") = desklrc_font_size;
+  lrc.append_attribute("desk_font_weight") = desklrc_font_weight;
+  lrc.append_attribute("desk_font_italic") = desklrc_font_italic;
   lrc.append_attribute("desk_color_text") = desklrc_color_text;
   lrc.append_attribute("desk_color_hilight") = desklrc_color_hilight;
+  lrc.append_attribute("desk_color_outline") = desklrc_color_outline;
+  lrc.append_attribute("desk_color_bg") = desklrc_color_bg;
+  lrc.append_attribute("desk_align") = desklrc_align;
+  lrc.append_attribute("desk_text_alpha") = desklrc_text_alpha;
+  lrc.append_attribute("desk_bg_alpha") = desklrc_bg_alpha;
+  lrc.append_attribute("desk_karaoke") = desklrc_karaoke;
+  lrc.append_attribute("desk_auto_width") = desklrc_auto_width;
+  lrc.append_attribute("desk_unlock_on_close") = desklrc_unlock_on_close;
   lrc.append_attribute("desk_outline") = desklrc_outline;
+  lrc.append_attribute("desk_shadow") = desklrc_shadow;
+  lrc.append_attribute("desk_smooth") = desklrc_smooth;
+  lrc.append_attribute("desk_show_bg") = desklrc_show_bg;
   lrc.append_attribute("desk_two_lines") = desklrc_two_lines;
   lrc.append_attribute("desk_mode") = desklrc_mode;
   lrc.append_attribute("desk_locked") = desklrc_locked;
+  lrc.append_attribute("desk_topmost") = desklrc_topmost;
+  lrc.append_attribute("desk_bg_passthrough") = desklrc_bg_passthrough;
+  for (size_t i = 0; i < desklrc_profiles.size(); ++i)
+  {
+    auto pn = lrc.append_child("desk_profile");
+    pn.append_attribute("idx") = static_cast<int>(i);
+    pn.append_attribute("text") = desklrc_profiles[i].text;
+    pn.append_attribute("hilight") = desklrc_profiles[i].hilight;
+    pn.append_attribute("outline") = desklrc_profiles[i].outline;
+  }
+  detail::saveWindowPos(lrc, "desk_pos", desklrc_pos);
 
   lrc.append_attribute("search_auto") = lyric_search_auto;
   lrc.append_attribute("search_save_to_song_dir") = lyric_search_save_to_song_dir;

@@ -43,6 +43,8 @@ void PlaylistView::invalidateLayoutCache()
   lru_map.clear();
   cached_title_fmt.Reset();
   cached_dur_fmt.Reset();
+  cached_num_digits = 0;
+  cached_num_col_w = 0.0f;
 }
 
 void PlaylistView::setFontFamily(std::wstring_view font_family_in)
@@ -211,17 +213,23 @@ PlaylistView::LayoutCacheEntry* PlaylistView::getOrCreateLayout(
     IDWriteTextFormat* dur_fmt,
     int index,
     tt::playlist::TrackItem const& item,
+    float num_w,
     float title_w,
     float dur_w)
 {
   if (!dwrite || !title_fmt || !dur_fmt)
     return nullptr;
 
-  std::wstring const full_title = tt::playlist::formatPlaylistTitle(item, title_format_opts, index);
+  tt::playlist::TitleFormatOptions title_opts = title_format_opts;
+  title_opts.show_number = false;
+  std::wstring const pure_title = tt::playlist::formatPlaylistTitle(item, title_opts, index);
+  std::wstring const num_str = title_format_opts.show_number
+                                   ? (std::to_wstring(index + 1) + L".")
+                                   : std::wstring{};
 
   std::uint64_t const cache_key = (item.id << 16) ^ static_cast<std::uint64_t>(index);
   auto it = lru_map.find(cache_key);
-  if (it != lru_map.end() && it->second->text == full_title)
+  if (it != lru_map.end() && it->second->text == pure_title && it->second->num_text == num_str)
   {
     lru_list.splice(lru_list.begin(), lru_list, it->second);
     return &(*it->second);
@@ -229,12 +237,23 @@ PlaylistView::LayoutCacheEntry* PlaylistView::getOrCreateLayout(
 
   LayoutCacheEntry entry;
   entry.track_id = item.id;
-  entry.text = full_title;
+  entry.text = pure_title;
+  entry.num_text = num_str;
 
   float const h = static_cast<float>(row_height);
+  if (!num_str.empty() && num_w > 1.0f)
+  {
+    dwrite->CreateTextLayout(
+        num_str.c_str(),
+        static_cast<UINT32>(num_str.size()),
+        dur_fmt,
+        std::max(10.0f, num_w),
+        h,
+        &entry.num_layout);
+  }
   dwrite->CreateTextLayout(
-      full_title.c_str(),
-      static_cast<UINT32>(full_title.size()),
+      pure_title.c_str(),
+      static_cast<UINT32>(pure_title.size()),
       title_fmt,
       std::max(10.0f, title_w),
       h,
@@ -460,7 +479,38 @@ void PlaylistView::draw(
 
   float const dur_w = 44.0f;
   float const pad_x = 6.0f;
-  float const title_w = std::max(20.0f, static_cast<float>(right_bounds.width) - pad_x * 2.0f - dur_w - 4.0f);
+  float const num_gap = title_format_opts.show_number ? 3.0f : 0.0f;
+  float num_col_w = 0.0f;
+  if (title_format_opts.show_number && cached_dur_fmt)
+  {
+    int digits = 1;
+    for (int n = count; n >= 10; n /= 10)
+      ++digits;
+    if (digits != cached_num_digits)
+    {
+      cached_num_digits = digits;
+      lru_list.clear();
+      lru_map.clear();
+      std::wstring const sample(static_cast<size_t>(digits), L'8');
+      std::wstring const sample_with_dot = sample + L".";
+      tt::win::ComPtr<IDWriteTextLayout> probe;
+      dwrite->CreateTextLayout(
+          sample_with_dot.c_str(),
+          static_cast<UINT32>(sample_with_dot.size()),
+          cached_dur_fmt.Get(),
+          200.0f,
+          static_cast<float>(row_height),
+          &probe);
+      DWRITE_TEXT_METRICS tm{};
+      if (probe && SUCCEEDED(probe->GetMetrics(&tm)))
+        cached_num_col_w = std::ceil(tm.widthIncludingTrailingWhitespace) + 2.0f;
+      else
+        cached_num_col_w = static_cast<float>(digits) * 7.0f + 6.0f;
+    }
+    num_col_w = cached_num_col_w;
+  }
+  float const title_x = static_cast<float>(right_bounds.left()) + pad_x + num_col_w + num_gap;
+  float const title_w = std::max(20.0f, static_cast<float>(right_bounds.width) - pad_x * 2.0f - num_col_w - num_gap - dur_w - 4.0f);
 
   D2D1_RECT_F const clip_rect = D2D1::RectF(
       static_cast<float>(right_bounds.left()),
@@ -488,7 +538,7 @@ void PlaylistView::draw(
     auto const& item = pl->tracks[static_cast<size_t>(i)];
     auto* entry = getOrCreateLayout(
         dwrite, cached_title_fmt.Get(), cached_dur_fmt.Get(),
-        i, item, title_w, dur_w);
+        i, item, num_col_w, title_w, dur_w);
 
     ID2D1SolidColorBrush* fg = text_brush.Get();
     if (!item.available && dim_brush)
@@ -498,18 +548,21 @@ void PlaylistView::draw(
     else if (is_selected && sel_text_brush)
       fg = sel_text_brush.Get();
 
+    if (entry && entry->num_layout && title_format_opts.show_number)
+    {
+      ID2D1SolidColorBrush* num_fg = (item.available && !is_playing && dur_brush) ? dur_brush.Get() : fg;
+      if (num_fg)
+      {
+        rt->DrawTextLayout(
+            D2D1::Point2F(static_cast<float>(right_bounds.left()) + pad_x, row_y - 1.0f),
+            entry->num_layout.Get(),
+            num_fg);
+      }
+    }
     if (entry && entry->title_layout && fg)
     {
-      UINT32 const total_len = static_cast<UINT32>(entry->text.size());
-      entry->title_layout->SetDrawingEffect(nullptr, DWRITE_TEXT_RANGE{0, total_len});
-      if (item.available && !is_playing && title_format_opts.show_number && dur_brush)
-      {
-        UINT32 const num_len = static_cast<UINT32>(std::to_wstring(i + 1).size() + 1);
-        if (num_len <= total_len)
-          entry->title_layout->SetDrawingEffect(dur_brush.Get(), DWRITE_TEXT_RANGE{0, num_len});
-      }
       rt->DrawTextLayout(
-          D2D1::Point2F(static_cast<float>(right_bounds.left()) + pad_x, row_y - 1.0f),
+          D2D1::Point2F(title_x, row_y - 1.0f),
           entry->title_layout.Get(),
           fg);
     }

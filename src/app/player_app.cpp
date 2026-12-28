@@ -5,6 +5,7 @@
 #include "core/fonts.hpp"
 #include "core/logger.hpp"
 #include "core/text.hpp"
+#include "lyrics/lyric_loader.hpp"
 #include "skin/default_skin.hpp"
 #include "skin_viewer/resource_ids.hpp"
 #include "win/dpi.hpp"
@@ -792,6 +793,7 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
   if (config.last_playlist_id > 0)
     playlists.setActivePlaylistId(config.last_playlist_id);
   scrollToActivePlaylistLastTrack();
+  std::wstring startup_lyric_fallback;
   if (auto const* pl = playlists.activePlaylist();
       pl && pl->last_track_index >= 0 &&
       pl->last_track_index < static_cast<int>(pl->tracks.size()))
@@ -799,6 +801,12 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
     auto const& item = pl->tracks[static_cast<size_t>(pl->last_track_index)];
     current_track_title = tt::core::formatString(L"%d. %ls", pl->last_track_index + 1, item.displayTitle().c_str());
     current_taskbar_title = item.displayTitle();
+    tt::playlist::TitleFormatOptions fmt_opts;
+    fmt_opts.show_number = false;
+    fmt_opts.use_tag_format = config.tag_format;
+    fmt_opts.tag_format = config.tag_title_format;
+    fmt_opts.default_format = config.default_title_format;
+    startup_lyric_fallback = tt::playlist::formatPlaylistTitle(item, fmt_opts, pl->last_track_index);
     current_duration_us = item.duration_us;
     current_track_channels = item.channels;
     info_items.clear();
@@ -854,6 +862,84 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
   UINT const timer_ms = detail::computeVisualTimerMs(player_win.hwnd(), config.visual_fps);
   fullscreen_win.setFrameIntervalMs(timer_ms);
   SetTimer(player_win.hwnd(), kTimerId, timer_ms, nullptr);
+
+  if (desktop_lyrics_win.create(instance, nullptr, &gfx))
+  {
+    desktop_lyrics_win.setSkin(&current_skin, &skin_bitmaps);
+    DesktopLyricsCallbacks lrc_cb;
+    lrc_cb.on_prev = [this]() { playPrev(); };
+    lrc_cb.on_play_pause = [this]() { playPauseToggle(); };
+    lrc_cb.on_next = [this]() { playNext(false); };
+    lrc_cb.on_toggle_two_lines = [this]() {
+      config.desklrc_two_lines = !config.desklrc_two_lines;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_set_lines = [this](bool two_lines) {
+      config.desklrc_two_lines = two_lines;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_toggle_karaoke = [this]() {
+      config.desklrc_karaoke = !config.desklrc_karaoke;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_toggle_lock = [this]() {
+      config.desklrc_locked = !config.desklrc_locked;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_toggle_topmost = [this]() {
+      config.desklrc_topmost = !config.desklrc_topmost;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_toggle_bg_passthrough = [this]() {
+      config.desklrc_bg_passthrough = !config.desklrc_bg_passthrough;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_zoom_font = [this](int delta_pt) {
+      config.desklrc_font_size = std::clamp(config.desklrc_font_size + delta_pt, 12, 72);
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_select_profile = [this](int idx) {
+      if (idx >= 0 && idx < 3)
+      {
+        auto const& prof = config.desklrc_profiles[static_cast<size_t>(idx)];
+        config.desklrc_color_text = prof.text;
+        config.desklrc_color_hilight = prof.hilight;
+        config.desklrc_color_outline = prof.outline;
+        applyDesktopLyricsConfig();
+        config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+      }
+    };
+    lrc_cb.on_adjust_offset = [this](std::int64_t delta_us) {
+      current_lyric_advance_us += delta_us;
+      applyDesktopLyricsConfig();
+    };
+    lrc_cb.on_reset_offset = [this]() {
+      current_lyric_advance_us = 0;
+      applyDesktopLyricsConfig();
+    };
+    lrc_cb.on_close_mode = [this]() {
+      config.desklrc_mode = false;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+    };
+    lrc_cb.on_open_options = [this]() {
+      openOptionsDialog(player_win.hwnd(), 6);
+    };
+    desktop_lyrics_win.setCallbacks(std::move(lrc_cb));
+    if (config.desklrc_pos.valid && config.desklrc_pos.width > 0 && config.desklrc_pos.height > 0)
+      desktop_lyrics_win.setBounds(config.desklrc_pos.x, config.desklrc_pos.y, config.desklrc_pos.width, config.desklrc_pos.height);
+    desktop_lyrics_win.setFallbackText(startup_lyric_fallback.empty() ? (current_taskbar_title.empty() ? L"千千静听" : current_taskbar_title) : startup_lyric_fallback);
+    desktop_lyrics_win.setLyrics(&current_lyrics);
+    applyDesktopLyricsConfig();
+  }
+
   startProbeWorker();
   updateLiveState();
 
@@ -927,12 +1013,15 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
     config.last_position_us = 0;
 
   syncConfigFromWindows();
+  if (config.desklrc_unlock_on_close)
+    config.desklrc_locked = false;
   config.active_playlist_index = playlists.activePlaylistIndex();
   config.play_mode = static_cast<int>(playlists.playMode());
   config.saveToXml(config_path);
   playlists.saveToDirectory(playlist_dir);
 
   removeTrayIcon();
+  desktop_lyrics_win.destroy();
   audio.shutdown();
   return static_cast<int>(msg.wParam);
 }
@@ -1654,6 +1743,7 @@ void PlayerApp::applySkinModel(tt::skin::SkinModel model_in, std::wstring const&
     h->renderState().ui_font_family = config.font_family;
     h->setModel(&current_skin, &skin_bitmaps);
   }
+  desktop_lyrics_win.setSkin(&current_skin, &skin_bitmaps);
 
   syncPlaylistScrollState();
   updateEqSlidersFromConfig();
@@ -1711,6 +1801,11 @@ void PlayerApp::syncConfigFromWindows()
     POINT p = eq_win.position();
     config.eq_pos = {true, p.x, p.y};
   }
+  if (desktop_lyrics_win.controlHwnd())
+  {
+    RECT const r = desktop_lyrics_win.bounds();
+    config.desklrc_pos = {true, r.left, r.top, r.right - r.left, r.bottom - r.top};
+  }
   config.last_playlist_id = playlists.activePlaylistId();
   if (auto const* pl = playlists.activePlaylist())
   {
@@ -1742,6 +1837,41 @@ void PlayerApp::playTrackAt(std::uint64_t playlist_id, int index, bool is_auto_s
   current_taskbar_title = item.displayTitle();
   current_duration_us = item.duration_us;
   current_track_channels = item.channels;
+
+  // Load synchronized lyrics (sidecar -> embedded tag -> search_dirs)
+  {
+    tt::core::TextEncoding enc_hint = tt::core::TextEncoding::Auto;
+    switch (config.lyric_encoding)
+    {
+      case 1: enc_hint = tt::core::TextEncoding::Utf8; break;
+      case 2: enc_hint = tt::core::TextEncoding::Gbk; break;
+      case 3: enc_hint = tt::core::TextEncoding::Big5; break;
+      case 4: enc_hint = tt::core::TextEncoding::ShiftJis; break;
+      case 5: enc_hint = tt::core::TextEncoding::Utf16Le; break;
+      default: enc_hint = tt::core::TextEncoding::Auto; break;
+    }
+    if (config.lyric_auto_load)
+    {
+      auto loaded = tt::lyrics::loadLyricsForTrack(
+          item.file, item.artist, item.title, config.lyric_search_dirs, enc_hint,
+          !config.lyric_dont_load_tag, config.lyric_trim_spaces);
+      current_lyrics = std::move(loaded.lyrics);
+    }
+    else
+    {
+      current_lyrics.clear();
+    }
+    current_lyric_advance_us = 0;
+    tt::playlist::TitleFormatOptions fmt_opts;
+    fmt_opts.show_number = false;
+    fmt_opts.use_tag_format = config.tag_format;
+    fmt_opts.tag_format = config.tag_title_format;
+    fmt_opts.default_format = config.default_title_format;
+    std::wstring const pl_title = tt::playlist::formatPlaylistTitle(item, fmt_opts, index);
+    desktop_lyrics_win.setFallbackText(pl_title);
+    desktop_lyrics_win.setLyrics(&current_lyrics);
+    applyDesktopLyricsConfig();
+  }
   if (auto cover = tt::audio::readEmbeddedCover(item.file))
   {
     tt::win::DecodedBitmap decoded;
@@ -2555,7 +2685,9 @@ void PlayerApp::updateLiveState()
 
   bool const paused = (snap.state == tt::audio::AudioState::Paused);
   last_visual_dt_sec = dt_sec;
+  last_is_playing = playing;
   last_is_paused = paused;
+  desktop_lyrics_win.updatePlayback(snap.audible_us, playing, paused);
   int const bars = config.spectrum_bars;
   if (playing)
   {
@@ -2856,11 +2988,13 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
       addItem(vis_menu, detail::CmdVisualAlbumCover, L"专辑封面(T)", 0, visual_mode == tt::visual::VisualMode::AlbumCover);
       addItem(vis_menu, detail::CmdVisualOff, L"不显示(N)", 0, visual_mode == tt::visual::VisualMode::Off);
       AppendMenuW(vis_menu, MF_SEPARATOR, 0, nullptr);
+      bool const fs_enabled = (audio.snapshot().state == tt::audio::AudioState::Playing) ||
+                              (fullscreen_mode != tt::visual::FullscreenMode::None);
       HMENU vis_fs_menu = CreatePopupMenu();
-      addItem(vis_fs_menu, detail::CmdFullscreenLyrics, L"歌词全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::LyricsOnly);
-      addItem(vis_fs_menu, detail::CmdFullscreenVisual, L"视觉全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::VisualOnly);
+      addItem(vis_fs_menu, detail::CmdFullscreenLyrics, L"歌词全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::LyricsOnly, fs_enabled);
+      addItem(vis_fs_menu, detail::CmdFullscreenVisual, L"视觉全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::VisualOnly, fs_enabled);
       AppendMenuW(vis_fs_menu, MF_SEPARATOR, 0, nullptr);
-      addItem(vis_fs_menu, detail::CmdFullscreenCombined, L"歌词视觉同屏", 0, fullscreen_mode == tt::visual::FullscreenMode::Combined);
+      addItem(vis_fs_menu, detail::CmdFullscreenCombined, L"歌词视觉同屏", 0, fullscreen_mode == tt::visual::FullscreenMode::Combined, fs_enabled);
       addPopup(vis_menu, vis_fs_menu, L"全屏显示", TT_IDR_SVG_FULLSCREEN);
       AppendMenuW(vis_menu, MF_SEPARATOR, 0, nullptr);
       addItem(vis_menu, detail::CmdVisualOptions, L"选项(P)...", TT_IDR_SVG_OPTIONS);
@@ -3026,11 +3160,13 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
             TT_IDR_SVG_LOCK, config.desklrc_mode && config.desklrc_locked, config.desklrc_mode);
     AppendMenuW(root, MF_SEPARATOR, 0, nullptr);
     addItem(root, detail::CmdMinimizePlayer, L"最小化", TT_IDR_SVG_MINIMIZE);
+    bool const fs_enabled = (audio.snapshot().state == tt::audio::AudioState::Playing) ||
+                            (fullscreen_mode != tt::visual::FullscreenMode::None);
     HMENU fs_menu = CreatePopupMenu();
-    addItem(fs_menu, detail::CmdFullscreenLyrics, L"歌词全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::LyricsOnly);
-    addItem(fs_menu, detail::CmdFullscreenVisual, L"视觉全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::VisualOnly);
+    addItem(fs_menu, detail::CmdFullscreenLyrics, L"歌词全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::LyricsOnly, fs_enabled);
+    addItem(fs_menu, detail::CmdFullscreenVisual, L"视觉全屏", 0, fullscreen_mode == tt::visual::FullscreenMode::VisualOnly, fs_enabled);
     AppendMenuW(fs_menu, MF_SEPARATOR, 0, nullptr);
-    addItem(fs_menu, detail::CmdFullscreenCombined, L"歌词视觉同屏", 0, fullscreen_mode == tt::visual::FullscreenMode::Combined);
+    addItem(fs_menu, detail::CmdFullscreenCombined, L"歌词视觉同屏", 0, fullscreen_mode == tt::visual::FullscreenMode::Combined, fs_enabled);
     addPopup(root, fs_menu, L"全屏显示", TT_IDR_SVG_FULLSCREEN);
     addItem(root, detail::CmdAbout, L"关于...", TT_IDR_SVG_FILE_INFO);
     addItem(root, detail::CmdExit, L"退出(X)", TT_IDR_SVG_EXIT);
@@ -3175,10 +3311,16 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
       break;
     case detail::CmdToggleDeskLrcMode:
       config.desklrc_mode = !config.desklrc_mode;
+      applyDesktopLyricsConfig();
+      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
       break;
     case detail::CmdLockDeskLrc:
       if (config.desklrc_mode)
+      {
         config.desklrc_locked = !config.desklrc_locked;
+        applyDesktopLyricsConfig();
+        config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+      }
       break;
     case detail::CmdSkinDefaultBuiltin:
       loadDefaultSkin();
@@ -3820,6 +3962,37 @@ void PlayerApp::deleteSelectedFilesPhysically(HWND owner)
   }
 }
 
+void PlayerApp::applyDesktopLyricsConfig()
+{
+  DesktopLyricsStyle st;
+  st.font_family = config.desklrc_font_family.empty() ? config.font_family : config.desklrc_font_family;
+  st.font_size = config.desklrc_font_size;
+  st.font_weight = config.desklrc_font_weight;
+  st.font_italic = config.desklrc_font_italic;
+  st.color_text = config.desklrc_color_text;
+  st.color_hilight = config.desklrc_color_hilight;
+  st.color_outline = config.desklrc_color_outline;
+  st.color_bg = config.desklrc_color_bg;
+  st.align = config.desklrc_align;
+  st.text_alpha = config.desklrc_text_alpha;
+  st.bg_alpha = config.desklrc_bg_alpha;
+  st.outline = config.desklrc_outline;
+  st.shadow = config.desklrc_shadow;
+  st.smooth = config.desklrc_smooth;
+  st.show_bg = config.desklrc_show_bg;
+  st.auto_width = config.desklrc_auto_width;
+  st.two_lines = config.desklrc_two_lines;
+  st.karaoke_sweep = config.desklrc_karaoke;
+  st.locked = config.desklrc_locked;
+  st.topmost = config.desklrc_topmost;
+  st.bg_passthrough = config.desklrc_bg_passthrough;
+  st.lyric_advance_us = current_lyric_advance_us;
+  st.dark_menu = tt::win::resolveDarkMode(config.ui_theme);
+  desktop_lyrics_win.applyStyle(st);
+  bool const should_show = config.desklrc_mode && (!config.lyric_auto_visible || !current_lyrics.empty());
+  desktop_lyrics_win.setVisible(should_show);
+}
+
 void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
 {
   auto const shared_devs = audio.enumerateDevices(tt::audio::OutputMode::Shared);
@@ -3867,6 +4040,7 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     playlists.setSaveTagsCache(true);
     syncPlaylistTitleFormat();
     applyFontSettings();
+    applyDesktopLyricsConfig();
     visual_mode = config.visual_mode;
     SetTimer(player_win.hwnd(), 1, detail::computeVisualTimerMs(player_win.hwnd(), config.visual_fps), nullptr);
     if (fullscreen_mode != tt::visual::FullscreenMode::None && fullscreen_win.isVisible())
@@ -3887,6 +4061,33 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
   };
   params.on_live_playback_rate = [this](double rate) {
     audio.setPlaybackRate(rate);
+  };
+  params.on_live_desklrc = [this](PlayerConfig const& live) {
+    DesktopLyricsStyle st;
+    st.font_family = live.desklrc_font_family.empty() ? config.font_family : live.desklrc_font_family;
+    st.font_size = live.desklrc_font_size;
+    st.font_weight = live.desklrc_font_weight;
+    st.font_italic = live.desklrc_font_italic;
+    st.color_text = live.desklrc_color_text;
+    st.color_hilight = live.desklrc_color_hilight;
+    st.color_outline = live.desklrc_color_outline;
+    st.color_bg = live.desklrc_color_bg;
+    st.align = live.desklrc_align;
+    st.text_alpha = live.desklrc_text_alpha;
+    st.bg_alpha = live.desklrc_bg_alpha;
+    st.outline = live.desklrc_outline;
+    st.shadow = live.desklrc_shadow;
+    st.smooth = live.desklrc_smooth;
+    st.show_bg = live.desklrc_show_bg;
+    st.auto_width = live.desklrc_auto_width;
+    st.two_lines = live.desklrc_two_lines;
+    st.karaoke_sweep = live.desklrc_karaoke;
+    st.locked = config.desklrc_locked;
+    st.topmost = config.desklrc_topmost;
+    st.bg_passthrough = config.desklrc_bg_passthrough;
+    st.lyric_advance_us = current_lyric_advance_us;
+    st.dark_menu = tt::win::resolveDarkMode(config.ui_theme);
+    desktop_lyrics_win.applyStyle(st);
   };
   params.on_save = applySavedConfig;
   params.initial_page = initial_page;
@@ -4014,6 +4215,7 @@ void PlayerApp::renderFullscreen()
       config.spectrum_peak_hold,
       waveform_samples,
       last_visual_dt_sec,
+      last_is_playing,
       last_is_paused,
       config.scope_line_width,
       config.fs_render_scale_percent,

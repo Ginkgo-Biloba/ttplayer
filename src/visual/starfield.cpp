@@ -629,6 +629,18 @@ void StarfieldRenderer::updateAndRender(
   if (is_paused && has_frame)
     return;
 
+  if (!is_playing && !is_paused) {
+    if (has_frame) {
+      static float const kBlack[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+      context->ClearRenderTargetView(hist_rtv[0].Get(), kBlack);
+      context->ClearRenderTargetView(hist_rtv[1].Get(), kBlack);
+      context->ClearRenderTargetView(out_rtv.Get(), kBlack);
+      hist_cur = 0;
+      has_frame = false;
+    }
+    return;
+  }
+
   float const dt = std::clamp(dt_sec, 0.001f, 0.1f);
 
   // Ensure exactly 512 stereo interleaved pairs (1024 floats).

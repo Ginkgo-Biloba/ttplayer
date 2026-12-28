@@ -26,6 +26,7 @@ struct OptionsDialogParams {
   std::function<void(std::wstring const& skin_path)> on_apply_skin;
   std::function<void(tt::audio::ChannelMixOptions const& opts)> on_live_mix_opts;
   std::function<void(double rate)> on_live_playback_rate;
+  std::function<void(PlayerConfig const& cfg)> on_live_desklrc;
   std::function<void()> on_save;
   int initial_page = 1; // Default to "常规"
 };

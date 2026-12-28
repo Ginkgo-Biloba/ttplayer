@@ -72,6 +72,8 @@ private:
   struct LayoutCacheEntry {
     std::uint64_t track_id = 0;
     std::wstring text;
+    std::wstring num_text;
+    tt::win::ComPtr<IDWriteTextLayout> num_layout;
     tt::win::ComPtr<IDWriteTextLayout> title_layout;
     tt::win::ComPtr<IDWriteTextLayout> dur_layout;
   };
@@ -82,6 +84,7 @@ private:
       IDWriteTextFormat* dur_fmt,
       int index,
       tt::playlist::TrackItem const& item,
+      float num_w,
       float title_w,
       float dur_w);
 
@@ -89,6 +92,8 @@ private:
   int row_height = 20;
   int left_pane_width = kDefaultLeftPaneWidth;
   int cached_list_width = 0;
+  int cached_num_digits = 0;
+  float cached_num_col_w = 0.0f;
   int anchor_index = -1;
   int drag_insert_index = -1;
   mutable int first_visible_row = 0;

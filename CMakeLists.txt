@@ -113,6 +113,14 @@ add_library(future_playlist STATIC
 tt_configure_target(future_playlist)
 target_link_libraries(future_playlist PUBLIC future_audio future_core)
 
+# Lyrics parser and local loader (LRC, encoding auto-detect, sidecar/tag/dir lookup)
+add_library(future_lyrics STATIC
+  src/lyrics/lrc_parser.cpp
+  src/lyrics/lyric_loader.cpp
+)
+tt_configure_target(future_lyrics)
+target_link_libraries(future_lyrics PUBLIC future_audio future_core)
+
 # Development-only D2D SVG -> PNG debug tool
 add_executable(SvgDump
   tools/svg_dump.cpp
@@ -153,12 +161,13 @@ add_executable(TTPlayer WIN32
   src/app/menu_icons.cpp
   src/app/skin_host.cpp
   src/app/fullscreen_window.cpp
+  src/app/desktop_lyrics_window.cpp
   src/app/dialogs.cpp
   src/app/options_dialog.cpp
   src/app/TTPlayer.rc
 )
 tt_configure_target(TTPlayer)
-target_link_libraries(TTPlayer PRIVATE future_playlist future_audio future_render future_visual future_skin future_win future_core user32 gdi32 comctl32 comdlg32 shell32 ole32)
+target_link_libraries(TTPlayer PRIVATE future_lyrics future_playlist future_audio future_render future_visual future_skin future_win future_core user32 gdi32 comctl32 comdlg32 shell32 ole32)
 if(MSVC)
   target_link_options(TTPlayer PRIVATE /MANIFEST:NO)
 endif()
@@ -189,3 +198,8 @@ add_executable(audio_playlist_test tests/audio_playlist_test.cpp)
 tt_configure_target(audio_playlist_test)
 target_link_libraries(audio_playlist_test PRIVATE future_playlist future_audio future_core)
 add_test(NAME audio_playlist COMMAND audio_playlist_test)
+
+add_executable(lyrics_parser_test tests/lyrics_parser_test.cpp)
+tt_configure_target(lyrics_parser_test)
+target_link_libraries(lyrics_parser_test PRIVATE future_lyrics future_audio future_core)
+add_test(NAME lyrics_parser COMMAND lyrics_parser_test)
