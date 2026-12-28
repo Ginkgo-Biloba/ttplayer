@@ -69,10 +69,11 @@ target_link_libraries(future_win PUBLIC future_core user32 gdi32 ole32 windowsco
 
 # Visual effects & fullscreen layout library
 add_library(future_visual STATIC
+  src/visual/dream_hd.cpp
   src/visual/spectrum_analyzer.cpp
-  src/visual/spectrum_renderer.cpp
-  src/visual/scope_renderer.cpp
-  src/visual/starfield_renderer.cpp
+  src/visual/spectrum.cpp
+  src/visual/scope.cpp
+  src/visual/starfield.cpp
   src/visual/fullscreen_layout.cpp
 )
 tt_configure_target(future_visual)

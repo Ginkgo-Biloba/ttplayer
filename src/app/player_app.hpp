@@ -15,10 +15,15 @@
 
 #include <windows.h>
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace tt::app {
@@ -39,7 +44,7 @@ private:
       bool is_preview,
       SkinHost* sender) override;
   void onSkinContextMenu(POINT screen_pt, SkinHost* sender) override;
-  void onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost* sender) override;
+  void onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost* sender, bool is_external_open = false) override;
   void onLedClick() override;
   void onMainInfoDoubleClick() override;
   void onMainBlankDoubleClick() override;
@@ -82,7 +87,8 @@ private:
   void playPrev();
   void openFilesDialog(bool replace_playlist);
   void openFolderDialog();
-  void handleDroppedPaths(std::vector<std::filesystem::path> const& paths);
+  void handleDroppedPaths(std::vector<std::filesystem::path> const& paths, bool auto_play = false);
+  void handleCmdlineFiles(std::vector<std::filesystem::path> const& paths);
 
   void handleControlCommand(
       tt::core::CommandId cmd,
@@ -100,8 +106,13 @@ private:
   void onFullscreenContextMenu(POINT screen_pt) override { showFullscreenContextMenu(screen_pt); }
   void onFullscreenPaintRequest() override { renderFullscreen(); }
   void onFullscreenCycleVisual() override { cycleVisualMode(); }
+  void onFullscreenTimerTick() override { updateLiveState(); }
   void cycleVisualMode();
   void showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_override = nullptr);
+  void startProbeWorker();
+  void stopProbeWorker();
+  void queueVisibleTrackProbes();
+  void applyProbedResults();
   void addTrayIcon();
   void removeTrayIcon();
   void handleTrayNotification(LPARAM lparam);
@@ -155,6 +166,8 @@ private:
   int info_hold_ticks = 0;
   float info_vertical_offset = 0.0f;
   tt::audio::TimeUs current_duration_us = 0;
+  tt::audio::TimeUs pending_resume_pos_us = 0;
+  int consecutive_audio_errors = 0;
   std::vector<float> spectrum_bins;
   std::vector<float> waveform_samples;
   tt::visual::SpectrumAnalyzer spectrum_analyzer;
@@ -175,8 +188,28 @@ private:
   bool tray_added = false;
   UINT taskbar_created_msg = 0;
 
+  struct ProbeTask {
+    std::uint64_t playlist_id = 0;
+    std::uint64_t track_id = 0;
+    std::filesystem::path file;
+  };
+  struct ProbeResult {
+    std::uint64_t playlist_id = 0;
+    std::uint64_t track_id = 0;
+    bool ok = false;
+    tt::audio::TrackMetadata meta;
+  };
+  std::mutex probe_mutex;
+  std::condition_variable probe_cv;
+  std::deque<ProbeTask> probe_queue;
+  std::deque<ProbeResult> probe_results;
+  std::unordered_set<std::uint64_t> probe_inflight_ids;
+  bool probe_stop = false;
+  std::thread probe_thread;
+
   static constexpr UINT kMsgTrackEnded = WM_APP + 201;
   static constexpr UINT kMsgAudioError = WM_APP + 202;
+  static constexpr UINT kMsgTrackProbed = WM_APP + 203;
   static constexpr UINT_PTR kTimerId = 1;
 };
 

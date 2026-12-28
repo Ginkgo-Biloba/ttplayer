@@ -683,6 +683,37 @@ bool BassEngine::getWaveform(std::vector<float>& out_samples, int sample_count)
   return true;
 }
 
+bool BassEngine::getStereoWaveform(std::vector<float>& out_interleaved, int frame_count)
+{
+  if (frame_count <= 0)
+    return false;
+  out_interleaved.assign(static_cast<size_t>(frame_count) * 2, 0.0f);
+
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (!stream_handle || cached_snapshot.state != AudioState::Playing)
+    return false;
+
+  int const ch = std::max(1, stream_channels);
+  std::vector<float> raw(static_cast<size_t>(frame_count * ch), 0.0f);
+  DWORD const bytes = static_cast<DWORD>(raw.size() * sizeof(float)) | BASS_DATA_FLOAT;
+  DWORD const got = BASS_ChannelGetData(stream_handle, raw.data(), bytes);
+  if (got == static_cast<DWORD>(-1))
+    return false;
+
+  int const frames_got = static_cast<int>(got / (sizeof(float) * static_cast<size_t>(ch)));
+  int const count = std::min(frame_count, frames_got);
+  for (int i = 0; i < count; ++i)
+  {
+    float const left = std::clamp(raw[static_cast<size_t>(i * ch)], -1.0f, 1.0f);
+    float const right = ch >= 2
+                            ? std::clamp(raw[static_cast<size_t>(i * ch + 1)], -1.0f, 1.0f)
+                            : left;
+    out_interleaved[static_cast<size_t>(i * 2)] = left;
+    out_interleaved[static_cast<size_t>(i * 2 + 1)] = right;
+  }
+  return true;
+}
+
 void BassEngine::setTrackEndedCallback(TrackEndedCallback cb)
 {
   std::lock_guard<std::mutex> lock(cb_mutex);

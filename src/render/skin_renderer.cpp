@@ -1,5 +1,5 @@
 #include "render/skin_renderer.hpp"
-#include "visual/spectrum_renderer.hpp"
+#include "visual/spectrum.hpp"
 #include "core/fonts.hpp"
 #include "core/text.hpp"
 

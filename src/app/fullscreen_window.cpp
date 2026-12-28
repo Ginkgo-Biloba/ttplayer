@@ -1,6 +1,6 @@
 #include "app/fullscreen_window.hpp"
 #include "skin_viewer/resource_ids.hpp"
-#include "visual/spectrum_renderer.hpp"
+#include "visual/spectrum.hpp"
 #include "win/theme.hpp"
 
 #include <algorithm>
@@ -214,7 +214,8 @@ void FullscreenWindow::render(
     float dt_sec,
     bool is_paused,
     float scope_line_width,
-    int render_scale_percent) {
+    int render_scale_percent,
+    int dream_logical_pixels) {
   if (!isVisible())
     return;
 
@@ -229,6 +230,7 @@ void FullscreenWindow::render(
       int const rt_w = std::max(8, static_cast<int>(std::roundf(vw * effective_scale)));
       int const rt_h = std::max(8, static_cast<int>(std::roundf(vh * effective_scale)));
       bool const is_playing = !is_paused && !bins.empty();
+      starfield_renderer.setMaxLogicalPixels(dream_logical_pixels);
       starfield_renderer.updateAndRender(rt_w, rt_h, dt_sec, is_playing, is_paused, bins, waveform_samples);
     }
   }
@@ -370,6 +372,18 @@ LRESULT FullscreenWindow::wndProc(UINT msg, WPARAM wparam, LPARAM lparam) {
         }
       }
       return 0;
+    case WM_ENTERSIZEMOVE:
+      SetTimer(window_hwnd, 100, frame_interval_ms, nullptr);
+      return 0;
+    case WM_EXITSIZEMOVE:
+      KillTimer(window_hwnd, 100);
+      return 0;
+    case WM_TIMER:
+      if (wparam == 100 && delegate) {
+        delegate->onFullscreenTimerTick();
+        return 0;
+      }
+      break;
     case WM_CLOSE:
       if (delegate)
         delegate->onFullscreenExitRequest();

@@ -455,6 +455,8 @@ void PlaylistView::draw(
 
   int const first = std::max(0, scroll_offset_y / row_height);
   int const last = std::min(count - 1, (scroll_offset_y + right_bounds.height) / row_height);
+  first_visible_row = first;
+  last_visible_row = last;
 
   float const dur_w = 44.0f;
   float const pad_x = 6.0f;

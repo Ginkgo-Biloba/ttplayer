@@ -28,7 +28,7 @@ public:
       bool is_preview,
       SkinHost* sender) = 0;
   virtual void onSkinContextMenu(POINT screen_pt, SkinHost* sender) = 0;
-  virtual void onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost* sender) = 0;
+  virtual void onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost* sender, bool is_external_open = false) = 0;
   virtual void onLedClick() = 0;
   virtual void onMainInfoDoubleClick() {}
   virtual void onMainBlankDoubleClick() {}

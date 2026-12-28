@@ -57,7 +57,7 @@ struct IntOption {
 constexpr std::array<IntOption, 3> kReadInfoOptions = {{
     {0, L"显示"},
     {1, L"添加"},
-    {2, L"从不"},
+    {2, L"播放"},
 }};
 
 struct FloatOption {
@@ -249,6 +249,8 @@ struct OptDialogState {
 
   // Page 2: 播放
   HWND chk_auto_play = nullptr;
+  HWND chk_resume_play = nullptr;
+  HWND chk_stop_on_error = nullptr;
   HWND ed_track_interval = nullptr;
   HWND combo_priority = nullptr;
   HWND combo_speed = nullptr;
@@ -267,7 +269,8 @@ struct OptDialogState {
   HWND slider_vis_fps = nullptr;
   HWND lbl_vis_fps = nullptr;
   HWND vis_sub_tab = nullptr;
-  std::vector<HWND> vis_sub_ctrls[2];
+  std::vector<HWND> vis_sub_ctrls[3];
+  HWND combo_vis_dream_pixels = nullptr;
   HWND combo_vis_bars = nullptr;
   HWND chk_vis_peak = nullptr;
   HWND combo_vis_fade = nullptr;
@@ -280,7 +283,6 @@ struct OptDialogState {
   HWND chk_skip_invalid = nullptr;
   HWND chk_item_tips = nullptr;
   HWND combo_read_info = nullptr;
-  HWND chk_save_tags = nullptr;
   HWND chk_show_num = nullptr;
   HWND chk_tag_format = nullptr;
   HWND ed_tag_format = nullptr;
@@ -369,8 +371,8 @@ void showOptPage(OptDialogState& st, int page)
     ShowWindow(h, SW_SHOW);
   if (st.current_page == 4 && st.vis_sub_tab)
   {
-    int const sub = std::clamp(TabCtrl_GetCurSel(st.vis_sub_tab), 0, 1);
-    for (int s = 0; s < 2; ++s)
+    int const sub = std::clamp(TabCtrl_GetCurSel(st.vis_sub_tab), 0, 2);
+    for (int s = 0; s < 3; ++s)
     {
       int const scmd = (s == sub) ? SW_SHOW : SW_HIDE;
       for (HWND h : st.vis_sub_ctrls[s])
@@ -379,7 +381,7 @@ void showOptPage(OptDialogState& st, int page)
   }
   else
   {
-    for (int s = 0; s < 2; ++s)
+    for (int s = 0; s < 3; ++s)
     {
       for (HWND h : st.vis_sub_ctrls[s])
         ShowWindow(h, SW_HIDE);
@@ -414,8 +416,8 @@ void showOptPage(OptDialogState& st, int page)
 
 void showVisSubTab(OptDialogState& st, int sub)
 {
-  sub = std::clamp(sub, 0, 1);
-  for (int s = 0; s < 2; ++s)
+  sub = std::clamp(sub, 0, 2);
+  for (int s = 0; s < 3; ++s)
   {
     int const cmd = (st.current_page == 4 && s == sub) ? SW_SHOW : SW_HIDE;
     for (HWND h : st.vis_sub_ctrls[s])
@@ -484,7 +486,6 @@ void populateOptDeviceProps(OptDialogState& st)
   {
     addRow(L"设备名称", L"默认音频设备");
   }
-  addRow(L"状态", L"可用");
 }
 
 void populateOptDevices(OptDialogState& st, bool wasapi)
@@ -657,6 +658,8 @@ void collectDraftFromControls(OptDialogState& st)
 
   // Page 2: 播放
   st.draft.auto_play_on_start = isChk(st.chk_auto_play);
+  st.draft.resume_playback = isChk(st.chk_resume_play);
+  st.draft.stop_on_error = isChk(st.chk_stop_on_error);
   st.draft.track_interval_sec = std::clamp(_wtoi(getOptEditStr(st.ed_track_interval).c_str()), 0, 60);
   if (st.combo_priority)
     st.draft.thread_priority = std::clamp(static_cast<int>(SendMessageW(st.combo_priority, CB_GETCURSEL, 0, 0)), 0, 5);
@@ -690,6 +693,12 @@ void collectDraftFromControls(OptDialogState& st)
   }
   if (st.slider_vis_fps)
     st.draft.visual_fps = std::clamp(static_cast<int>(SendMessageW(st.slider_vis_fps, TBM_GETPOS, 0, 0)), 10, 120);
+  if (st.combo_vis_dream_pixels)
+  {
+    size_t const dsel = static_cast<size_t>(SendMessageW(st.combo_vis_dream_pixels, CB_GETCURSEL, 0, 0));
+    if (dsel < tt::visual::DreamLogicalPresetLen)
+      st.draft.dream_logical_preset = tt::visual::kDreamLogicalPixelOptions[dsel].preset;
+  }
   size_t const bsel = static_cast<size_t>(SendMessageW(st.combo_vis_bars, CB_GETCURSEL, 0, 0));
   if (bsel < kVisBarOptions.size())
     st.draft.spectrum_bars = kVisBarOptions[bsel];
@@ -720,7 +729,7 @@ void collectDraftFromControls(OptDialogState& st)
     if (rsel < kReadInfoOptions.size())
       st.draft.read_info_mode = kReadInfoOptions[rsel].value;
   }
-  st.draft.save_tags = isChk(st.chk_save_tags);
+  st.draft.save_tags = true;
   st.draft.title_number = isChk(st.chk_show_num);
   st.draft.tag_format = isChk(st.chk_tag_format);
   st.draft.tag_title_format = getOptEditStr(st.ed_tag_format);
@@ -2065,8 +2074,8 @@ bool showOptionsDialog(OptionsDialogParams const& params)
 
   // ==================== Page 1: 常规 (DLG 250) ====================
   mkGrp(1, 7, 7, 266, 140, L"选项");
-  mkLbl(1, 13, 18, 40, 12, L"界面主题", SS_CENTERIMAGE);
-  st.combo_ui_theme = addP(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(55), oy(18), ow(36), oh(72), dlg, nullptr, params.instance, nullptr));
+  mkLbl(1, 13, 18, 36, 12, L"界面主题", SS_CENTERIMAGE);
+  st.combo_ui_theme = addP(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(48), oy(18), ow(36), oh(72), dlg, nullptr, params.instance, nullptr));
   {
     int tsel = 0;
     for (size_t i = 0; i < detail::kThemeOptions.size(); ++i)
@@ -2077,13 +2086,8 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     }
     SendMessageW(st.combo_ui_theme, CB_SETCURSEL, tsel, 0);
   }
-  st.chk_start_min = mkChk(1, 13, 32, 114, 11, L"启动播放器后最小化", st.draft.start_minimized);
-  st.chk_min_tray = mkChk(1, 132, 32, 118, 11, L"在系统栏显示程序图标", st.draft.minimize_to_tray);
-  st.chk_hotkey_tips = mkChk(1, 13, 46, 114, 11, L"在工具提示中显示快捷键", st.draft.show_hotkey_in_tips);
-  st.chk_tips_on_open = mkChk(1, 132, 46, 128, 11, L"在屏幕右下角弹出播放提示", st.draft.tips_on_open);
-  st.chk_menu_tips = mkChk(1, 13, 60, 114, 11, L"在菜单上显示命令提示", st.draft.menu_tips);
-  mkLbl(1, 132, 60, 68, 12, L"界面缩放(仅皮肤)", SS_CENTERIMAGE);
-  st.combo_ui_scale = addP(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(194), oy(60), ow(52), oh(120), dlg, nullptr, params.instance, nullptr));
+  mkLbl(1, 132, 18, 68, 12, L"界面缩放(仅皮肤)", SS_CENTERIMAGE);
+  st.combo_ui_scale = addP(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(194), oy(18), ow(52), oh(120), dlg, nullptr, params.instance, nullptr));
   {
     int ssel = 0;
     for (size_t i = 0; i < detail::kUiScaleOptions.size(); ++i)
@@ -2094,14 +2098,18 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     }
     SendMessageW(st.combo_ui_scale, CB_SETCURSEL, ssel, 0);
   }
+  st.chk_start_min = mkChk(1, 13, 32, 114, 11, L"启动播放器后最小化", st.draft.start_minimized);
+  st.chk_min_tray = mkChk(1, 132, 32, 118, 11, L"在系统栏显示程序图标", st.draft.minimize_to_tray);
+  st.chk_hotkey_tips = mkChk(1, 13, 46, 114, 11, L"在工具提示中显示快捷键", st.draft.show_hotkey_in_tips);
+  st.chk_menu_tips = mkChk(1, 13, 60, 140, 11, L"在菜单上显示命令提示 (TODO)", st.draft.menu_tips);
   st.chk_scroll_taskbar = mkChk(1, 13, 74, 114, 11, L"在任务栏滚动歌曲标题", st.draft.scroll_taskbar_title);
   st.chk_close_tray = mkChk(1, 132, 74, 118, 11, L"关闭时最小化到托盘", st.draft.close_to_tray);
-  st.chk_snap = mkChk(1, 13, 88, 96, 12, L"当窗口靠近时自动粘合", st.draft.snap_windows);
-  st.ed_snap_px = mkSpinEd(1, 106, 88, 36, 12, std::to_wstring(st.draft.snap_px), 0, 50, 1);
-  mkLbl(1, 148, 88, 22, 12, L"像素");
-  st.chk_title_slide = mkChk(1, 13, 102, 154, 12, L"标题栏自动切换歌曲信息，滚动延时间隔", st.draft.title_slide_enabled);
-  st.ed_scroll_sec = mkSpinEd(1, 169, 102, 24, 12, std::to_wstring(st.draft.title_slide_sec), 1, 60, 1);
-  mkLbl(1, 208, 102, 16, 12, L"秒");
+  st.chk_snap = mkChk(1, 13, 88, 90, 12, L"当窗口靠近时自动粘合", st.draft.snap_windows);
+  st.ed_snap_px = mkSpinEd(1, 106, 88, 34, 12, std::to_wstring(st.draft.snap_px), 0, 50, 1);
+  mkLbl(1, 146, 88, 22, 12, L"像素");
+  st.chk_title_slide = mkChk(1, 13, 102, 148, 12, L"标题栏自动切换歌曲信息，滚动延时间隔", st.draft.title_slide_enabled);
+  st.ed_scroll_sec = mkSpinEd(1, 166, 102, 24, 12, std::to_wstring(st.draft.title_slide_sec), 1, 60, 1);
+  mkLbl(1, 200, 102, 16, 12, L"秒");
   mkLbl(1, 13, 118, 40, 12, L"界面字体");
   st.ed_font = mkEd(1, 48, 118, 216, 12, st.draft.font_family);
   mkLbl(1, 13, 133, 250, 10, L"留空则按系统默认字体，支持逗号分隔多字体");
@@ -2114,11 +2122,11 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   // ==================== Page 2: 播放 (DLG 251) ====================
   mkGrp(2, 7, 7, 266, 60, L"播放");
   st.chk_auto_play = mkChk(2, 13, 18, 96, 11, L"程序启动时自动播放", st.draft.auto_play_on_start);
-  mkChk(2, 146, 18, 110, 11, L"继续上一次的播放进度", false);
+  st.chk_resume_play = mkChk(2, 146, 18, 110, 11, L"继续上一次的播放进度", st.draft.resume_playback);
   mkLbl(2, 13, 32, 86, 13, L"连续播放文件时间间隔");
   st.ed_track_interval = mkSpinEd(2, 96, 32, 24, 13, std::to_wstring(st.draft.track_interval_sec), 0, 60, 1);
   mkLbl(2, 126, 32, 10, 13, L"秒");
-  mkChk(2, 146, 32, 114, 13, L"出现错误时不再连续播放", false);
+  st.chk_stop_on_error = mkChk(2, 146, 32, 114, 13, L"出现错误时不再继续播放", st.draft.stop_on_error);
   mkLbl(2, 13, 47, 50, 13, L"播放优先级");
   st.combo_priority = addP(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(56), oy(47), ow(48), oh(96), dlg, nullptr, params.instance, nullptr));
   for (wchar_t const* pr : {L"空闲", L"低于普通", L"普通", L"高于普通", L"最高", L"实时"})
@@ -2231,21 +2239,37 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   {
     TCITEMW tie{};
     tie.mask = TCIF_TEXT;
-    tie.pszText = const_cast<LPWSTR>(L"频谱分析");
+    tie.pszText = const_cast<LPWSTR>(L"梦幻星空");
     TabCtrl_InsertItem(st.vis_sub_tab, 0, &tie);
-    tie.pszText = const_cast<LPWSTR>(L"示波显示");
+    tie.pszText = const_cast<LPWSTR>(L"频谱分析");
     TabCtrl_InsertItem(st.vis_sub_tab, 1, &tie);
+    tie.pszText = const_cast<LPWSTR>(L"示波显示");
+    TabCtrl_InsertItem(st.vis_sub_tab, 2, &tie);
   }
 
   auto const& vc = st.draft_vis_colors;
-  // Sub-tab 0: 频谱分析
-  mkVisSubLbl(0, 14, 96, 38, 13, L"配色方案");
-  mkVisColorBtn(0, true, detail::kIdVisColorPeak, 54, 96, 50, 14, L"高峰", vc.spectrum_peak);
-  mkVisColorBtn(0, true, detail::kIdVisColorTop, 107, 96, 50, 14, L"顶端", vc.spectrum_top);
-  mkVisColorBtn(0, true, detail::kIdVisColorMid, 160, 96, 50, 14, L"中端", vc.spectrum_mid);
-  mkVisColorBtn(0, true, detail::kIdVisColorBtm, 213, 96, 50, 14, L"底端", vc.spectrum_btm);
-  mkVisSubLbl(0, 14, 118, 38, 13, L"频谱柱数");
-  st.combo_vis_bars = addVisSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(54), oy(118), ow(40), oh(96), dlg, nullptr, params.instance, nullptr));
+  // Sub-tab 0: 梦幻星空
+  mkVisSubLbl(0, 14, 96, 52, 13, L"逻辑像素数量");
+  st.combo_vis_dream_pixels = addVisSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(68), oy(96), ow(88), oh(120), dlg, nullptr, params.instance, nullptr));
+  size_t dream_sel = 0;
+  for (size_t i = 0; i < tt::visual::DreamLogicalPresetLen; ++i)
+  {
+    auto const& opt = tt::visual::kDreamLogicalPixelOptions[i];
+    SendMessageW(st.combo_vis_dream_pixels, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt.label));
+    if (opt.preset == st.draft.dream_logical_preset)
+      dream_sel = i;
+  }
+  SendMessageW(st.combo_vis_dream_pixels, CB_SETCURSEL, dream_sel, 0);
+  mkVisSubLbl(0, 14, 118, 240, 13, L"渲染逻辑尺寸将等比缩放到像素数量附近");
+
+  // Sub-tab 1: 频谱分析
+  mkVisSubLbl(1, 14, 96, 38, 13, L"配色方案");
+  mkVisColorBtn(1, true, detail::kIdVisColorPeak, 54, 96, 50, 14, L"高峰", vc.spectrum_peak);
+  mkVisColorBtn(1, true, detail::kIdVisColorTop, 107, 96, 50, 14, L"顶端", vc.spectrum_top);
+  mkVisColorBtn(1, true, detail::kIdVisColorMid, 160, 96, 50, 14, L"中端", vc.spectrum_mid);
+  mkVisColorBtn(1, true, detail::kIdVisColorBtm, 213, 96, 50, 14, L"底端", vc.spectrum_btm);
+  mkVisSubLbl(1, 14, 118, 38, 13, L"频谱柱数");
+  st.combo_vis_bars = addVisSub(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(54), oy(118), ow(40), oh(96), dlg, nullptr, params.instance, nullptr));
   size_t vis_sel = 1;
   for (size_t i = 0; i < detail::kVisBarOptions.size(); ++i)
   {
@@ -2255,26 +2279,26 @@ bool showOptionsDialog(OptionsDialogParams const& params)
       vis_sel = i;
   }
   SendMessageW(st.combo_vis_bars, CB_SETCURSEL, vis_sel, 0);
-  st.chk_vis_peak = mkVisSubChk(0, 126, 118, 100, 11, L"峰值保持", st.draft.spectrum_peak_hold);
+  st.chk_vis_peak = mkVisSubChk(1, 126, 118, 100, 11, L"峰值保持", st.draft.spectrum_peak_hold);
 
-  // Sub-tab 1: 示波显示
-  mkVisSubLbl(1, 14, 96, 38, 13, L"配色方案");
-  mkVisColorBtn(1, true, detail::kIdVisColorWave, 54, 96, 50, 14, L"波形", vc.blur_scope);
-  mkVisSubLbl(1, 114, 96, 38, 13, L"线条粗细");
+  // Sub-tab 2: 示波显示
+  mkVisSubLbl(2, 14, 96, 38, 13, L"配色方案");
+  mkVisColorBtn(2, true, detail::kIdVisColorWave, 54, 96, 50, 14, L"波形", vc.blur_scope);
+  mkVisSubLbl(2, 114, 96, 38, 13, L"线条粗细");
   st.ed_vis_scope_width = mkSpinEd(4, 154, 96, 40, 13, tt::core::formatString(L"%.1f", st.draft.scope_line_width), 0.5, 16.0, 0.5, true);
   for (int k = 0; k < 2 && !st.page_ctrls[4].empty(); ++k)
   {
-    addVisSub(1, st.page_ctrls[4].back());
+    addVisSub(2, st.page_ctrls[4].back());
     st.page_ctrls[4].pop_back();
   }
-  mkVisSubLbl(1, 14, 118, 38, 13, L"消逝速度");
-  st.combo_vis_fade = addVisSub(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(54), oy(118), ow(48), oh(64), dlg, nullptr, params.instance, nullptr));
+  mkVisSubLbl(2, 14, 118, 38, 13, L"消逝速度");
+  st.combo_vis_fade = addVisSub(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(54), oy(118), ow(48), oh(64), dlg, nullptr, params.instance, nullptr));
   for (wchar_t const* lbl : tt::skin::kScopeFadeLabels)
     SendMessageW(st.combo_vis_fade, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(lbl));
   size_t const fade_sel = std::clamp(static_cast<size_t>(vc.scope_fade), size_t{0}, tt::skin::ScopeFadeModeLen - 1);
   SendMessageW(st.combo_vis_fade, CB_SETCURSEL, fade_sel, 0);
-  mkVisSubLbl(1, 114, 118, 38, 13, L"采样点数");
-  st.combo_vis_scope_samples = addVisSub(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(154), oy(118), ow(40), oh(64), dlg, nullptr, params.instance, nullptr));
+  mkVisSubLbl(2, 114, 118, 38, 13, L"采样点数");
+  st.combo_vis_scope_samples = addVisSub(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(154), oy(118), ow(40), oh(64), dlg, nullptr, params.instance, nullptr));
   size_t scope_sel = 1;
   for (size_t i = 0; i < detail::kVisScopeSampleOptions.size(); ++i)
   {
@@ -2286,11 +2310,11 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   SendMessageW(st.combo_vis_scope_samples, CB_SETCURSEL, scope_sel, 0);
 
   mkGrp(4, 7, 142, 266, 36, L"文字显示");
-  mkLbl(4, 14, 156, 22, 13, L"颜色");
-  mkVisColorBtn(4, false, detail::kIdVisColorText, 38, 156, 50, 14, L"文字", vc.text);
+  mkLbl(4, 14, 156, 38, 13, L"颜色(TODO)");
+  mkVisColorBtn(4, false, detail::kIdVisColorText, 54, 156, 50, 14, L"文字", vc.text);
 
   // ==================== Page 5: 播放列表 (DLG 254) ====================
-  mkGrp(5, 7, 7, 266, 76, L"选项");
+  mkGrp(5, 7, 7, 266, 62, L"选项");
   st.chk_drag_drop = mkChk(5, 13, 18, 132, 11, L"允许在播放列表上进行拖放操作", st.draft.enable_drag_drop);
   st.chk_disable_del = mkChk(5, 152, 18, 114, 11, L"禁用物理删除功能", st.draft.disable_delete_file);
   st.chk_skip_invalid = mkChk(5, 13, 32, 132, 11, L"加载列表时忽略不存在的文件", st.draft.skip_invalid);
@@ -2306,33 +2330,32 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   }
   SendMessageW(st.combo_read_info, CB_SETCURSEL, read_sel, 0);
   mkLbl(5, 64, 47, 80, 13, L"时读取文件信息");
-  st.chk_save_tags = mkChk(5, 13, 62, 254, 11, L"缓存已读取的文件信息到播放列表中，避免以后加载列表时重新读取", st.draft.save_tags);
 
-  mkGrp(5, 7, 86, 266, 46, L"显示");
-  mkLbl(5, 13, 97, 22, 13, L"颜色");
+  mkGrp(5, 7, 74, 266, 46, L"显示");
+  mkLbl(5, 13, 85, 22, 13, L"颜色");
   auto mkPlColorBtn = [&](UINT_PTR cid, int x0, int y0, int w0, int h0, wchar_t const* txt, std::uint32_t col) {
     addP(5, CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(x0), oy(y0), ow(w0), oh(h0), dlg, reinterpret_cast<HMENU>(cid), params.instance, nullptr));
     st.color_btns.push_back({cid, col, txt});
   };
   auto const& skc = st.draft_pl_colors;
-  mkPlColorBtn(detail::kIdPlColorText, 36, 97, 36, 14, L"标题", skc.text);
-  mkPlColorBtn(detail::kIdPlColorHilight, 73, 97, 36, 14, L"加亮", skc.hilight);
-  mkPlColorBtn(detail::kIdPlColorDuration, 110, 97, 46, 14, L"序号/长度", skc.duration ? skc.duration : skc.text);
-  mkPlColorBtn(detail::kIdPlColorSelect, 157, 97, 36, 14, L"选择", skc.select_bg);
-  mkPlColorBtn(detail::kIdPlColorBg, 194, 97, 36, 14, L"背景", skc.bkgnd);
-  mkPlColorBtn(detail::kIdPlColorBg2, 231, 97, 36, 14, L"背景2", skc.bkgnd2);
-  mkLbl(5, 13, 114, 22, 13, L"字体");
-  st.ed_pl_font = mkEd(5, 36, 114, 231, 13, st.draft.playlist_font_family);
+  mkPlColorBtn(detail::kIdPlColorText, 36, 85, 36, 14, L"标题", skc.text);
+  mkPlColorBtn(detail::kIdPlColorHilight, 73, 85, 36, 14, L"加亮", skc.hilight);
+  mkPlColorBtn(detail::kIdPlColorDuration, 110, 85, 46, 14, L"序号/长度", skc.duration ? skc.duration : skc.text);
+  mkPlColorBtn(detail::kIdPlColorSelect, 157, 85, 36, 14, L"选择", skc.select_bg);
+  mkPlColorBtn(detail::kIdPlColorBg, 194, 85, 36, 14, L"背景", skc.bkgnd);
+  mkPlColorBtn(detail::kIdPlColorBg2, 231, 85, 36, 14, L"背景2", skc.bkgnd2);
+  mkLbl(5, 13, 102, 22, 13, L"字体");
+  st.ed_pl_font = mkEd(5, 36, 102, 231, 13, st.draft.playlist_font_family);
 
-  mkGrp(5, 7, 135, 266, 75, L"标题格式");
-  st.chk_show_num = mkChk(5, 13, 146, 110, 11, L"在歌曲标题前显示序号", st.draft.title_number);
-  st.chk_tag_format = addP(5, CreateWindowExW(0, L"BUTTON", L"有标签时的格式", WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, ox(13), oy(159), ow(74), oh(13), dlg, reinterpret_cast<HMENU>(detail::kIdChkTagFormat), params.instance, nullptr));
+  mkGrp(5, 7, 125, 266, 75, L"标题格式");
+  st.chk_show_num = mkChk(5, 13, 136, 110, 11, L"在歌曲标题前显示序号", st.draft.title_number);
+  st.chk_tag_format = addP(5, CreateWindowExW(0, L"BUTTON", L"有标签时的格式", WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, ox(13), oy(149), ow(74), oh(13), dlg, reinterpret_cast<HMENU>(detail::kIdChkTagFormat), params.instance, nullptr));
   SendMessageW(st.chk_tag_format, BM_SETCHECK, st.draft.tag_format ? BST_CHECKED : BST_UNCHECKED, 0);
-  st.ed_tag_format = mkEd(5, 80, 159, 76, 13, st.draft.tag_title_format);
+  st.ed_tag_format = mkEd(5, 80, 149, 76, 13, st.draft.tag_title_format);
   EnableWindow(st.ed_tag_format, st.draft.tag_format ? TRUE : FALSE);
-  mkLbl(5, 163, 159, 38, 13, L"默认格式");
-  st.ed_default_format = mkEd(5, 195, 159, 72, 13, st.draft.default_title_format);
-  mkLbl(5, 14, 176, 254, 30, L"%F:文件名   %E:扩展名    %P:上级路径  %C:编码      %B:码率\r\n%A:艺术家   %T:标题      %L:专辑      %G:流派      %I:音轨号\r\n%Y:年代     %D:备注      %R:星级      %(字段名):其他标签字段");
+  mkLbl(5, 163, 149, 38, 13, L"默认格式");
+  st.ed_default_format = mkEd(5, 195, 149, 72, 13, st.draft.default_title_format);
+  mkLbl(5, 14, 166, 254, 30, L"%F:文件名   %E:扩展名    %P:上级路径  %C:编码      %B:码率\r\n%A:艺术家   %T:标题      %L:专辑      %G:流派      %I:音轨号\r\n%Y:年代     %D:备注      %R:星级      %(字段名):其他标签字段");
 
   // ==================== Page 6: 歌词秀 (DLG 256 + SubTabs) ====================
   st.lrc_sub_tab = addP(6, CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_TABSTOP, ox(7), oy(4), ow(266), oh(108), dlg, reinterpret_cast<HMENU>(detail::kIdLyricSubTab), params.instance, nullptr));
@@ -2442,7 +2465,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   SendMessageW(is_wasapi ? st.rad_wasapi : st.rad_shared, BM_SETCHECK, BST_CHECKED, 0);
 
   mkLbl(8, 7, 24, 38, 13, L"输出设备");
-  st.combo_dev = addP(8, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(44), oy(24), ow(233), oh(120), dlg, reinterpret_cast<HMENU>(detail::kIdComboDevice), params.instance, nullptr));
+  st.combo_dev = addP(8, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(44), oy(24), ow(224), oh(120), dlg, reinterpret_cast<HMENU>(detail::kIdComboDevice), params.instance, nullptr));
   detail::populateOptDevices(st, is_wasapi);
 
   mkLbl(8, 7, 43, 38, 13, L"缓冲长度");
@@ -2477,17 +2500,17 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     EnableWindow(st.combo_resample_q, rsel > 0);
   }
 
-  st.lv_dev_info = addP(8, CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL, ox(7), oy(102), ow(240), oh(92), dlg, nullptr, params.instance, nullptr));
+  st.lv_dev_info = addP(8, CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL, ox(7), oy(102), ow(261), oh(92), dlg, nullptr, params.instance, nullptr));
   ListView_SetExtendedListViewStyle(st.lv_dev_info, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
   {
     LVCOLUMNW col{};
     col.mask = LVCF_TEXT | LVCF_WIDTH;
-    col.cx = ow(50); col.pszText = const_cast<LPWSTR>(L"属性"); ListView_InsertColumn(st.lv_dev_info, 0, &col);
-    col.cx = ow(170); col.pszText = const_cast<LPWSTR>(L"值"); ListView_InsertColumn(st.lv_dev_info, 1, &col);
-    ListView_SetColumnWidth(st.lv_dev_info, 1, LVSCW_AUTOSIZE_USEHEADER);
+    col.cx = ow(48); col.pszText = const_cast<LPWSTR>(L"属性"); ListView_InsertColumn(st.lv_dev_info, 0, &col);
+    col.cx = ow(112); col.pszText = const_cast<LPWSTR>(L"值"); ListView_InsertColumn(st.lv_dev_info, 1, &col);
     detail::populateOptDeviceProps(st);
   }
-  mkLbl(8, 7, 199, 266, 14, L"输出设备切换在重新播放时生效；WASAPI 独占模式绕过系统混音器");
+  ListView_SetColumnWidth(st.lv_dev_info, 1, LVSCW_AUTOSIZE_USEHEADER);
+  mkLbl(8, 7, 199, 266, 14, L"对输出设备、缓冲长度、输出声道、重采样率的更改下次播放才会生效");
 
   // ==================== Page 9: 皮肤 (DLG 261) ====================
   mkLbl(9, 7, 7, 68, 10, L"请选择程序皮肤");
@@ -2522,22 +2545,22 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   // ==================== Page 10: 全屏显示 (DLG 263) ====================
   mkGrp(10, 7, 7, 266, 54, L"视觉效果与歌词同屏显示");
   mkLbl(10, 13, 20, 36, 13, L"视觉效果");
-  st.combo_fs_visual = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(20), ow(88), oh(88), dlg, reinterpret_cast<HMENU>(detail::kIdFsVisualCombo), params.instance, nullptr));
+  st.combo_fs_visual = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(20), ow(84), oh(88), dlg, reinterpret_cast<HMENU>(detail::kIdFsVisualCombo), params.instance, nullptr));
   for (wchar_t const* vt : detail::kFsVisualTypeLabels)
     SendMessageW(st.combo_fs_visual, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(vt));
   SendMessageW(st.combo_fs_visual, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_edit_visual_type - 1, 0, 3)), 0);
-  st.chk_fs_unified = mkChk(10, 149, 20, 118, 12, L"对所有视觉效果使用统一设置", st.draft.fs_unified, detail::kIdFsUnifiedChk);
+  st.chk_fs_unified = mkChk(10, 146, 20, 118, 12, L"对所有视觉效果使用统一设置", st.draft.fs_unified, detail::kIdFsUnifiedChk);
   EnableWindow(st.combo_fs_visual, !st.draft.fs_unified);
 
   st.fs_active_slot = st.draft.fs_unified ? 0 : std::clamp(st.draft.fs_edit_visual_type, 1, 4);
-  mkLbl(10, 13, 38, 76, 13, L"视觉效果与歌词位置", SS_CENTERIMAGE);
-  st.combo_fs_pos = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(91), oy(38), ow(76), oh(88), dlg, reinterpret_cast<HMENU>(detail::kIdFsPosCombo), params.instance, nullptr));
+  mkLbl(10, 13, 38, 36, 13, L"位置布局", SS_CENTERIMAGE);
+  st.combo_fs_pos = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(38), ow(84), oh(88), dlg, reinterpret_cast<HMENU>(detail::kIdFsPosCombo), params.instance, nullptr));
   for (wchar_t const* pl : detail::kFsPosLabels)
     SendMessageW(st.combo_fs_pos, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(pl));
   SendMessageW(st.combo_fs_pos, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_pos_relation[static_cast<size_t>(st.fs_active_slot)], 0, 4)), 0);
 
-  mkLbl(10, 172, 38, 48, 13, L"歌词占据屏幕", SS_CENTERIMAGE);
-  st.combo_fs_pct = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(222), oy(38), ow(36), oh(110), dlg, reinterpret_cast<HMENU>(detail::kIdFsPctCombo), params.instance, nullptr));
+  mkLbl(10, 146, 38, 48, 13, L"歌词占据屏幕", SS_CENTERIMAGE);
+  st.combo_fs_pct = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(200), oy(38), ow(36), oh(110), dlg, reinterpret_cast<HMENU>(detail::kIdFsPctCombo), params.instance, nullptr));
   size_t pct_sel = detail::kFsLyricPctOptions.size() - 1;
   for (size_t i = 0; i < detail::kFsLyricPctOptions.size(); ++i)
   {

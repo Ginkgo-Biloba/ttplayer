@@ -3,8 +3,8 @@
 #include "render/d2d_context.hpp"
 #include "skin/skin_model.hpp"
 #include "visual/fullscreen_layout.hpp"
-#include "visual/scope_renderer.hpp"
-#include "visual/starfield_renderer.hpp"
+#include "visual/scope.hpp"
+#include "visual/starfield.hpp"
 #include "win/com_ptr.hpp"
 #include "win/wic_decoder.hpp"
 
@@ -21,6 +21,7 @@ public:
   virtual void onFullscreenContextMenu(POINT screen_pt) = 0;
   virtual void onFullscreenPaintRequest() = 0;
   virtual void onFullscreenCycleVisual() = 0;
+  virtual void onFullscreenTimerTick() = 0;
 };
 
 class FullscreenWindow {
@@ -37,6 +38,7 @@ public:
 
   void setCoverBitmap(tt::win::DecodedBitmap const* decoded);
   void clearCoverBitmap();
+  void setFrameIntervalMs(UINT ms) { frame_interval_ms = (ms > 0) ? ms : 33; }
 
   void render(
       tt::visual::FullscreenLayout const& layout,
@@ -49,7 +51,8 @@ public:
       float dt_sec,
       bool is_paused,
       float scope_line_width,
-      int render_scale_percent);
+      int render_scale_percent,
+      int dream_logical_pixels);
 
 private:
   static LRESULT CALLBACK wndProcSetup(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -67,6 +70,7 @@ private:
   bool is_windowed = false;
   bool has_windowed_rect = false;
   RECT saved_windowed_rect{};
+  UINT frame_interval_ms = 33;
 
   tt::render::SwapChainTarget swap_chain;
   tt::win::DecodedBitmap cover_decoded;

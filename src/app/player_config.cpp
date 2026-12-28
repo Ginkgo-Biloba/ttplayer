@@ -147,7 +147,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     skip_invalid = ui.attribute("skip_invalid").as_bool(true);
     item_tips = ui.attribute("item_tips").as_bool(true);
     read_info_mode = std::clamp(ui.attribute("read_info_mode").as_int(0), 0, 2);
-    save_tags = ui.attribute("save_tags").as_bool(true);
+    save_tags = true;
     title_number = ui.attribute("title_number").as_bool(true);
     tag_format = ui.attribute("tag_format").as_bool(true);
     if (auto a = ui.attribute("tag_title_format"))
@@ -177,6 +177,9 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     mix_opts.resample_quality = std::clamp(audio.attribute("resample_quality").as_int(2), 0, 4);
     output_device_id = audio.attribute("output_device_id").as_int(-1);
     auto_play_on_start = audio.attribute("auto_play_on_start").as_bool(false);
+    resume_playback = audio.attribute("resume_playback").as_bool(false);
+    stop_on_error = audio.attribute("stop_on_error").as_bool(false);
+    last_position_us = static_cast<tt::audio::TimeUs>(std::max<long long>(0LL, audio.attribute("last_position_us").as_llong(0LL)));
     track_interval_sec = std::clamp(audio.attribute("track_interval_sec").as_int(0), 0, 60);
     thread_priority = std::clamp(audio.attribute("thread_priority").as_int(2), 0, 5);
     buffer_ms = std::clamp(audio.attribute("buffer_ms").as_int(500), 100, 5000);
@@ -193,6 +196,9 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     spectrum_peak_hold = vis.attribute("spectrum_peak_hold").as_bool(true);
     scope_samples = std::clamp(vis.attribute("scope_samples").as_int(512), 384, 1024);
     scope_line_width = std::clamp(vis.attribute("scope_line_width").as_float(4.0f), 0.5f, 16.0f);
+    dream_logical_preset = static_cast<tt::visual::DreamLogicalPreset>(
+        std::clamp(vis.attribute("dream_logical_preset").as_int(static_cast<int>(dream_logical_preset)),
+                   0, static_cast<int>(tt::visual::DreamLogicalPresetLen) - 1));
   }
 
   if (auto fs = root.child("fullscreen"))
@@ -344,6 +350,9 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   audio.append_attribute("resample_quality") = mix_opts.resample_quality;
   audio.append_attribute("output_device_id") = output_device_id;
   audio.append_attribute("auto_play_on_start") = auto_play_on_start;
+  audio.append_attribute("resume_playback") = resume_playback;
+  audio.append_attribute("stop_on_error") = stop_on_error;
+  audio.append_attribute("last_position_us") = static_cast<long long>(std::max<tt::audio::TimeUs>(0, last_position_us));
   audio.append_attribute("track_interval_sec") = track_interval_sec;
   audio.append_attribute("thread_priority") = thread_priority;
   audio.append_attribute("buffer_ms") = buffer_ms;
@@ -358,6 +367,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   vis.append_attribute("spectrum_peak_hold") = spectrum_peak_hold;
   vis.append_attribute("scope_samples") = scope_samples;
   vis.append_attribute("scope_line_width") = scope_line_width;
+  vis.append_attribute("dream_logical_preset") = static_cast<int>(dream_logical_preset);
 
   auto fs = root.append_child("fullscreen");
   fs.append_attribute("unified") = fs_unified;

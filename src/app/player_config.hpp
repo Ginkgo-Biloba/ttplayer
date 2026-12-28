@@ -54,6 +54,9 @@ struct PlayerConfig {
 
   // Playback
   bool auto_play_on_start = false;
+  bool resume_playback = false;
+  bool stop_on_error = false;
+  tt::audio::TimeUs last_position_us = 0;
   int track_interval_sec = 0; // 0..60 seconds between tracks on auto-advance
   int thread_priority = 2;    // 0=空闲, 1=低于普通, 2=普通, 3=高于普通, 4=最高, 5=实时
   int buffer_ms = 500;
@@ -71,6 +74,7 @@ struct PlayerConfig {
   bool spectrum_peak_hold = true;
   int scope_samples = 512;
   float scope_line_width = 6.f;
+  tt::visual::DreamLogicalPreset dream_logical_preset = tt::visual::DreamLogicalPreset::P960x540;
 
   // Playlist
   bool dblclick_play = true;

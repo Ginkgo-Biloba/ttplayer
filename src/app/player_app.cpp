@@ -632,6 +632,7 @@ std::optional<std::wstring> promptTextInput(
 
 PlayerApp::~PlayerApp()
 {
+  stopProbeWorker();
   fullscreen_win.destroy();
   removeTrayIcon();
   audio.shutdown();
@@ -742,6 +743,10 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
     if (player_win.hwnd())
       PostMessageW(player_win.hwnd(), kMsgTrackEnded, static_cast<WPARAM>(gen & 0xFFFFFFFFULL), static_cast<LPARAM>(gen >> 32));
   });
+  audio.setErrorCallback([this](std::uint64_t gen, std::wstring const&) {
+    if (player_win.hwnd())
+      PostMessageW(player_win.hwnd(), kMsgAudioError, static_cast<WPARAM>(gen & 0xFFFFFFFFULL), static_cast<LPARAM>(gen >> 32));
+  });
 
   // Load embedded default skin archive for fallback & <DEFAULT_SKIN>
   default_skin_archive = tt::skin::loadEmbeddedDefaultSkin(instance, TT_IDR_DEFAULT_SKIN);
@@ -821,9 +826,35 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
   taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
 
   if (!startup_files.empty())
-    handleDroppedPaths(startup_files);
+  {
+    handleCmdlineFiles(startup_files);
+  }
+  else
+  {
+    if (config.resume_playback && config.last_position_us > 0)
+      pending_resume_pos_us = config.last_position_us;
 
-  SetTimer(player_win.hwnd(), kTimerId, detail::computeVisualTimerMs(player_win.hwnd(), config.visual_fps), nullptr);
+    if (config.auto_play_on_start)
+    {
+      if (auto const* pl = playlists.activePlaylist(); pl && !pl->tracks.empty())
+      {
+        int const idx = (pl->last_track_index >= 0 && pl->last_track_index < static_cast<int>(pl->tracks.size()))
+                            ? pl->last_track_index
+                            : 0;
+        playTrackAt(pl->id, idx);
+        if (pending_resume_pos_us > 0 && current_duration_us > 0 && pending_resume_pos_us < current_duration_us)
+        {
+          audio.seek(pending_resume_pos_us);
+          pending_resume_pos_us = 0;
+        }
+      }
+    }
+  }
+
+  UINT const timer_ms = detail::computeVisualTimerMs(player_win.hwnd(), config.visual_fps);
+  fullscreen_win.setFrameIntervalMs(timer_ms);
+  SetTimer(player_win.hwnd(), kTimerId, timer_ms, nullptr);
+  startProbeWorker();
   updateLiveState();
 
   MSG msg{};
@@ -835,11 +866,38 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
                                 (static_cast<std::uint64_t>(msg.lParam) << 32);
       if (gen == active_audio_gen)
       {
+        consecutive_audio_errors = 0;
         if (config.track_interval_sec > 0)
           pending_next_at = std::chrono::steady_clock::now() + std::chrono::seconds(config.track_interval_sec);
         else
           playNext(true);
       }
+      continue;
+    }
+    if (msg.message == kMsgAudioError)
+    {
+      std::uint64_t const gen = static_cast<std::uint64_t>(msg.wParam) |
+                                (static_cast<std::uint64_t>(msg.lParam) << 32);
+      if (gen == active_audio_gen)
+      {
+        ++consecutive_audio_errors;
+        auto const* pl = playlists.playingPlaylist();
+        int const max_tries = pl ? std::max(1, static_cast<int>(pl->tracks.size())) : 1;
+        if (config.stop_on_error || consecutive_audio_errors >= max_tries)
+        {
+          consecutive_audio_errors = 0;
+          stopPlayback();
+        }
+        else
+        {
+          playNext(true);
+        }
+      }
+      continue;
+    }
+    if (msg.message == kMsgTrackProbed)
+    {
+      applyProbedResults();
       continue;
     }
     if (taskbar_created_msg != 0 && msg.message == taskbar_created_msg)
@@ -860,6 +918,13 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
 
   if (player_win.hwnd())
     KillTimer(player_win.hwnd(), kTimerId);
+
+  auto const exit_snap = audio.snapshot();
+  if (config.resume_playback &&
+      (exit_snap.state == tt::audio::AudioState::Playing || exit_snap.state == tt::audio::AudioState::Paused))
+    config.last_position_us = exit_snap.audible_us;
+  else
+    config.last_position_us = 0;
 
   syncConfigFromWindows();
   config.active_playlist_index = playlists.activePlaylistIndex();
@@ -887,9 +952,12 @@ void PlayerApp::onSkinContextMenu(POINT screen_pt, SkinHost* sender)
   showContextMenu(screen_pt, sender);
 }
 
-void PlayerApp::onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost*)
+void PlayerApp::onSkinDropFiles(std::vector<std::filesystem::path> const& paths, SkinHost*, bool is_external_open)
 {
-  handleDroppedPaths(paths);
+  if (is_external_open)
+    handleCmdlineFiles(paths);
+  else
+    handleDroppedPaths(paths, false);
 }
 
 void PlayerApp::onLedClick()
@@ -1769,12 +1837,21 @@ void PlayerApp::playPauseToggle()
   else
   {
     auto* pl = playlists.playingPlaylist();
+    if (!pl || pl->tracks.empty())
+      pl = playlists.activePlaylist();
     if (pl && !pl->tracks.empty())
     {
-      int const idx = (pl->playing_index >= 0 && pl->playing_index < static_cast<int>(pl->tracks.size()))
-                          ? pl->playing_index
-                          : 0;
+      int idx = 0;
+      if (pl->playing_index >= 0 && pl->playing_index < static_cast<int>(pl->tracks.size()))
+        idx = pl->playing_index;
+      else if (pl->last_track_index >= 0 && pl->last_track_index < static_cast<int>(pl->tracks.size()))
+        idx = pl->last_track_index;
       playTrackAt(pl->id, idx);
+      if (pending_resume_pos_us > 0 && current_duration_us > 0 && pending_resume_pos_us < current_duration_us)
+      {
+        audio.seek(pending_resume_pos_us);
+        pending_resume_pos_us = 0;
+      }
     }
     else
     {
@@ -1936,8 +2013,6 @@ void PlayerApp::openFilesDialog(bool replace_playlist)
     }
   }
 
-  if (count > 0 && first_added >= 0)
-    playTrackAt(pid, first_added);
   playlist_win.redraw();
 }
 
@@ -1946,11 +2021,8 @@ void PlayerApp::openFolderDialog()
   if (auto res = tt::win::openFolderDialogWithSubfolders(player_win.hwnd(), L"选择音乐文件夹", true))
   {
     auto const pid = playlists.activePlaylistId();
-    auto* pl = playlists.findPlaylist(pid);
-    int const start_idx = pl ? static_cast<int>(pl->tracks.size()) : 0;
     auto const files = tt::playlist::PlaylistManager::collectAudioFilesInDirectory(res->path, res->include_subfolders);
     bool const probe_now = (config.read_info_mode == 1);
-    int added = 0;
     if (!files.empty())
     {
       if (probe_now && files.size() > 3)
@@ -1960,24 +2032,53 @@ void PlayerApp::openFolderDialog()
             playlist_win.isVisible() ? playlist_win.hwnd() : player_win.hwnd(),
             instance, config.font_family, playlists, files, true, items);
         for (auto& it : items)
-        {
-          if (playlists.addTrack(pid, std::move(it)) >= 0)
-            ++added;
-        }
+          playlists.addTrack(pid, std::move(it));
       }
       else
       {
         for (auto const& f : files)
-          added += playlists.addFileWithProbe(pid, f, probe_now);
+          playlists.addFileWithProbe(pid, f, probe_now);
       }
     }
-    if (added > 0 && audio.snapshot().state == tt::audio::AudioState::Idle)
-      playTrackAt(pid, start_idx);
     playlist_win.redraw();
   }
 }
 
-void PlayerApp::handleDroppedPaths(std::vector<std::filesystem::path> const& paths)
+void PlayerApp::handleCmdlineFiles(std::vector<std::filesystem::path> const& paths)
+{
+  if (paths.empty())
+    return;
+
+  if (paths.size() == 1 && paths.front().extension() == L".skn")
+  {
+    loadSkin(paths.front());
+    return;
+  }
+
+  if (!config.cmdline_target_list.empty())
+  {
+    std::uint64_t target_id = 0;
+    for (auto const& pl : playlists.playlists())
+    {
+      if (pl.name == config.cmdline_target_list)
+      {
+        target_id = pl.id;
+        break;
+      }
+    }
+    if (target_id == 0)
+      target_id = playlists.createPlaylist(config.cmdline_target_list);
+    if (target_id != 0)
+      switchActivePlaylist(target_id);
+  }
+
+  if (config.cmdline_clear_playlist)
+    playlists.clearPlaylist(playlists.activePlaylistId());
+
+  handleDroppedPaths(paths, true);
+}
+
+void PlayerApp::handleDroppedPaths(std::vector<std::filesystem::path> const& paths, bool auto_play)
 {
   if (paths.empty())
     return;
@@ -2035,7 +2136,7 @@ void PlayerApp::handleDroppedPaths(std::vector<std::filesystem::path> const& pat
     }
   }
 
-  if (added > 0)
+  if (auto_play && added > 0)
     playTrackAt(pid, first_idx);
   playlist_win.redraw();
 }
@@ -2462,7 +2563,7 @@ void PlayerApp::updateLiveState()
     if (visual_mode == tt::visual::VisualMode::Oscilloscope)
       audio.getWaveform(waveform_samples, config.scope_samples);
     else if (visual_mode == tt::visual::VisualMode::Starfield)
-      audio.getWaveform(waveform_samples, 256);
+      audio.getStereoWaveform(waveform_samples, 512);
   }
   else
   {
@@ -2507,12 +2608,15 @@ void PlayerApp::updateLiveState()
     rs.visual_dt_sec = dt_sec;
     rs.is_paused = paused;
     rs.scope_line_width = config.scope_line_width;
+    rs.dream_logical_pixels = tt::visual::dreamLogicalPixelsFor(config.dream_logical_preset);
     if (host->isVisible())
       host->redraw();
   }
 
   if (fullscreen_mode != tt::visual::FullscreenMode::None && fullscreen_win.isVisible())
     renderFullscreen();
+
+  queueVisibleTrackProbes();
 
   // Taskbar scrolling title (without track index or suffix)
   HWND active_main = config.mini_mode ? mini_win.hwnd() : player_win.hwnd();
@@ -3760,7 +3864,7 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     else
       removeTrayIcon();
     playlists.setIgnoreMissingOnLoad(config.skip_invalid);
-    playlists.setSaveTagsCache(config.save_tags);
+    playlists.setSaveTagsCache(true);
     syncPlaylistTitleFormat();
     applyFontSettings();
     visual_mode = config.visual_mode;
@@ -3912,7 +4016,8 @@ void PlayerApp::renderFullscreen()
       last_visual_dt_sec,
       last_is_paused,
       config.scope_line_width,
-      config.fs_render_scale_percent);
+      config.fs_render_scale_percent,
+      tt::visual::dreamLogicalPixelsFor(config.dream_logical_preset));
 }
 
 void PlayerApp::showFullscreenContextMenu(POINT screen_pt)
@@ -4000,6 +4105,132 @@ void PlayerApp::showFullscreenContextMenu(POINT screen_pt)
       break;
     default:
       break;
+  }
+}
+
+void PlayerApp::startProbeWorker()
+{
+  if (probe_thread.joinable())
+    return;
+  probe_stop = false;
+  probe_thread = std::thread([this]() {
+    while (true)
+    {
+      ProbeTask task;
+      {
+        std::unique_lock<std::mutex> lk(probe_mutex);
+        probe_cv.wait(lk, [this]() { return probe_stop || !probe_queue.empty(); });
+        if (probe_stop)
+          break;
+        task = std::move(probe_queue.front());
+        probe_queue.pop_front();
+      }
+
+      ProbeResult res;
+      res.playlist_id = task.playlist_id;
+      res.track_id = task.track_id;
+      res.ok = tt::audio::readTrackMetadata(task.file, res.meta, false);
+
+      {
+        std::lock_guard<std::mutex> lk(probe_mutex);
+        probe_results.push_back(std::move(res));
+      }
+      if (player_win.hwnd())
+        PostMessageW(player_win.hwnd(), kMsgTrackProbed, 0, 0);
+    }
+  });
+}
+
+void PlayerApp::stopProbeWorker()
+{
+  {
+    std::lock_guard<std::mutex> lk(probe_mutex);
+    probe_stop = true;
+    probe_queue.clear();
+  }
+  probe_cv.notify_all();
+  if (probe_thread.joinable())
+    probe_thread.join();
+}
+
+void PlayerApp::queueVisibleTrackProbes()
+{
+  if (config.read_info_mode == 2 || !playlist_win.isVisible())
+    return;
+
+  auto const* pl = playlists.activePlaylist();
+  if (!pl || pl->tracks.empty())
+    return;
+
+  auto const [first, last] = playlist_view.visibleTrackRange();
+  if (last < first || first < 0)
+    return;
+
+  int const hi = std::min(last, static_cast<int>(pl->tracks.size()) - 1);
+  bool pushed = false;
+  {
+    std::lock_guard<std::mutex> lk(probe_mutex);
+    for (int i = first; i <= hi; ++i)
+    {
+      auto const& item = pl->tracks[static_cast<size_t>(i)];
+      if (item.info_loaded || !item.available)
+        continue;
+      if (probe_inflight_ids.find(item.id) != probe_inflight_ids.end())
+        continue;
+      probe_inflight_ids.insert(item.id);
+      probe_queue.push_back({pl->id, item.id, item.file});
+      pushed = true;
+    }
+  }
+  if (pushed)
+    probe_cv.notify_one();
+}
+
+void PlayerApp::applyProbedResults()
+{
+  std::deque<ProbeResult> batch;
+  {
+    std::lock_guard<std::mutex> lk(probe_mutex);
+    batch.swap(probe_results);
+  }
+  if (batch.empty())
+    return;
+
+  bool changed = false;
+  for (auto& res : batch)
+  {
+    if (auto* pl = playlists.findPlaylist(res.playlist_id))
+    {
+      for (auto& item : pl->tracks)
+      {
+        if (item.id != res.track_id)
+          continue;
+        if (res.ok)
+        {
+          item.title = std::move(res.meta.title);
+          item.artist = std::move(res.meta.artist);
+          item.album = std::move(res.meta.album);
+          item.genre = std::move(res.meta.genre);
+          item.comment = std::move(res.meta.comment);
+          item.year = static_cast<int>(res.meta.year);
+          item.track_number = static_cast<int>(res.meta.track_number);
+          item.duration_us = res.meta.duration_us;
+          item.sample_rate = res.meta.sample_rate;
+          item.channels = res.meta.channels;
+          item.bitrate_kbps = res.meta.bitrate_kbps;
+          item.extra_tags = std::move(res.meta.extra_tags);
+        }
+        item.info_loaded = true;
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  if (changed)
+  {
+    playlist_view.invalidateLayoutCache();
+    playlist_win.redraw();
   }
 }
 

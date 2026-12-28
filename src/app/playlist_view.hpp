@@ -66,6 +66,7 @@ public:
       bool has_focus = true);
 
   static constexpr int kDefaultLeftPaneWidth = 72;
+  std::pair<int, int> visibleTrackRange() const { return {first_visible_row, last_visible_row}; }
 
 private:
   struct LayoutCacheEntry {
@@ -90,6 +91,8 @@ private:
   int cached_list_width = 0;
   int anchor_index = -1;
   int drag_insert_index = -1;
+  mutable int first_visible_row = 0;
+  mutable int last_visible_row = -1;
 
   tt::win::ComPtr<IDWriteTextFormat> cached_title_fmt;
   tt::win::ComPtr<IDWriteTextFormat> cached_dur_fmt;

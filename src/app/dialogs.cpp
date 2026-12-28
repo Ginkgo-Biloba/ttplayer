@@ -916,6 +916,7 @@ LRESULT CALLBACK importProgressWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         {
           KillTimer(hwnd, 1);
           st->done = true;
+          PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         return 0;
       }
@@ -1078,6 +1079,8 @@ bool showImportProgressDialog(
   detail::runModalLoop(dlg, owner, st.done);
   if (worker.joinable())
     worker.join();
+  if (IsWindow(dlg))
+    DestroyWindow(dlg);
 
   out_items = std::move(st.items);
   if (st.dark_bg_brush)

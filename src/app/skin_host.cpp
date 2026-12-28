@@ -585,6 +585,7 @@ void SkinHost::redraw()
       {
         int const vw = std::max(8, static_cast<int>(std::roundf(static_cast<float>(c.bounds.width) * scale)));
         int const vh = std::max(8, static_cast<int>(std::roundf(static_cast<float>(c.bounds.height) * scale)));
+        starfield_renderer.setMaxLogicalPixels(render_state.dream_logical_pixels);
         starfield_renderer.updateAndRender(
             vw,
             vh,
@@ -1475,7 +1476,7 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
           pos = next + 1;
         }
         if (!paths.empty())
-          delegate->onSkinDropFiles(paths, this);
+          delegate->onSkinDropFiles(paths, this, true);
         return TRUE;
       }
       break;
@@ -1499,7 +1500,7 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       }
       DragFinish(hdrop);
       if (!paths.empty() && delegate)
-        delegate->onSkinDropFiles(paths, this);
+        delegate->onSkinDropFiles(paths, this, false);
       return 0;
     }
 

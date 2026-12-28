@@ -70,6 +70,8 @@ public:
   bool getSpectrum(std::vector<float>& out_bins, int band_count);
   // Computes waveform samples [-1.0 .. 1.0] into out_samples.
   bool getWaveform(std::vector<float>& out_samples, int sample_count);
+  // Computes interleaved stereo waveform samples (L, R, ...) into out_interleaved (size = frame_count * 2).
+  bool getStereoWaveform(std::vector<float>& out_interleaved, int frame_count);
 
   void setTrackEndedCallback(TrackEndedCallback cb);
   void setErrorCallback(AudioErrorCallback cb);

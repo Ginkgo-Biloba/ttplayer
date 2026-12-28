@@ -4,8 +4,8 @@
 #include "core/input.hpp"
 #include "render/d2d_context.hpp"
 #include "skin/skin_model.hpp"
-#include "visual/scope_renderer.hpp"
-#include "visual/starfield_renderer.hpp"
+#include "visual/scope.hpp"
+#include "visual/starfield.hpp"
 #include "visual/visual_types.hpp"
 #include "win/com_ptr.hpp"
 #include "win/wic_decoder.hpp"
@@ -54,6 +54,7 @@ struct WindowRenderState {
   float visual_dt_sec = 0.033f;
   bool is_paused = false;
   float scope_line_width = 1.5f;
+  int dream_logical_pixels = tt::visual::dreamLogicalPixelsFor(tt::visual::DreamLogicalPreset::P960x540);
   tt::visual::ScopeRenderer* scope_renderer = nullptr;
   tt::visual::StarfieldRenderer* starfield_renderer = nullptr;
   tt::core::SizeI override_design_size{};

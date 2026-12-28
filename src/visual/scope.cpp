@@ -1,4 +1,4 @@
-#include "visual/scope_renderer.hpp"
+#include "visual/scope.hpp"
 
 #include <algorithm>
 #include <cmath>

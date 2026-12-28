@@ -1,4 +1,4 @@
-#include "visual/spectrum_renderer.hpp"
+#include "visual/spectrum.hpp"
 
 #include "win/com_ptr.hpp"
 
