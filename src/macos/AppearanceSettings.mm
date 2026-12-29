@@ -18,8 +18,13 @@ public:
 }
 
 - (instancetype)initWithDirectory:(NSURL *)directory {
+  return [self initWithFile:[directory URLByAppendingPathComponent:@"TTPlayer.xml"]];
+}
+
+- (instancetype)initWithFile:(NSURL *)file {
   if (!(self = [super init])) return nil;
-  _file = [directory URLByAppendingPathComponent:@"TTPlayer.xml"];
+  _file = file;
+  NSURL *directory = file.URLByDeletingLastPathComponent;
   _skin = @"";
   pugi::xml_document document;
   if ([self readDocument:document]) {
@@ -45,7 +50,7 @@ public:
       document.append_child("ttplayer");
       return YES;
     }
-    _warning = @"无法读取 TTPlayer.xml，已保留原文件。";
+    _warning = [NSString stringWithFormat:@"无法读取 %@，已保留原文件。", _file.lastPathComponent];
     return NO;
   }
 
@@ -56,8 +61,27 @@ public:
     if (node.type() == pugi::node_doctype || (node.type() == pugi::node_element && node != root))
       valid = false;
   }
-  if (!valid) _warning = @"TTPlayer.xml 格式异常，已保留原文件。";
+  if (!valid) _warning = [NSString stringWithFormat:@"%@ 格式异常，已保留原文件。", _file.lastPathComponent];
   return valid;
+}
+
+- (NSInteger)playerValue:(NSString *)field fallback:(NSInteger)fallback {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return fallback;
+  return document.document_element().child("Player").attribute(field.UTF8String).as_int(int(fallback));
+}
+
+- (void)savePlayerValue:(NSInteger)value field:(NSString *)field {
+  _warning = nil;
+  pugi::xml_document document;
+  if (![self readDocument:document]) return;
+  auto root = document.document_element();
+  auto player = root.child("Player");
+  if (!player) player = root.append_child("Player");
+  auto attr = player.attribute(field.UTF8String);
+  if (!attr) attr = player.append_attribute(field.UTF8String);
+  attr = int(value);
+  [self writeDocument:document];
 }
 
 - (void)saveMode:(PlayerAppearance)mode {

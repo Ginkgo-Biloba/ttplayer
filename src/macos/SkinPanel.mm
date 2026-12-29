@@ -43,7 +43,7 @@ NSString *skinXML(NSData *data) {
 }
 
 // 将颜色键转换为透明像素，保留 PNG 原有的 Alpha。
-NSImage *bitmap(NSData *data, unsigned key, unsigned frames = 1, unsigned index = 0) {
+NSImage *bitmap(NSData *data, unsigned key, unsigned frames = 1, unsigned index = 0, NSData **mask = nullptr) {
   if (!data || index >= frames) return nil;
   auto source = CGImageSourceCreateWithData((__bridge CFDataRef)data, nullptr);
   if (!source) return nil;
@@ -79,6 +79,13 @@ NSImage *bitmap(NSData *data, unsigned key, unsigned frames = 1, unsigned index 
     if (rgba[3] == 255 && ((rgba[0] << 16) | (rgba[1] << 8) | rgba[2]) == int(key))
       std::fill_n(rgba, 4, 0);
   }
+  if (mask) {
+    auto bytes = static_cast<const unsigned char *>(CGBitmapContextGetData(context));
+    NSMutableData *alpha = [NSMutableData dataWithLength:w * h];
+    auto dst = static_cast<unsigned char *>(alpha.mutableBytes);
+    for (size_t i = 0; i < w * h; ++i) dst[i] = bytes[4 * i + 3];
+    *mask = alpha;
+  }
   auto result = CGBitmapContextCreateImage(context);
   CGContextRelease(context);
   if (!result) return nil;
@@ -87,9 +94,9 @@ NSImage *bitmap(NSData *data, unsigned key, unsigned frames = 1, unsigned index 
   return icon;
 }
 
-NSRect position(pugi::xml_node node) {
+NSRect position(pugi::xml_node node, const char *attribute = "position") {
   double x, y, right, bottom;
-  if (sscanf(node.attribute("position").value(), "%lf , %lf , %lf , %lf",
+  if (sscanf(node.attribute(attribute).value(), "%lf , %lf , %lf , %lf",
              &x, &y, &right, &bottom) != 4 ||
       !(x >= -4096 && y >= -4096 && x < right && y < bottom &&
         right <= 8192 && bottom <= 8192)) return NSZeroRect;
@@ -117,83 +124,383 @@ NSImage *TTMenuIcon(NSURL *resources, unsigned int command) {
   return nil;
 }
 
+@interface SkinControl : NSObject
+@property NSRect frame;
+@property NSArray<NSImage *> *images;
+@property NSData *mask;
+@property NSImage *bar;
+@property NSImage *fill;
+@property BOOL checked, disabled, hidden, slider, vertical, decoration;
+@property NSInteger value, maximum;
+- (BOOL)contains:(NSPoint)point;
+- (NSRect)thumb;
+- (NSInteger)valueAt:(CGFloat)axis;
+- (void)drawState:(NSInteger)state;
+@end
+
+static void draw(NSImage *image, NSRect target) {
+  [image drawInRect:target fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+           fraction:1 respectFlipped:YES hints:nil];
+}
+
+static NSRect centered(NSRect frame, NSSize size) {
+  return NSMakeRect(floor(NSMidX(frame) - size.width / 2), floor(NSMidY(frame) - size.height / 2),
+                    size.width, size.height);
+}
+
+@implementation SkinControl
+- (BOOL)contains:(NSPoint)point {
+  if (_hidden || _decoration || !NSPointInRect(point, _frame)) return NO;
+  if (!_mask) return YES;
+  NSUInteger x = point.x - _frame.origin.x, y = point.y - _frame.origin.y;
+  NSUInteger offset = y * NSUInteger(_frame.size.width) + x;
+  return offset < _mask.length && static_cast<const unsigned char *>(_mask.bytes)[offset];
+}
+
+// 原版绘制时两端各留一点，纵向反算值时则用整个高度。
+- (NSInteger)extent {
+  if (!_images.count) return 1;
+  return _vertical ? _images.firstObject.size.height : _images.firstObject.size.width;
+}
+
+- (NSRect)thumb {
+  NSRect strip = _frame;
+  CGFloat size = _vertical ? NSHeight(strip) : NSWidth(strip);
+  CGFloat value = _vertical ? _maximum - _value : _value;
+  NSInteger offset = 1 + lround(value * (size - 2 - self.extent) / _maximum);
+  if (_vertical) {
+    strip.origin.y += MAX(0, offset);
+    strip.size.height = self.extent;
+  } else {
+    strip.origin.x += MAX(0, offset);
+    strip.size.width = self.extent;
+  }
+  return strip;
+}
+
+- (NSInteger)valueAt:(CGFloat)axis {
+  CGFloat start = (_vertical ? NSMinY(_frame) : NSMinX(_frame) + 1) + self.extent / 2;
+  CGFloat size = (_vertical ? NSHeight(_frame) : NSWidth(_frame) - 2) - self.extent;
+  NSInteger v = lround((floor(axis) - start) * _maximum / MAX(1, size));
+  return std::clamp<NSInteger>(_vertical ? _maximum - v : v, 0, _maximum);
+}
+
+- (void)drawState:(NSInteger)state {
+  if (_hidden) return;
+  NSImage *image = _images.count == 4 ? _images[state] : _images.firstObject;
+  if (!_slider) {
+    draw(image, _frame);
+    return;
+  }
+  [NSGraphicsContext saveGraphicsState];
+  NSRectClip(_frame);
+  draw(_bar, _frame);
+  NSRect strip = self.thumb;
+  if (_fill && (_value || _maximum != 10000)) {
+    [NSGraphicsContext saveGraphicsState];
+    NSRect crop = _frame;
+    if (_vertical) {
+      crop.origin.y = floor(NSMidY(strip));
+      crop.size.height = NSMaxY(_frame) - crop.origin.y;
+    } else {
+      crop.size.width = floor(NSMidX(strip)) - NSMinX(_frame);
+    }
+    NSRectClip(crop);
+    draw(_fill, centered(_frame, _fill.size));
+    [NSGraphicsContext restoreGraphicsState];
+  }
+  if (image) draw(image, centered(strip, image.size));
+  [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *control) {
+  if (!data) return nil;
+  NSMutableArray *images = [NSMutableArray new];
+  NSData *mask = nil;
+  for (unsigned i = 0; i < 4; ++i) {
+    NSImage *image = bitmap(data, key, 4, i, !i && !control.slider ? &mask : nullptr);
+    if (!image) return nil;
+    [images addObject:image];
+  }
+  control.mask = mask;
+  return images;
+}
+
 @implementation SkinPanel {
   NSImage *_background;
   NSMutableArray<NSString *> *_order;
-  NSMutableDictionary<NSString *, NSImage *> *_images;
-  NSMutableDictionary<NSString *, NSValue *> *_frames;
+  NSMutableDictionary<NSString *, SkinControl *> *_controls;
+  NSString *_pressed, *_hovered, *_focused;
+  NSInteger _initial;
+  CGFloat _grab, _scroll;
 }
 
-+ (instancetype)panelWithPackage:(NSURL *)url {
++ (NSDictionary<NSString *, SkinPanel *> *)panelsWithPackage:(NSURL *)url {
   Package package(url);
   NSString *xml = skinXML(package.read("Skin.xml"));
   pugi::xml_document doc;
   if (!xml || !doc.load_string(xml.UTF8String)) return nil;
   auto root = doc.child("skin");
-  auto player = root.child("player_window");
   unsigned key = 0xff00ff;
   sscanf(root.attribute("transparent_color").value(), "#%6x", &key);
-  NSImage *background = bitmap(package.read(player.attribute("image").value()), key);
-  if (!background) return nil;
-  SkinPanel *panel = [[self alloc] initWithFrame:NSMakeRect(0, 0, background.size.width,
-                                                            background.size.height)];
-  panel->_background = background;
-  panel->_order = [NSMutableArray new];
-  panel->_images = [NSMutableDictionary new];
-  panel->_frames = [NSMutableDictionary new];
-  for (auto node : player.children()) {
-    std::string_view name(node.name());
-    if (name == "browser" || name == "pause" || name == "led" ||
-        (name.starts_with("mode_") && name != "mode_circle")) continue;
-    NSRect frame = position(node);
-    if (NSIsEmptyRect(frame)) continue;
-    NSString *control = @(node.name());
-    NSImage *image = nil;
-    if (name == "icon") {
-      NSData *ico = package.read(node.attribute("icon").value());
-      image = ico ? [[NSImage alloc] initWithData:ico] : NSApp.applicationIconImage;
-    } else if (name == "volume" || name == "progress") {
-      image = bitmap(package.read(node.attribute("thumb_image").value()), key, 4);
-      if (image) {
-        bool vertical = node.attribute("vertical").as_bool();
-        frame = NSMakeRect(vertical ? NSMidX(frame) - image.size.width / 2 : NSMinX(frame),
-          vertical ? NSMaxY(frame) - image.size.height : NSMidY(frame) - image.size.height / 2,
-          image.size.width, image.size.height);
-      }
-    } else if (node.attribute("image")) {
-      image = bitmap(package.read(node.attribute("image").value()), key, 4);
-      frame.size = image.size;
+  NSMutableDictionary *result = [NSMutableDictionary new];
+  for (NSString *role in @[@"player", @"playlist", @"equalizer", @"lyric", @"mini"]) {
+    auto node = root.child([role stringByAppendingString:@"_window"].UTF8String);
+    NSImage *background = bitmap(package.read(node.attribute("image").value()), key);
+    if (!background) continue;
+    NSRect layout = position(node);
+    NSSize size = background.size;
+    NSRect stretch = position(node, "resize_rect");
+    if (!NSIsEmptyRect(stretch) && NSContainsRect({NSZeroPoint, size}, stretch) &&
+        layout.size.width <= 4096 && layout.size.height <= 4096) {
+      background.capInsets = NSEdgeInsetsMake(NSMinY(stretch), NSMinX(stretch),
+        size.height - NSMaxY(stretch), size.width - NSMaxX(stretch));
+      background.resizingMode = node.attribute("resize_tile").as_bool()
+        ? NSImageResizingModeTile : NSImageResizingModeStretch;
+      size.width = MAX(size.width, layout.size.width);
+      size.height = MAX(size.height, layout.size.height);
     }
-    if (!image) continue;
-    panel->_frames[control] = [NSValue valueWithRect:frame];
-    panel->_images[control] = image;
-    [panel->_order addObject:control];
+    SkinPanel *panel = [[self alloc] initWithFrame:{NSZeroPoint, size}];
+    panel->_background = background;
+    panel->_offset = layout.origin;
+    panel->_order = [NSMutableArray new];
+    panel->_controls = [NSMutableDictionary new];
+    [panel loadControls:node package:package key:key];
+    [panel addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+      options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+              NSTrackingActiveAlways | NSTrackingInVisibleRect
+      owner:panel userInfo:nil]];
+    result[role] = panel;
   }
-  return panel;
+  return result[@"player"] ? result : nil;
 }
 
-- (NSRect)frameForControl:(NSString *)name { return _frames[name].rectValue; }
+- (void)loadControls:(pugi::xml_node)window package:(Package &)package key:(unsigned)key {
+  for (auto node : window.children()) {
+    std::string_view name(node.name());
+    if (name == "browser" || name == "led" || name == "pause") continue;
+    NSRect rect = position(node);
+    if (NSIsEmptyRect(rect)) continue;
+    auto read = [&](const char *attr) { return package.read(node.attribute(attr).value()); };
+    std::string_view align(node.attribute("align").value());
+    NSRect original = rect;
+    bool bands = name == "eqfactor";
+    for (int n = 0; n < (bands ? 10 : 1); ++n) {
+      NSString *control = bands ? [NSString stringWithFormat:@"eqfactor%d", n] : @(node.name());
+      SkinControl *item = [SkinControl new];
+      if (name == "icon" || name == "title" || name == "toolbar") {
+        NSData *ico = name == "icon" ? read("icon") : nil;
+        NSImage *image = name == "icon"
+          ? (ico ? [[NSImage alloc] initWithData:ico] : NSApp.applicationIconImage)
+          : bitmap(read("image"), key);
+        if (!image) continue;
+        item.decoration = name != "icon";
+        item.images = @[image];
+        if (name != "icon") rect.size = image.size;
+      } else if (name == "volume" || name == "progress" || name == "balance" ||
+                 name == "surround" || name == "preamp" || bands) {
+        item.slider = YES;
+        item.vertical = bands || name == "preamp" ||
+          (name != "balance" && node.attribute("vertical").as_bool());
+        item.maximum = name == "progress" ? 10000 : name == "volume" ? 100 :
+          name == "balance" ? 20 : name == "surround" ? 16 : 24;
+        item.value = (bands || name == "preamp" || name == "balance") ? item.maximum / 2 : 0;
+        item.images = frames(read("thumb_image"), key, item);
+        item.bar = bitmap(read("bar_image"), UINT_MAX);
+        item.fill = bitmap(read("fill_image"), key);
+      } else {
+        item.images = frames(read("image"), key, item);
+        if (!item.images) continue;
+        if (std::string_view(node.attribute("hit_test").value()) == "rect") item.mask = nil;
+        rect.size = item.images.firstObject.size;
+      }
+      if (!bands) {
+        CGFloat dx = NSWidth(self.bounds) - _background.size.width;
+        CGFloat dy = NSHeight(self.bounds) - _background.size.height;
+        if (align.find("right") != align.npos) rect.origin.x = NSMaxX(original) - NSWidth(rect) + dx;
+        if (align.find("bottom") != align.npos) rect.origin.y = NSMaxY(original) - NSHeight(rect) + dy;
+        if (align.find("vcenter") != align.npos)
+          rect.origin.y = floor((NSHeight(self.bounds) - NSHeight(rect)) / 2);
+        if (align.starts_with("center") || align.find("+center") != align.npos)
+          rect.origin.x = floor((NSWidth(self.bounds) - NSWidth(rect)) / 2);
+      }
+      item.frame = rect;
+      if (bands) rect.origin.x += NSWidth(rect) + window.attribute("eq_interval").as_int();
+      item.disabled = [@[@"play", @"stop", @"prev", @"next", @"progress", @"open",
+        @"enabled", @"profile", @"reset", @"desklrc"] containsObject:control] ||
+        (item.slider && name != "volume");
+      [_order removeObject:control];
+      [_order addObject:control];
+      _controls[control] = item;
+    }
+  }
+  [self setPlaybackMode:2];
+}
+
 - (BOOL)isFlipped { return YES; }
-- (BOOL)mouseDownCanMoveWindow { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (NSRect)frameForControl:(NSString *)name { return _controls[name].frame; }
+
+- (NSString *)controlAt:(NSPoint)point {
+  for (NSString *name in _order.reverseObjectEnumerator) {
+    if ([_controls[name] contains:point]) return name;
+  }
+  return nil;
+}
+
+- (NSInteger)stateForControl:(NSString *)name {
+  SkinControl *item = _controls[name];
+  if (item.disabled) return 3;
+  if (item.checked || ([_pressed isEqual:name] && (item.slider || [_hovered isEqual:name]))) return 2;
+  return !_pressed && [_hovered isEqual:name] ? 1 : 0;
+}
+
+- (void)setControl:(NSString *)name enabled:(BOOL)enabled checked:(BOOL)checked {
+  SkinControl *item = _controls[name];
+  if (!item || (item.disabled == !enabled && item.checked == checked)) return;
+  item.disabled = !enabled;
+  item.checked = checked;
+  if (!enabled && [_pressed isEqual:name]) _pressed = nil;
+  [self setNeedsDisplayInRect:item.frame];
+}
+
+- (void)setControl:(NSString *)name value:(NSInteger)value {
+  SkinControl *item = _controls[name];
+  if (!item.slider || [_pressed isEqual:name] || item.value == value) return;
+  item.value = std::clamp<NSInteger>(value, 0, item.maximum);
+  [self setNeedsDisplayInRect:item.frame];
+}
+
+- (void)setPlaybackMode:(NSInteger)mode {
+  NSArray *names = @[@"mode_single", @"mode_loop", @"mode_slider", @"mode_circle", @"mode_random"];
+  for (NSString *name in names) {
+    _controls[name].hidden = ![name isEqual:names[mode]];
+  }
+  self.needsDisplay = YES;
+}
+
+- (void)hover:(NSString *)name {
+  if (_hovered == name) return;
+  _hovered = name;
+  self.needsDisplay = YES;
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+  NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+  NSString *name = [self controlAt:point];
+  SkinControl *item = name ? _controls[name] : nil;
+  if (item.slider && !NSPointInRect(point, item.thumb)) name = nil;
+  [self hover:name];
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)mouseExited:(NSEvent *)event { [self hover:nil]; }
 
 - (void)mouseDown:(NSEvent *)event {
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-  if (NSPointInRect(point, [self frameForControl:@"exit"])) {
-    [NSApp terminate:nil];
-  } else if (NSPointInRect(point, [self frameForControl:@"minimize"])) {
-    [self.window miniaturize:nil];
-  } else {
+  NSString *name = [self controlAt:point];
+  if (!name) {
     [self.window performWindowDragWithEvent:event];
+    return;
   }
+  SkinControl *item = _controls[name];
+  if (item.disabled) return;
+  [self.window makeFirstResponder:self];
+  _pressed = _hovered = name;
+  _focused = item.slider ? name : nil;
+  if (item.slider) {
+    NSRect strip = item.thumb;
+    CGFloat axis = item.vertical ? point.y : point.x;
+    _grab = 0;
+    if (NSPointInRect(point, strip)) {
+      _grab = floor(item.vertical ? NSMidY(strip) : NSMidX(strip)) - floor(axis);
+    } else {
+      item.value = [item valueAt:axis];
+      [_delegate panel:self changed:name value:item.value final:NO];
+    }
+    _initial = item.value;
+  }
+  self.needsDisplay = YES;
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+  if (!_pressed) return;
+  NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+  SkinControl *item = _controls[_pressed];
+  if (!item.slider) {
+    [self hover:[item contains:point] ? _pressed : nil];
+    return;
+  }
+  NSInteger next = [item valueAt:(item.vertical ? point.y : point.x) + _grab];
+  if (next == item.value) return;
+  item.value = next;
+  [_delegate panel:self changed:_pressed value:next final:NO];
+  [self setNeedsDisplayInRect:item.frame];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+  if (!_pressed) return;
+  NSString *name = _pressed;
+  SkinControl *item = _controls[name];
+  BOOL inside = [item contains:[self convertPoint:event.locationInWindow fromView:nil]];
+  BOOL invoke = inside && [_hovered isEqual:name];
+  _pressed = _hovered = nil;
+  self.needsDisplay = YES;
+  if (item.slider) [_delegate panel:self changed:name value:item.value final:YES];
+  else if (invoke) [_delegate panel:self activate:name];
+}
+
+- (void)cancelOperation:(id)sender {
+  if (!_pressed) return;
+  NSString *name = _pressed;
+  SkinControl *item = _controls[name];
+  _pressed = _hovered = nil;
+  if (item.slider) {
+    item.value = _initial;
+    [_delegate panel:self changed:name value:item.value final:YES];
+  }
+  self.needsDisplay = YES;
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+  SkinControl *volume = _controls[@"volume"];
+  if (!volume || _pressed) return;
+  _scroll += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 8 : event.scrollingDeltaY * 3;
+  NSInteger change = trunc(_scroll);
+  _scroll -= change;
+  if (!change) return;
+  [self setControl:@"volume" value:volume.value + change];
+  [_delegate panel:self changed:@"volume" value:volume.value final:YES];
+}
+
+- (void)keyDown:(NSEvent *)event {
+  if (event.keyCode == 53 && _pressed) return [self cancelOperation:nil];
+  SkinControl *item = _focused ? _controls[_focused] : nil;
+  if (item.slider && !item.disabled && !_pressed) {
+    NSInteger step = event.keyCode == (item.vertical ? 126 : 124) ? 1 :
+      event.keyCode == (item.vertical ? 125 : 123) ? -1 : 0;
+    if (step) {
+      [self setControl:_focused value:item.value + step];
+      [_delegate panel:self changed:_focused value:item.value final:YES];
+      return;
+    }
+  }
+  [super keyDown:event];
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
   NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+  // 在未翻转的图像坐标系做九宫格，避免上下边框切片被反转。
+  [NSGraphicsContext saveGraphicsState];
+  CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+  CGContextTranslateCTM(context, 0, NSHeight(self.bounds));
+  CGContextScaleCTM(context, 1, -1);
   [_background drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy
-                  fraction:1 respectFlipped:YES hints:nil];
-  for (NSString *name in _order) {
-    [_images[name] drawInRect:[self frameForControl:name] fromRect:NSZeroRect
-                    operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
-  }
+                  fraction:1 respectFlipped:NO hints:nil];
+  [NSGraphicsContext restoreGraphicsState];
+  for (NSString *name in _order) [_controls[name] drawState:[self stateForControl:name]];
 }
 @end

@@ -11,6 +11,49 @@ static NSURL *url(const std::filesystem::path &path) {
   return [NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:YES relativeToURL:nil];
 }
 
+static NSPoint hitPoint(SkinPanel *panel, NSString *name) {
+  NSRect rect = NSIntersectionRect(panel.bounds, [panel frameForControl:name]);
+  NSPoint center = {floor(NSMidX(rect)), floor(NSMidY(rect))};
+  if ([[panel controlAt:center] isEqual:name]) return center;
+  for (int y = NSMinY(rect); y < NSMaxY(rect); ++y) {
+    for (int x = NSMinX(rect); x < NSMaxX(rect); ++x) {
+      NSPoint point = NSMakePoint(x, y);
+      if ([[panel controlAt:point] isEqual:name]) return point;
+    }
+  }
+  return NSMakePoint(-1, -1);
+}
+
+static void mouse(SkinPanel *panel, NSEventType type, NSPoint point) {
+  NSEvent *event = [NSEvent mouseEventWithType:type location:[panel convertPoint:point toView:nil]
+    modifierFlags:0 timestamp:0 windowNumber:panel.window.windowNumber context:nil
+    eventNumber:1 clickCount:1 pressure:1];
+  switch (type) {
+    case NSEventTypeMouseMoved: [panel mouseMoved:event]; break;
+    case NSEventTypeLeftMouseDown: [panel mouseDown:event]; break;
+    case NSEventTypeLeftMouseDragged: [panel mouseDragged:event]; break;
+    case NSEventTypeLeftMouseUp: [panel mouseUp:event]; break;
+    default: abort();
+  }
+}
+
+static void click(SkinPanel *panel, NSPoint point) {
+  mouse(panel, NSEventTypeLeftMouseDown, point);
+  mouse(panel, NSEventTypeLeftMouseUp, point);
+}
+
+static bool render(SkinPanel *panel, NSString *name) {
+  if (!panel) return false;
+  NSBitmapImageRep *bitmap = [panel bitmapImageRepForCachingDisplayInRect:panel.bounds];
+  [panel cacheDisplayInRect:panel.bounds toBitmapImageRep:bitmap];
+  if (!bitmap.bitmapData || bitmap.pixelsWide < panel.bounds.size.width) return false;
+  NSString *output = NSProcessInfo.processInfo.environment[@"TT_SKIN_PREVIEWS"];
+  if (!output.length) return true;
+  NSString *file = [output stringByAppendingPathComponent:[name stringByAppendingString:@".png"]];
+  return [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+           writeToFile:file atomically:YES];
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     CHECK(argc == 4);
@@ -59,18 +102,129 @@ int main(int argc, char **argv) {
       } else {
         CHECK(NSIntersectsRect(panel.bounds, [panel frameForControl:@"play"]));
       }
-      NSBitmapImageRep *bitmap = [panel bitmapImageRepForCachingDisplayInRect:panel.bounds];
-      [panel cacheDisplayInRect:panel.bounds toBitmapImageRep:bitmap];
-      CHECK(bitmap.bitmapData && bitmap.pixelsWide >= panel.bounds.size.width);
-      NSString *output = NSProcessInfo.processInfo.environment[@"TT_SKIN_PREVIEWS"];
-      if (output.length) {
-        NSString *file = [output stringByAppendingPathComponent:[item.title stringByAppendingString:@".png"]];
-        CHECK([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
-               writeToFile:file atomically:YES]);
+      CHECK(render(panel, item.title));
+      NSMenu *windows = [NSMenu new];
+      [controller addWindowCommands:windows];
+      for (NSString *role in @[@"playlist", @"equalizer", @"lyric"]) {
+        NSPoint point = hitPoint(panel, role);
+        CHECK(point.x >= 0 && [panel stateForControl:role] == 0);
+        mouse(panel, NSEventTypeMouseMoved, point);
+        CHECK([panel stateForControl:role] == 1);
+        mouse(panel, NSEventTypeLeftMouseDown, point);
+        CHECK([panel stateForControl:role] == 2);
+        mouse(panel, NSEventTypeLeftMouseDragged, {-1, -1});
+        CHECK([panel stateForControl:role] == 0);
+        mouse(panel, NSEventTypeLeftMouseUp, {-1, -1});
+        CHECK([panel stateForControl:role] == 0);
+        click(panel, point);
+        CHECK([panel stateForControl:role] == 2);
+        SkinPanel *child = (SkinPanel *)[controller windowForRole:role].contentView;
+        CHECK(render(child, [item.title stringByAppendingFormat:@"-%@", role]));
+        if ([item.title isEqual:@"Classic"] && ![role isEqual:@"equalizer"]) {
+          CHECK(NSEqualRects([child frameForControl:@"title"], NSMakeRect(106, 8, 55, 13)));
+        }
+        NSPoint close = hitPoint(child, @"close");
+        if ([role isEqual:@"playlist"] && ([item.title isEqual:@"千千仿百度8默认皮肤"] ||
+            [item.title isEqual:@"TT82土豪金2014新春版"])) {
+          CHECK(NSIsEmptyRect([child frameForControl:@"close"]));
+          click(panel, point);
+        } else {
+          CHECK(close.x >= 0);
+          click(child, close);
+        }
+        CHECK([panel stateForControl:role] == 0);
+        for (NSMenuItem *action in windows.itemArray) {
+          if (![action.representedObject isEqual:role]) continue;
+          CHECK([controller validateMenuItem:action] && !action.state);
+          CHECK([NSApp sendAction:action.action to:action.target from:action]);
+          CHECK([controller validateMenuItem:action] && action.state);
+        }
+        CHECK([panel stateForControl:role] == 2);
       }
+      CHECK(render(panel, [item.title stringByAppendingString:@"-checked"]));
       auto restored = start();
       CHECK(restored && [restored.selectedName isEqual:name]);
+      for (NSString *role in @[@"playlist", @"equalizer", @"lyric"]) {
+        CHECK([(SkinPanel *)restored.window.contentView stateForControl:role] == 2);
+        click(panel, hitPoint(panel, role));
+        CHECK([panel stateForControl:role] == 0);
+      }
       [restored.window close];
+      NSSize normal = panel.frame.size;
+      NSMenuItem *mini = [windows itemWithTitle:@"迷你模式"];
+      if ([controller validateMenuItem:mini]) {
+        CHECK([NSApp sendAction:mini.action to:controller from:mini]);
+        SkinPanel *small = (SkinPanel *)controller.window.contentView;
+        CHECK(small != panel && render(small, [item.title stringByAppendingString:@"-mini"]));
+        CHECK([NSApp sendAction:mini.action to:controller from:mini]);
+        CHECK(controller.window.contentView == panel && NSEqualSizes(panel.frame.size, normal));
+      }
+    }
+
+    CHECK([controller selectSkin:@""]);
+    SkinPanel *main = (SkinPanel *)controller.window.contentView;
+    CHECK([main stateForControl:@"play"] == 3 && [main stateForControl:@"progress"] == 3);
+    CHECK(controller.volume == 100 && !controller.muted);
+    // 不激活应用，不生成系统鼠标事件。透明窗口只检查 AppKit 实际挂接和收起。
+    NSWindow *host = controller.window;
+    host.alphaValue = 0;
+    host.ignoresMouseEvents = YES;
+    [host orderFront:nil];
+    CHECK(host.visible);
+    for (NSString *role in @[@"playlist", @"equalizer", @"lyric"]) {
+      NSWindow *child = [controller windowForRole:role];
+      child.alphaValue = 0;
+      child.ignoresMouseEvents = YES;
+      click(main, hitPoint(main, role));
+      CHECK(child.visible && child.parentWindow == host);
+      SkinPanel *panel = (SkinPanel *)child.contentView;
+      click(panel, hitPoint(panel, @"close"));
+      CHECK(!child.visible && !child.parentWindow);
+    }
+    CHECK([main.menu itemWithTitle:@"皮肤"].submenu.numberOfItems == NSInteger(count));
+    CHECK([main.menu itemWithTitle:@"播放"].submenu);
+    CHECK(hitPoint(main, @"icon").x >= 0);
+    click(main, hitPoint(main, @"playlist"));
+    click(main, hitPoint(main, @"lyric"));
+    click(main, hitPoint(main, @"equalizer"));
+    CHECK(host.childWindows.count == 3);
+    click(main, hitPoint(main, @"minimode"));
+    CHECK(!host.childWindows.count);
+    SkinPanel *miniPanel = (SkinPanel *)host.contentView;
+    click(miniPanel, hitPoint(miniPanel, @"lyric"));
+    CHECK(host.childWindows.count == 1);
+    click(miniPanel, hitPoint(miniPanel, @"lyric"));
+    click(miniPanel, hitPoint(miniPanel, @"minimode"));
+    CHECK(host.childWindows.count == 3);
+    for (NSString *role in @[@"playlist", @"equalizer", @"lyric"]) {
+      click(main, hitPoint(main, role));
+    }
+    CHECK(!host.childWindows.count);
+    [host orderOut:nil];
+    click(main, hitPoint(main, @"mute"));
+    CHECK(controller.muted && [main stateForControl:@"mute"] == 2);
+    NSRect volume = [main frameForControl:@"volume"];
+    NSPoint middle = {NSMidX(volume), NSMidY(volume)};
+    mouse(main, NSEventTypeLeftMouseDown, middle);
+    CHECK(controller.volume >= 45 && controller.volume <= 55);
+    auto initial = controller.volume;
+    mouse(main, NSEventTypeLeftMouseDragged, {middle.x, 0});
+    CHECK(controller.volume == 100);
+    [main cancelOperation:nil];
+    CHECK(controller.volume == initial);
+    mouse(main, NSEventTypeLeftMouseDown, middle);
+    mouse(main, NSEventTypeLeftMouseDragged, {middle.x, 1000});
+    mouse(main, NSEventTypeLeftMouseUp, {middle.x, 1000});
+    CHECK(controller.volume == 0 && controller.muted);
+    auto saved = start();
+    CHECK(saved.volume == 0 && saved.muted);
+    [saved.window close];
+    if (fs::exists(root / "Skin/Classic.skn")) {
+      CHECK([controller selectSkin:@"Classic.skn"]);
+      main = (SkinPanel *)controller.window.contentView;
+      volume = [main frameForControl:@"volume"];
+      click(main, {NSMaxX(volume) - 1, NSMidY(volume)});
+      CHECK(controller.volume == 100 && controller.muted);
     }
 
     const auto testFile = root / "Skin" / "示例.skn";

@@ -15,4 +15,7 @@ typedef NS_ENUM(NSInteger, PlayerAppearance) {
 - (void)saveSkin:(NSString *)name;
 @property(nonatomic, readonly, copy) NSString *warning;
 - (void)saveMode:(PlayerAppearance)mode;
+- (instancetype)initWithFile:(NSURL *)file;
+- (NSInteger)playerValue:(NSString *)field fallback:(NSInteger)fallback;
+- (void)savePlayerValue:(NSInteger)value field:(NSString *)field;
 @end

@@ -1,9 +1,22 @@
 #pragma once
 #import <AppKit/AppKit.h>
 
+@class SkinPanel;
+@protocol SkinPanelDelegate <NSObject>
+- (void)panel:(SkinPanel *)panel activate:(NSString *)control;
+- (void)panel:(SkinPanel *)panel changed:(NSString *)control value:(NSInteger)value final:(BOOL)final;
+@end
+
 @interface SkinPanel : NSView
-+ (instancetype)panelWithPackage:(NSURL *)url;
++ (NSDictionary<NSString *, SkinPanel *> *)panelsWithPackage:(NSURL *)url;
+@property(nonatomic, weak) id<SkinPanelDelegate> delegate;
+@property(nonatomic, readonly) NSPoint offset;
 - (NSRect)frameForControl:(NSString *)name;
+- (NSString *)controlAt:(NSPoint)point;
+- (NSInteger)stateForControl:(NSString *)name;
+- (void)setControl:(NSString *)name enabled:(BOOL)enabled checked:(BOOL)checked;
+- (void)setControl:(NSString *)name value:(NSInteger)value;
+- (void)setPlaybackMode:(NSInteger)mode;
 @end
 
 NSImage *TTMenuIcon(NSURL *resources, unsigned int command);

@@ -1,6 +1,11 @@
+#include <algorithm>
 #import "SkinController.h"
 #import "SkinPanel.h"
 #import "AppearanceSettings.h"
+
+static NSDictionary *visibilityFields() {
+  return @{@"playlist":@"PlayListVisible", @"lyric":@"LyricVisible", @"equalizer":@"EqualizerVisible"};
+}
 
 @interface PlayerWindow : NSWindow
 @end
@@ -9,30 +14,139 @@
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
 
+static PlayerWindow *createWindow(NSString *title, BOOL main) {
+  NSWindowStyleMask mask = main ? NSWindowStyleMaskMiniaturizable : NSWindowStyleMaskBorderless;
+  PlayerWindow *window = [[PlayerWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
+    styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+  window.title = title;
+  window.opaque = NO;
+  window.backgroundColor = NSColor.clearColor;
+  window.releasedWhenClosed = NO;
+  window.acceptsMouseMovedEvents = YES;
+  window.excludedFromWindowsMenu = !main;
+  return window;
+}
+
+@interface SkinController () <SkinPanelDelegate>
+@end
+
 @implementation SkinController {
   NSURL *_directory;
   NSURL *_builtin;
+  NSURL *_resources;
   AppearanceSettings *_settings;
+  AppearanceSettings *_layout;
+  NSDictionary<NSString *, NSWindow *> *_windows;
+  NSDictionary<NSString *, SkinPanel *> *_panels;
+  NSMutableSet<NSString *> *_visible;
+  NSInteger _mode;
+  BOOL _mini, _miniLyric;
 }
 
 - (instancetype)initWithData:(NSURL *)data resources:(NSURL *)resources
                     settings:(AppearanceSettings *)settings {
   if (!(self = [super init])) return nil;
   _directory = [data URLByAppendingPathComponent:@"Skin" isDirectory:YES];
+  _resources = resources;
   _builtin = [resources URLByAppendingPathComponent:@"Skin/Default.skn"];
   _settings = settings;
-  _window = [[PlayerWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
-    styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable
-    backing:NSBackingStoreBuffered defer:NO];
-  _window.title = @"千千静听";
-  _window.opaque = NO;
-  _window.backgroundColor = NSColor.clearColor;
-  _window.releasedWhenClosed = NO;
-
-  // 启动时先验证实际包，禁止把旧皮肤的配置写回默认皮肤。
+  _volume = std::clamp<NSInteger>([settings playerValue:@"Volume" fallback:100], 0, 100);
+  _muted = [settings playerValue:@"Mute" fallback:0] != 0;
+  _mode = std::clamp<NSInteger>([settings playerValue:@"PlayMode" fallback:2], 0, 4);
+  _miniLyric = [settings playerValue:@"LyricVisible2" fallback:0] != 0;
+  _visible = [NSMutableSet new];
+  _window = createWindow(@"千千静听", YES);
+  _windows = @{@"playlist":createWindow(@"播放列表", NO),
+               @"lyric":createWindow(@"歌词", NO),
+               @"equalizer":createWindow(@"均衡器", NO)};
   if (![self applySkin:settings.skin] && ![self applySkin:@""]) return nil;
   [_window center];
+  [self positionWindows];
   return self;
+}
+
+- (NSWindow *)windowForRole:(NSString *)role { return _windows[role]; }
+
+- (void)show {
+  [_window makeKeyAndOrderFront:nil];
+  [self updateWindows];
+}
+
+- (void)positionWindows {
+  NSRect main = _window.frame;
+  for (NSString *role in _windows) {
+    SkinPanel *panel = _panels[role];
+    if (!panel) continue;
+    NSPoint offset = panel.offset;
+    NSSize size = panel.frame.size;
+    NSRect frame = NSMakeRect(NSMinX(main) + offset.x, NSMaxY(main) - offset.y - size.height,
+                              size.width, size.height);
+    [_windows[role] setFrame:frame display:NO];
+  }
+}
+
+- (void)updateWindows {
+  for (NSString *role in @[@"equalizer", @"playlist", @"lyric"]) {
+    NSWindow *child = _windows[role];
+    BOOL visible = _mini ? _miniLyric && [role isEqual:@"lyric"] : [_visible containsObject:role];
+    [_panels[_mini ? @"mini" : @"player"] setControl:role enabled:_panels[role] != nil &&
+      (!_mini || [role isEqual:@"lyric"]) checked:visible];
+    if (_window.visible && visible && !child.parentWindow) {
+      NSRect frame = child.frame;
+      NSPoint offset = _panels[role].offset;
+      frame.origin.x = NSMinX(_window.frame) + offset.x;
+      frame.origin.y = NSMaxY(_window.frame) - offset.y - frame.size.height;
+      if (_mini) frame.origin = NSMakePoint(NSMaxX(_window.frame), NSMaxY(_window.frame) - NSHeight(frame));
+      // 部分皮肤把两个窗口指定到相同起点，避免后打开的完全挡住前一个。
+      for (NSWindow *other in _window.childWindows) {
+        if (NSEqualPoints(NSMakePoint(NSMinX(frame), NSMaxY(frame)),
+                          NSMakePoint(NSMinX(other.frame), NSMaxY(other.frame)))) {
+          frame.origin.y = NSMinY(other.frame) - frame.size.height;
+        }
+      }
+      NSRect screen = _window.screen.visibleFrame;
+      if (!NSIsEmptyRect(screen)) {
+        frame.origin.x = MAX(NSMinX(screen), MIN(frame.origin.x, NSMaxX(screen) - frame.size.width));
+        frame.origin.y = MAX(NSMinY(screen), MIN(frame.origin.y, NSMaxY(screen) - frame.size.height));
+        [child setFrame:frame display:NO];
+      }
+      [_window addChildWindow:child ordered:NSWindowAbove];
+      [child orderFront:nil];
+    } else if (!visible && child.parentWindow) {
+      [_window removeChildWindow:child];
+      [child orderOut:nil];
+    }
+  }
+}
+
+- (void)refreshControls {
+  for (NSString *role in @[@"player", @"mini"]) {
+    SkinPanel *panel = _panels[role];
+    [panel setControl:@"mute" enabled:YES checked:_muted];
+    [panel setControl:@"volume" value:_volume];
+    [panel setControl:@"minimode" enabled:_panels[@"mini"] != nil checked:NO];
+    [panel setPlaybackMode:_mode];
+  }
+}
+
+- (void)installPanel {
+  SkinPanel *panel = _panels[_mini ? @"mini" : @"player"];
+  NSRect old = _window.frame;
+  NSSize size = panel.frame.size;
+  _window.contentView = nil;
+  [_window setFrame:NSMakeRect(old.origin.x, NSMaxY(old) - size.height, size.width, size.height)
+            display:NO];
+  _window.contentView = panel;
+  [_window invalidateShadow];
+  for (NSWindow *child in _window.childWindows) {
+    if ([_windows.allValues containsObject:child]) {
+      [_window removeChildWindow:child];
+      [child orderOut:nil];
+    }
+  }
+  [self positionWindows];
+  [self refreshControls];
+  [self updateWindows];
 }
 
 - (BOOL)applySkin:(NSString *)name {
@@ -43,17 +157,168 @@
     url = [_directory URLByAppendingPathComponent:name];
   }
   if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) return NO;
-  SkinPanel *panel = [SkinPanel panelWithPackage:url];
-  if (!panel) return NO;
+  auto panels = [SkinPanel panelsWithPackage:url];
+  if (!panels) return NO;
+  _panels = panels;
   _selectedName = [name copy];
-  NSRect old = _window.frame;
-  NSSize size = panel.frame.size;
-  [_window setFrame:NSMakeRect(old.origin.x, NSMaxY(old) - size.height, size.width, size.height)
-            display:NO];
-  _window.contentView = panel;
-  panel.menu = [self skinMenu];
-  [_window invalidateShadow];
+  NSString *file = name.length ? [name stringByAppendingString:@".xml"] : @"Default.xml";
+  _layout = [[AppearanceSettings alloc] initWithFile:[_directory URLByAppendingPathComponent:file]];
+  _mini = _mini && panels[@"mini"];
+  [_visible removeAllObjects];
+  for (NSString *role in _panels) {
+    SkinPanel *panel = _panels[role];
+    panel.delegate = self;
+    panel.menu = [self contextMenu];
+    if (_windows[role]) {
+      [_windows[role] setContentSize:panel.frame.size];
+      _windows[role].contentView = panel;
+      [_windows[role] invalidateShadow];
+      if ([_layout playerValue:visibilityFields()[role] fallback:0]) [_visible addObject:role];
+    }
+  }
+  [_panels[@"lyric"] setControl:@"ontop" enabled:YES
+                       checked:_windows[@"lyric"].level == NSFloatingWindowLevel];
+  [self installPanel];
   return YES;
+}
+
+- (void)warnIfNeeded:(AppearanceSettings *)settings {
+  if (!settings.warning || !_window.visible || _window.attachedSheet) return;
+  NSAlert *alert = [NSAlert new];
+  alert.messageText = settings.warning;
+  [alert beginSheetModalForWindow:_window completionHandler:nil];
+}
+
+- (void)toggleWindow:(NSString *)role {
+  if (!_panels[role]) return;
+  if (_mini) {
+    if (![role isEqual:@"lyric"]) return;
+    _miniLyric = !_miniLyric;
+    [self updateWindows];
+    [_settings savePlayerValue:_miniLyric field:@"LyricVisible2"];
+    [self warnIfNeeded:_settings];
+    return;
+  }
+  BOOL visible = ![_visible containsObject:role];
+  if (visible) [_visible addObject:role];
+  else [_visible removeObject:role];
+  [self updateWindows];
+  [_layout savePlayerValue:visible field:visibilityFields()[role]];
+  [self warnIfNeeded:_layout];
+}
+
+- (void)panel:(SkinPanel *)panel changed:(NSString *)control value:(NSInteger)value final:(BOOL)final {
+  if ([control isEqual:@"volume"]) {
+    _volume = value;
+    if (final) {
+      [_settings savePlayerValue:_volume field:@"Volume"];
+      [self warnIfNeeded:_settings];
+    }
+  }
+}
+
+- (void)panel:(SkinPanel *)panel activate:(NSString *)control {
+  if (_windows[control]) {
+    [self toggleWindow:control];
+  } else if ([control isEqual:@"close"]) {
+    for (NSString *role in _windows) {
+      if (panel == _panels[role]) [self toggleWindow:role];
+    }
+  } else if ([control isEqual:@"ontop"]) {
+    NSWindow *window = _windows[@"lyric"];
+    BOOL top = window.level != NSFloatingWindowLevel;
+    window.level = top ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    [panel setControl:control enabled:YES checked:top];
+  } else if ([control isEqual:@"icon"]) {
+    NSRect rect = [panel frameForControl:control];
+    [panel.menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(rect), NSMaxY(rect))
+                                 inView:panel];
+  } else if ([control isEqual:@"exit"]) {
+    [NSApp terminate:nil];
+  } else if ([control isEqual:@"minimize"]) {
+    [_window miniaturize:nil];
+  } else if ([control isEqual:@"minimode"] && _panels[@"mini"]) {
+    _mini = !_mini;
+    [self installPanel];
+  } else if ([control isEqual:@"set"]) {
+    [NSApp sendAction:NSSelectorFromString(@"showSettings:") to:NSApp.delegate from:panel];
+  } else if ([control isEqual:@"mute"]) {
+    _muted = !_muted;
+    [self refreshControls];
+    [_settings savePlayerValue:_muted field:@"Mute"];
+    [self warnIfNeeded:_settings];
+  } else if ([control hasPrefix:@"mode_"]) {
+    [self selectMode:(_mode + 1) % 5];
+  }
+}
+
+- (void)selectMode:(NSInteger)mode {
+  _mode = mode;
+  [self refreshControls];
+  [_settings savePlayerValue:_mode field:@"PlayMode"];
+  [self warnIfNeeded:_settings];
+}
+
+- (void)command:(NSMenuItem *)item {
+  if ([item.representedObject isKindOfClass:NSNumber.class])
+    [self selectMode:[item.representedObject integerValue]];
+  else [self panel:(SkinPanel *)_window.contentView activate:item.representedObject];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+  if (item.action != @selector(command:)) return YES;
+  id role = item.representedObject;
+  if ([role isKindOfClass:NSNumber.class]) {
+    item.state = [role integerValue] == _mode;
+  } else if ([role isEqual:@"mute"]) {
+    item.state = _muted;
+  } else if ([role isEqual:@"exit"] || [role isEqual:@"set"]) {
+    return YES;
+  } else if ([role isEqual:@"minimode"]) {
+    item.state = _mini;
+    return _panels[@"mini"] != nil;
+  } else {
+    BOOL enabled = _panels[role] != nil && (!_mini || [role isEqual:@"lyric"]);
+    item.state = enabled && (_mini ? _miniLyric : [_visible containsObject:role]);
+    return enabled;
+  }
+  return YES;
+}
+
+- (void)addCommand:(id)command title:(NSString *)title icon:(unsigned)icon menu:(NSMenu *)menu {
+  NSMenuItem *item = [menu addItemWithTitle:title action:@selector(command:) keyEquivalent:@""];
+  item.target = self;
+  item.representedObject = command;
+  item.image = TTMenuIcon(_resources, icon);
+}
+
+- (void)addWindowCommands:(NSMenu *)menu {
+  [self addCommand:@"playlist" title:@"播放列表" icon:0x7d66 menu:menu];
+  [self addCommand:@"equalizer" title:@"均衡器" icon:0x7d65 menu:menu];
+  [self addCommand:@"lyric" title:@"歌词" icon:0x7d64 menu:menu];
+  [self addCommand:@"minimode" title:@"迷你模式" icon:0x7dd4 menu:menu];
+  [menu addItem:NSMenuItem.separatorItem];
+}
+
+- (NSMenu *)playbackMenu {
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"播放"];
+  [self addCommand:@"mute" title:@"静音" icon:32007 menu:menu];
+  [menu addItem:NSMenuItem.separatorItem];
+  NSArray *titles = @[@"单曲播放", @"单曲循环", @"顺序播放", @"循环播放", @"随机播放"];
+  for (unsigned i = 0; i < titles.count; ++i)
+    [self addCommand:@(i) title:titles[i] icon:32581+i menu:menu];
+  return menu;
+}
+
+- (NSMenu *)contextMenu {
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"千千静听"];
+  [menu addItemWithTitle:@"播放" action:nil keyEquivalent:@""].submenu = [self playbackMenu];
+  [menu addItemWithTitle:@"皮肤" action:nil keyEquivalent:@""].submenu = [self skinMenu];
+  [menu addItem:NSMenuItem.separatorItem];
+  [self addWindowCommands:menu];
+  [self addCommand:@"set" title:@"设置…" icon:0xe140 menu:menu];
+  [self addCommand:@"exit" title:@"退出千千静听" icon:0xe141 menu:menu];
+  return menu;
 }
 
 - (BOOL)selectSkin:(NSString *)name {

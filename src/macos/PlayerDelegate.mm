@@ -76,10 +76,12 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
   [app addItemWithTitle:@"退出 TTPlayer" action:@selector(terminate:) keyEquivalent:@"q"].image =
     TTMenuIcon(NSBundle.mainBundle.resourceURL, 0xe141);
   if (_skins) {
+    [main addItemWithTitle:@"播放" action:nil keyEquivalent:@""].submenu = [_skins playbackMenu];
     [main addItemWithTitle:@"皮肤" action:nil keyEquivalent:@""].submenu = [_skins skinMenu];
   }
   NSMenu *window = [[NSMenu alloc] initWithTitle:@"窗口"];
   [main addItemWithTitle:@"窗口" action:nil keyEquivalent:@""].submenu = window;
+  [_skins addWindowCommands:window];
   [window addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
   [window addItemWithTitle:@"关闭" action:@selector(performClose:) keyEquivalent:@"w"];
   NSApp.mainMenu = main;
@@ -106,7 +108,7 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
                                       settings:_settings];
   [self createMenu];
   if (_skins) {
-    [_skins.window makeKeyAndOrderFront:nil];
+    [_skins show];
   } else {
     _warning.stringValue = @"无法读取内置皮肤，请检查应用资源。";
     [self.window makeKeyAndOrderFront:nil];
