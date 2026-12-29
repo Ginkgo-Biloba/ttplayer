@@ -1,0 +1,4 @@
+/build/
+/install/
+/workdir/
+.DS_Store
