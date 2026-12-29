@@ -1,10 +1,10 @@
 # 工程与依赖
 
-[回到总览](../README.md)　首版目标为 Apple Silicon 原生应用。以下目录与模块均为设计，尚未生成。
+[回到总览](../README.md)　首版目标为 Apple Silicon 原生应用。目前已有构建脚本、AppKit 窗口、目录与外观设置及测试。其他模块按阶段接入。
 
 ## 构建边界
 
-CMake 管理 C++20、Objective-C++ 和 C 源码。Apple Clang 编译，Objective-C++ 启用 ARC。拟以 macOS 14 为最低版本，在首次构建时核实所用 API 和第三方库。保留只安装 Command Line Tools 时的构建路径，先检查本机已有工具。
+CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++ 启用 ARC。部署目标为 macOS 14。使用 Command Line Tools、CMake 和 Ninja 构建，接入第三方库时继续核对最低系统版本。
 
 | 位置 | 用途 |
 | --- | --- |
@@ -24,6 +24,8 @@ CMake 管理 C++20、Objective-C++ 和 C 源码。Apple Clang 编译，Objective
 架构目录只使用 `arm64`、`x86_64`、`universal2`。初期只构建 `arm64`，以后按需生成其他架构。`universal2` 表示同时包含两种架构的发行物。依赖记录来源、版本、文件校验值、许可证及实际架构。避免把本机绝对库路径写入发行包。
 
 ## 依赖选择
+
+下表是完整播放器计划使用的依赖。第一阶段没有安装第三方库。外观字段由独立的 [AppearanceSettings](../src/macos/AppearanceSettings.mm) 使用 Foundation 读写，接入通用设置模块时再统一到 pugixml。
 
 | 组件 | 用法 | 首次接入时核实 |
 | --- | --- | --- |

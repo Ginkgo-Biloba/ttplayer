@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.24)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
+project(TTPlayer VERSION 0.1.0 LANGUAGES CXX OBJCXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_OBJCXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+add_compile_options(-Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+
+find_library(APPKIT AppKit REQUIRED)
+add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm)
+target_include_directories(player_ui PUBLIC src/macos)
+target_link_libraries(player_ui PUBLIC "${APPKIT}")
+add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
+target_link_libraries(TTPlayer PRIVATE player_ui)
+set_target_properties(TTPlayer PROPERTIES
+  MACOSX_BUNDLE_BUNDLE_NAME TTPlayer
+  MACOSX_BUNDLE_GUI_IDENTIFIER "com.github.Ginkgo-Biloba.ttplayer"
+  MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+)
+add_custom_command(TARGET TTPlayer POST_BUILD
+  COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:TTPlayer>"
+  VERBATIM)
+install(TARGETS TTPlayer BUNDLE DESTINATION .)
+install(CODE [[
+  set(marker "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/Portable.ini")
+  if(NOT EXISTS "${marker}" AND NOT IS_SYMLINK "${marker}")
+    file(WRITE "${marker}" "")
+  endif()
+]])
+
+include(CTest)
+if(BUILD_TESTING)
+  file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/workdir")
+  add_executable(paths_test tests/paths.cpp)
+  target_include_directories(paths_test PRIVATE src/macos)
+  add_test(NAME paths COMMAND paths_test "${CMAKE_SOURCE_DIR}/workdir")
+  add_executable(window_test tests/window.mm)
+  target_link_libraries(window_test PRIVATE player_ui)
+  add_test(NAME window COMMAND window_test "${CMAKE_SOURCE_DIR}/workdir")
+endif()
