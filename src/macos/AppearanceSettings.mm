@@ -1,5 +1,18 @@
 #import "AppearanceSettings.h"
 
+#include <pugixml.hpp>
+#include <string_view>
+
+namespace {
+class XMLBuffer : public pugi::xml_writer {
+public:
+  NSMutableData *bytes = [NSMutableData data];
+  void write(const void *data, size_t size) override {
+    [bytes appendBytes:data length:size];
+  }
+};
+}
+
 @implementation AppearanceSettings {
   NSURL *_file;
 }
@@ -7,11 +20,12 @@
 - (instancetype)initWithDirectory:(NSURL *)directory {
   if (!(self = [super init])) return nil;
   _file = [directory URLByAppendingPathComponent:@"TTPlayer.xml"];
-  NSXMLDocument *document = [self readDocument];
-  NSString *value = [document.rootElement attributeForName:@"MacAppearance"].stringValue;
-  if ([value isEqual:@"light"]) _mode = PlayerAppearanceLight;
-  if ([value isEqual:@"dark"]) _mode = PlayerAppearanceDark;
-
+  pugi::xml_document document;
+  if ([self readDocument:document]) {
+    std::string_view value = document.document_element().attribute("MacAppearance").value();
+    if (value == "light") _mode = PlayerAppearanceLight;
+    if (value == "dark") _mode = PlayerAppearanceDark;
+  }
   NSFileManager *fm = NSFileManager.defaultManager;
   if (!_warning && [fm fileExistsAtPath:directory.path] &&
       ![fm isWritableFileAtPath:directory.path]) {
@@ -20,48 +34,45 @@
   return self;
 }
 
-- (NSXMLDocument *)readDocument {
+- (BOOL)readDocument:(pugi::xml_document &)document {
   NSError *error = nil;
   NSData *data = [NSData dataWithContentsOfURL:_file options:0 error:&error];
   if (!data) {
     if ([error.domain isEqual:NSCocoaErrorDomain] && error.code == NSFileReadNoSuchFileError) {
-      return [[NSXMLDocument alloc] initWithRootElement:[NSXMLElement elementWithName:@"ttplayer"]];
+      document.append_child("ttplayer");
+      return YES;
     }
     _warning = @"无法读取 TTPlayer.xml，已保留原文件。";
-    return nil;
+    return NO;
   }
 
-  NSXMLDocument *document = [[NSXMLDocument alloc] initWithData:data
-    options:NSXMLNodeLoadExternalEntitiesNever | NSXMLNodePreserveWhitespace error:&error];
-  if (error || document.DTD || ![document.rootElement.name isEqual:@"ttplayer"] ||
-      document.rootElement.URI.length) {
-    _warning = @"TTPlayer.xml 格式异常，已保留原文件。";
-    return nil;
+  auto result = document.load_buffer(data.bytes, data.length, pugi::parse_full);
+  auto root = document.document_element();
+  bool valid = result && std::string_view(root.name()) == "ttplayer" && !root.attribute("xmlns");
+  for (auto node : document.children()) {
+    if (node.type() == pugi::node_doctype || (node.type() == pugi::node_element && node != root))
+      valid = false;
   }
-  return document;
+  if (!valid) _warning = @"TTPlayer.xml 格式异常，已保留原文件。";
+  return valid;
 }
 
 - (void)saveMode:(PlayerAppearance)mode {
   _mode = mode;
   _warning = nil;
-  // 保存前重新读取，保留其他模块写入的字段。
-  NSXMLDocument *document = [self readDocument];
-  if (!document) return;
-  NSString *value = @[@"system", @"light", @"dark"][mode];
-  NSXMLElement *root = document.rootElement;
-  NSXMLNode *attribute = [root attributeForName:@"MacAppearance"];
-  if (attribute) {
-    attribute.stringValue = value;
-  } else {
-    [root addAttribute:[NSXMLNode attributeWithName:@"MacAppearance" stringValue:value]];
-  }
-  document.characterEncoding = @"UTF-8";
-  document.version = @"1.0";
+  pugi::xml_document document;
+  if (![self readDocument:document]) return;
+  auto root = document.document_element();
+  auto attr = root.attribute("MacAppearance");
+  if (!attr) attr = root.append_attribute("MacAppearance");
+  attr = mode == PlayerAppearanceDark ? "dark" : mode == PlayerAppearanceLight ? "light" : "system";
+  XMLBuffer buffer;
+  document.save(buffer, "  ", pugi::format_default, pugi::encoding_utf8);
   NSURL *directory = _file.URLByDeletingLastPathComponent;
   NSFileManager *fm = NSFileManager.defaultManager;
   if (([fm fileExistsAtPath:_file.path] && ![fm isWritableFileAtPath:_file.path]) ||
       ![fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nullptr] ||
-      ![document.XMLData writeToURL:_file options:NSDataWritingAtomic error:nullptr]) {
+      ![buffer.bytes writeToURL:_file options:NSDataWritingAtomic error:nullptr]) {
     _warning = @"无法保存外观，请检查数据目录的写入权限。";
   }
 }

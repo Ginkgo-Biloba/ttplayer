@@ -1,3 +1,4 @@
+#include "AudioSupport.hpp"
 #import "PlayerDelegate.h"
 #import "AppearanceSettings.h"
 #include <stdexcept>
@@ -80,6 +81,9 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
     [alert runModal];
     [NSApp terminate:nil];
     return;
+  }
+  for (const auto &decoder : audio::loadDecoders(NSBundle.mainBundle.privateFrameworksURL.fileSystemRepresentation)) {
+    NSLog(@"无法加载音频解码器 %s", decoder.c_str());
   }
   [self.window makeKeyAndOrderFront:nil];
 }

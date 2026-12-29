@@ -1,17 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
-project(TTPlayer VERSION 0.1.0 LANGUAGES CXX OBJCXX)
+project(TTPlayer VERSION 0.1.0 LANGUAGES C CXX OBJCXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_OBJCXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+include(cmake/Dependencies.cmake)
 add_compile_options(-Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 
 find_library(APPKIT AppKit REQUIRED)
 add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm)
 target_include_directories(player_ui PUBLIC src/macos)
-target_link_libraries(player_ui PUBLIC "${APPKIT}")
+target_link_libraries(player_ui PUBLIC "${APPKIT}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
 target_link_libraries(TTPlayer PRIVATE player_ui)
 set_target_properties(TTPlayer PROPERTIES
@@ -20,6 +21,15 @@ set_target_properties(TTPlayer PROPERTIES
   MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
 )
+set_target_properties(TTPlayer PROPERTIES
+  BUILD_WITH_INSTALL_RPATH TRUE
+  INSTALL_RPATH "@executable_path/../Frameworks")
+set_property(TARGET TTPlayer APPEND PROPERTY LINK_DEPENDS "${bassLibraries}")
+add_custom_command(TARGET TTPlayer POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${bassLibraries} "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks/"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${notices}" "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources/Licenses"
+  VERBATIM)
 add_custom_command(TARGET TTPlayer POST_BUILD
   COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:TTPlayer>"
   VERBATIM)
@@ -40,4 +50,11 @@ if(BUILD_TESTING)
   add_executable(window_test tests/window.mm)
   target_link_libraries(window_test PRIVATE player_ui)
   add_test(NAME window COMMAND window_test "${CMAKE_SOURCE_DIR}/workdir")
+endif()
+
+if(BUILD_TESTING)
+  add_executable(dependencies_test tests/dependencies.cpp)
+  target_link_libraries(dependencies_test PRIVATE player_audio miniz pugixml)
+  add_test(NAME dependencies COMMAND dependencies_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
 endif()

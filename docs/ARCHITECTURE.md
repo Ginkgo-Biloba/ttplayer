@@ -1,6 +1,6 @@
 # 工程与依赖
 
-[回到总览](../README.md)　首版目标为 Apple Silicon 原生应用。目前已有构建脚本、AppKit 窗口、目录与外观设置及测试。其他模块按阶段接入。
+[回到总览](../README.md)　首版目标为 Apple Silicon 原生应用。目前已有构建脚本、AppKit 窗口、目录与外观设置、音频依赖及测试。其他模块按阶段接入。
 
 ## 构建边界
 
@@ -25,7 +25,7 @@ CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++
 
 ## 依赖选择
 
-下表是完整播放器计划使用的依赖。第一阶段没有安装第三方库。外观字段由独立的 [AppearanceSettings](../src/macos/AppearanceSettings.mm) 使用 Foundation 读写，接入通用设置模块时再统一到 pugixml。
+下表是完整播放器计划使用的依赖。M2 已按[依赖清单](DEPENDENCIES.md)完成项目内集成，外观字段已切换为 pugixml 读写。
 
 | 组件 | 用法 | 首次接入时核实 |
 | --- | --- | --- |
