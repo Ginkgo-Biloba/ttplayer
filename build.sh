@@ -13,9 +13,14 @@ esac
 mkdir -p workdir
 export TMPDIR="$PWD/workdir"
 build="build/$arch/$config"
+prefix="$PWD/install/$arch/$config"
+app="${DESTDIR:-}$prefix/TTPlayer.app"
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE="$config" \
-  -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_INSTALL_PREFIX="$PWD/install/$arch/$config"
+  -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_INSTALL_PREFIX="$prefix"
 cmake --build "$build"
 ctest --test-dir "$build" --output-on-failure
+if [ -d "$app" ]; then
+  /usr/bin/osascript -l JavaScript tools/quit-installed.js "$app"
+fi
 cmake --install "$build"
-codesign --verify --strict "$PWD/install/$arch/$config/TTPlayer.app"
+codesign --verify --strict "$app"

@@ -10,17 +10,19 @@ include(cmake/Dependencies.cmake)
 add_compile_options(-Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 
 find_library(APPKIT AppKit REQUIRED)
+find_library(CORETEXT CoreText REQUIRED)
 find_library(COREAUDIO CoreAudio REQUIRED)
 find_library(IMAGEIO ImageIO REQUIRED)
-add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm
+add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/StatusControls.mm src/macos/AppearanceSettings.mm
+  src/macos/SettingsWindow.mm src/macos/SettingsControls.mm src/macos/PlayerMenus.mm src/macos/PanelDrag.mm
   src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm src/macos/PlaylistView.mm)
 target_include_directories(player_ui PUBLIC src/macos)
-target_link_libraries(player_ui PUBLIC "${APPKIT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
+target_link_libraries(player_ui PUBLIC "${APPKIT}" "${CORETEXT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
 target_link_libraries(TTPlayer PRIVATE player_ui)
 include(cmake/Skins.cmake)
 set_target_properties(TTPlayer PROPERTIES
-  MACOSX_BUNDLE_BUNDLE_NAME TTPlayer
+  MACOSX_BUNDLE_BUNDLE_NAME "千千静听"
   MACOSX_BUNDLE_GUI_IDENTIFIER "com.github.Ginkgo-Biloba.ttplayer"
   MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
@@ -56,7 +58,9 @@ if(BUILD_TESTING)
   add_test(NAME window COMMAND window_test "${CMAKE_SOURCE_DIR}/workdir")
 
   add_executable(dependencies_test tests/dependencies.cpp)
-  target_link_libraries(dependencies_test PRIVATE player_audio miniz pugixml)
+  target_link_libraries(dependencies_test PRIVATE player_audio bassmix miniz pugixml)
+  set_target_properties(dependencies_test PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
+    INSTALL_RPATH "@executable_path/TTPlayer.app/Contents/Frameworks")
   add_dependencies(dependencies_test TTPlayer)
   add_test(NAME dependencies COMMAND dependencies_test "${CMAKE_SOURCE_DIR}/workdir"
     "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
@@ -70,6 +74,24 @@ if(BUILD_TESTING)
   add_executable(playlist_test tests/playlist.cpp)
   target_link_libraries(playlist_test PRIVATE player_audio)
   add_test(NAME playlist COMMAND playlist_test "${CMAKE_SOURCE_DIR}/workdir")
+
+  add_executable(settings_test tests/settings.mm)
+  target_link_libraries(settings_test PRIVATE player_ui)
+  add_dependencies(settings_test TTPlayer)
+  add_test(NAME settings COMMAND settings_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources" "${TT_SKIN_SOURCE}")
+
+  add_executable(layout_test tests/layout.mm)
+  target_link_libraries(layout_test PRIVATE player_ui)
+  add_dependencies(layout_test TTPlayer)
+  add_test(NAME layout COMMAND layout_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources")
+
+  add_executable(resize_test tests/resize.mm)
+  target_link_libraries(resize_test PRIVATE player_ui)
+  add_dependencies(resize_test TTPlayer)
+  add_test(NAME resize COMMAND resize_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources" "${TT_SKIN_SOURCE}")
 
   add_executable(skins_test tests/skins.mm)
   target_link_libraries(skins_test PRIVATE player_ui)

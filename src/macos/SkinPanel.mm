@@ -1,5 +1,7 @@
+#import "PanelDrag.h"
 #import "SkinPanel.h"
 #import <ImageIO/ImageIO.h>
+#import <CoreText/CoreText.h>
 #include <miniz.h>
 #include <pugixml.hpp>
 #include <algorithm>
@@ -105,6 +107,11 @@ NSRect position(pugi::xml_node node, const char *attribute = "position") {
 }
 
 NSImage *TTMenuIcon(NSURL *resources, unsigned int command) {
+  if (command == 57664) {
+    NSImage *image = [[NSImage alloc] initWithContentsOfURL:[resources URLByAppendingPathComponent:@"TTPlayer.icns"]];
+    image.size = NSMakeSize(16, 16);
+    return image;
+  }
   for (NSString *stem in @[@"Menu130", @"Menu131", @"Menu148"]) {
     NSURL *base = [[resources URLByAppendingPathComponent:@"Icons"] URLByAppendingPathComponent:stem];
     NSData *commands = [NSData dataWithContentsOfURL:[base URLByAppendingPathExtension:@"toolbar"]];
@@ -130,6 +137,11 @@ NSImage *TTMenuIcon(NSURL *resources, unsigned int command) {
 @property NSString *text;
 @property NSDictionary *attributes;
 @property BOOL led, left;
+@property BOOL right, bottom, centerX, centerY;
+- (void)alignInSize:(NSSize)size native:(NSSize)native;
+@property NSInteger overflow, scrollOffset, slideOffset;
+@property SkinControl *incoming;
+- (void)layoutInfo;
 @property NSArray<NSImage *> *images;
 @property NSData *mask;
 @property NSImage *bar;
@@ -152,7 +164,52 @@ static NSRect centered(NSRect frame, NSSize size) {
                     size.width, size.height);
 }
 
-@implementation SkinControl
+@implementation SkinControl {
+  id _infoLine;
+  NSPoint _origin;
+}
+
+- (void)alignInSize:(NSSize)size native:(NSSize)native {
+  if (_right) _frame.origin.x = NSMaxX(_anchor) - NSWidth(_frame) + size.width - native.width;
+  if (_bottom) _frame.origin.y = NSMaxY(_anchor) - NSHeight(_frame) + size.height - native.height;
+  if (_centerX) _frame.origin.x = floor((size.width - NSWidth(_frame)) / 2);
+  if (_centerY) _frame.origin.y = floor((size.height - NSHeight(_frame)) / 2);
+}
+
+// 皮肤的字号和矩形都是逻辑尺寸。用实际排版后的行高计入中文等回退字体。
+- (void)layoutInfo {
+  _scrollOffset = _overflow = 0;
+  _infoLine = nil;
+  if (!_text.length) return;
+  NSFont *font = _attributes[NSFontAttributeName];
+  NSParagraphStyle *style = _attributes[NSParagraphStyleAttributeName];
+  CGFloat height = NSHeight(_frame);
+  CGFloat size = MIN(font.pointSize, height);
+  for (;;) {
+    NSFont *scaled = [NSFont fontWithDescriptor:font.fontDescriptor size:size];
+    NSAttributedString *string = [[NSAttributedString alloc] initWithString:_text
+      attributes:@{NSFontAttributeName:scaled, NSForegroundColorAttributeName:_attributes[NSForegroundColorAttributeName]}];
+    _infoLine = CFBridgingRelease(CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string));
+    CTLineRef line = (__bridge CTLineRef)_infoLine;
+    CGFloat ascent, descent;
+    CGFloat width = CTLineGetTypographicBounds(line, &ascent, &descent, nullptr);
+    CGRect ink = CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds);
+    ascent = MAX(ascent, CGRectGetMaxY(ink));
+    descent = MAX(descent, -CGRectGetMinY(ink));
+    if (ascent + descent > height && size > 1) {
+      size = MAX(1, MIN(size - .25, floor(size * height * 4 / (ascent + descent)) / 4));
+      continue;
+    }
+    CGFloat left = MIN(0, CGRectGetMinX(ink));
+    CGFloat spare = NSWidth(_frame) - (MAX(width, CGRectGetMaxX(ink)) - left);
+    _overflow = MAX(0, ceil(-spare));
+    _origin = NSMakePoint(NSMinX(_frame) - left, NSMidY(_frame) + (ascent - descent) / 2);
+    if (spare > 0 && style.alignment == NSTextAlignmentRight) _origin.x += spare;
+    if (spare > 0 && style.alignment == NSTextAlignmentCenter) _origin.x += spare / 2;
+    break;
+  }
+}
+
 - (BOOL)contains:(NSPoint)point {
   if (_hidden || _decoration || !NSPointInRect(point, _frame)) return NO;
   if (!_mask) return YES;
@@ -189,8 +246,25 @@ static NSRect centered(NSRect frame, NSSize size) {
   return std::clamp<NSInteger>(_vertical ? _maximum - v : v, 0, _maximum);
 }
 
+- (void)drawInfoAtOffset:(CGFloat)y {
+  CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+  CGContextSaveGState(context);
+  CGContextClipToRect(context, _frame);
+  CGContextTranslateCTM(context, _origin.x - _scrollOffset, _origin.y + y);
+  CGContextScaleCTM(context, 1, -1);
+  CGContextSetTextMatrix(context, CGAffineTransformIdentity);
+  CGContextSetTextPosition(context, 0, 0);
+  CTLineDraw((__bridge CTLineRef)_infoLine, context);
+  CGContextRestoreGState(context);
+}
+
 - (void)drawState:(NSInteger)state {
   if (_hidden) return;
+  if (_infoLine) {
+    [self drawInfoAtOffset:-_slideOffset];
+    [_incoming drawInfoAtOffset:NSHeight(_frame) - _slideOffset];
+    return;
+  }
   if (_attributes) {
     NSRect rect = _frame;
     rect.origin.y += floor((rect.size.height - [_text sizeWithAttributes:_attributes].height) / 2);
@@ -248,13 +322,43 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
   return images;
 }
 
+static NSColor *skinColor(const char *value) {
+  unsigned rgb;
+  if (!value || strlen(value) != 7 || sscanf(value, "#%6x", &rgb) != 1) return nil;
+  return [NSColor colorWithSRGBRed:(rgb >> 16) / 255. green:((rgb >> 8) & 255) / 255.
+                             blue:(rgb & 255) / 255. alpha:1];
+}
+
+static NSCursor *resizeCursor(unsigned edges) {
+  if (@available(macOS 15.0, *)) {
+    return [NSCursor frameResizeCursorFromPosition:static_cast<NSCursorFrameResizePosition>(edges)
+                                     inDirections:NSCursorFrameResizeDirectionsAll];
+  }
+  if (edges == PanelLeft || edges == PanelRight) return NSCursor.resizeLeftRightCursor;
+  if (edges == PanelTop || edges == PanelBottom) return NSCursor.resizeUpDownCursor;
+  BOOL down = edges == (PanelTop | PanelLeft) || edges == (PanelBottom | PanelRight);
+  NSString *symbol = down ? @"arrow.up.left.and.arrow.down.right" : @"arrow.up.right.and.arrow.down.left";
+  NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  return [[NSCursor alloc] initWithImage:image hotSpot:NSMakePoint(image.size.width / 2, image.size.height / 2)];
+}
+
 @implementation SkinPanel {
+  BOOL _resizable, _miniLyric;
+  NSSize _designSize;
+  NSRect _content;
+  NSColor *_miniBackground, *_miniTop, *_miniBottom;
   NSImage *_background;
   NSMutableArray<NSString *> *_order;
   NSMutableDictionary<NSString *, SkinControl *> *_controls;
+  PanelDrag *_drag;
+  BOOL _moved;
   NSString *_pressed, *_hovered, *_focused;
   NSInteger _initial;
   CGFloat _grab, _scroll;
+  NSTimer *_infoTimer;
+  NSInteger _hold, _direction, _infoOption;
+  NSArray<NSString *> *_infoItems;
+  NSUInteger _infoIndex;
 }
 
 + (NSDictionary<NSString *, SkinPanel *> *)panelsWithPackage:(NSURL *)url {
@@ -273,8 +377,9 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
     NSRect layout = position(node);
     NSSize size = background.size;
     NSRect stretch = position(node, "resize_rect");
-    if (!NSIsEmptyRect(stretch) && NSContainsRect({NSZeroPoint, size}, stretch) &&
-        layout.size.width <= 4096 && layout.size.height <= 4096) {
+    BOOL stretchable = !NSIsEmptyRect(stretch) && NSContainsRect({NSZeroPoint, size}, stretch) &&
+                       layout.size.width <= 4096 && layout.size.height <= 4096;
+    if (stretchable) {
       background.capInsets = NSEdgeInsetsMake(NSMinY(stretch), NSMinX(stretch),
         size.height - NSMaxY(stretch), size.width - NSMaxX(stretch));
       background.resizingMode = node.attribute("resize_tile").as_bool()
@@ -283,16 +388,43 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
       size.height = MAX(size.height, layout.size.height);
     }
     SkinPanel *panel = [[self alloc] initWithFrame:{NSZeroPoint, size}];
+    panel->_author = @(root.attribute("author").value());
     panel->_background = background;
+    panel->_resizable = stretchable && ([role isEqual:@"playlist"] || [role isEqual:@"lyric"]);
+    if (panel->_resizable)
+      panel->_minimumPanelSize = NSMakeSize(MAX(10, background.size.width), MAX(10, background.size.height));
+    if ([role isEqual:@"lyric"] || [role isEqual:@"playlist"])
+      panel->_content = position(node.child(role.UTF8String));
     panel->_offset = layout.origin;
     panel->_order = [NSMutableArray new];
     panel->_controls = [NSMutableDictionary new];
     [panel loadControls:node package:package key:key];
     if ([role isEqual:@"playlist"]) {
-      NSRect list = position(node.child("playlist"));
-      list.size.width += size.width - background.size.width;
-      list.size.height += size.height - background.size.height;
-      panel->_listBounds = NSIntersectionRect(list, panel.bounds);
+      auto bar = node.child("scrollbar");
+      auto strip = [&](const char *field) -> NSArray<NSImage *> * {
+        NSData *data = package.read(bar.attribute(field).value());
+        NSMutableArray *images = [NSMutableArray new];
+        for (unsigned i = 0; i < 3; ++i) {
+          NSImage *frame = bitmap(data, key, 3, i);
+          if (!frame) return nil;
+          [images addObject:frame];
+        }
+        return images;
+      };
+      panel->_scrollButtons = strip("buttons_image");
+      panel->_scrollThumbs = strip("thumb_image");
+      panel->_scrollTrack = bitmap(package.read(bar.attribute("bar_image").value()), key);
+      panel->_scrollbarWidth = panel.scrollButtons ? panel.scrollButtons.firstObject.size.width : 13;
+      NSInteger center = bar.attribute("thumb_resize_center").as_int();
+      panel->_stretchThumb = center > 0;
+      if (center > 0) {
+        for (NSImage *thumb in panel.scrollThumbs) {
+          NSInteger caps = MAX(0, NSInteger(thumb.size.height) - center);
+          thumb.capInsets = NSEdgeInsetsMake(caps / 2, 0, caps - caps / 2, 0);
+          thumb.resizingMode = bar.attribute("thumb_resize_tile").as_bool()
+            ? NSImageResizingModeTile : NSImageResizingModeStretch;
+        }
+      }
       auto toolbar = node.child("toolbar");
       panel->_toolbarHot = bitmap(package.read(toolbar.attribute("hot_image").value()), key);
       NSString *style = skinXML(package.read("Playlist.xml"));
@@ -304,11 +436,34 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
       }
       panel->_listStyle = values;
     }
+    result[role] = panel;
+  }
+  if (result[@"mini"] && result[@"lyric"]) {
+    auto node = root.child("lyric_window");
+    auto border = node.child("mini_border");
+    NSString *style = skinXML(package.read("Lyric.xml"));
+    pugi::xml_document colors;
+    if (style) colors.load_string(style.UTF8String);
+    auto lyric = colors.document_element().child("Lyric");
+    CGFloat height = NSHeight([result[@"mini"] frame]);
+    SkinPanel *mini = [[self alloc] initWithFrame:NSMakeRect(0, 0, 200, height)];
+    mini->_miniLyric = YES;
+    mini->_minimumPanelSize = NSMakeSize(10, height);
+    mini->_miniBackground = skinColor(node.child("mini_lyric").attribute("BkgndColor").value())
+      ?: skinColor(lyric.attribute("BkgndColor").value()) ?: NSColor.blackColor;
+    mini->_miniTop = skinColor(border.attribute("left_top_color").value());
+    mini->_miniBottom = skinColor(border.attribute("right_bottom_color").value());
+    if (!mini->_miniTop || !mini->_miniBottom)
+      mini->_miniTop = mini->_miniBottom = skinColor(lyric.attribute("TextColor").value()) ?: NSColor.whiteColor;
+    result[@"miniLyric"] = mini;
+  }
+  for (SkinPanel *panel in result.allValues) {
+    panel->_designSize = panel.frame.size;
+    panel->_skinScale = 1;
     [panel addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
       options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
               NSTrackingActiveAlways | NSTrackingInVisibleRect
       owner:panel userInfo:nil]];
-    result[role] = panel;
   }
   return result[@"player"] ? result : nil;
 }
@@ -380,17 +535,15 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
         if (std::string_view(node.attribute("hit_test").value()) == "rect") item.mask = nil;
         rect.size = item.images.firstObject.size;
       }
-      if (!bands && !item.attributes && !item.led) {
-        CGFloat dx = NSWidth(self.bounds) - _background.size.width;
-        CGFloat dy = NSHeight(self.bounds) - _background.size.height;
-        if (align.find("right") != align.npos) rect.origin.x = NSMaxX(original) - NSWidth(rect) + dx;
-        if (align.find("bottom") != align.npos) rect.origin.y = NSMaxY(original) - NSHeight(rect) + dy;
-        if (align.find("vcenter") != align.npos)
-          rect.origin.y = floor((NSHeight(self.bounds) - NSHeight(rect)) / 2);
-        if (align.starts_with("center") || align.find("+center") != align.npos)
-          rect.origin.x = floor((NSWidth(self.bounds) - NSWidth(rect)) / 2);
-      }
       item.frame = rect;
+      if (!bands && !item.attributes && !item.led) {
+        item.anchor = original;
+        item.right = align.find("right") != align.npos;
+        item.bottom = align.find("bottom") != align.npos;
+        item.centerY = align.find("vcenter") != align.npos;
+        item.centerX = align.starts_with("center") || align.find("+center") != align.npos;
+        [item alignInSize:self.bounds.size native:_background.size];
+      }
       if (bands) rect.origin.x += NSWidth(rect) + window.attribute("eq_interval").as_int();
       item.disabled = [@[@"play", @"stop", @"prev", @"next", @"progress", @"open",
         @"enabled", @"profile", @"reset", @"desklrc"] containsObject:control] ||
@@ -407,6 +560,85 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
   }
   [self setPlaying:NO];
   [self setPlaybackMode:2];
+}
+
+- (NSRect)contentBounds {
+  if (NSIsEmptyRect(_content)) return NSZeroRect;
+  NSRect rect = _content;
+  rect.size.width += NSWidth(self.bounds) - _background.size.width;
+  rect.size.height += NSHeight(self.bounds) - _background.size.height;
+  return NSIntersectionRect(rect, self.bounds);
+}
+
+- (NSRect)listBounds { return self.contentBounds; }
+
+- (NSRect)lyricBounds {
+  if (_miniLyric) return NSMakeRect(2, 2, MAX(0, NSWidth(self.bounds) - 6), MAX(0, NSHeight(self.bounds) - 4));
+  return self.contentBounds;
+}
+
+- (NSSize)scaledPanelSize {
+  return NSMakeSize(round(_designSize.width * _skinScale), round(_designSize.height * _skinScale));
+}
+
+- (NSSize)scaledMinimumSize {
+  return NSMakeSize(round(_minimumPanelSize.width * _skinScale), round(_minimumPanelSize.height * _skinScale));
+}
+
+// 窗口使用屏幕逻辑点，控件、透明像素命中和九宫格切片继续使用原皮肤坐标。
+- (void)setFrameSize:(NSSize)size {
+  if (!_skinScale || !size.width || !size.height) return [super setFrameSize:size];
+  NSSize logical = _designSize;
+  if (_resizable || _miniLyric) logical.width = MAX(_minimumPanelSize.width, size.width / _skinScale);
+  if (_resizable) {
+    logical.height = MAX(_minimumPanelSize.height, size.height / _skinScale);
+    for (SkinControl *item in _controls.allValues)
+      [item alignInSize:logical native:_background.size];
+  }
+  NSSize old = self.bounds.size;
+  self.autoresizesSubviews = NO;
+  [super setFrameSize:size];
+  self.bounds = NSMakeRect(0, 0, logical.width, logical.height);
+  self.autoresizesSubviews = YES;
+  [self resizeSubviewsWithOldSize:old];
+  self.needsDisplay = YES;
+  [self.window invalidateCursorRectsForView:self];
+}
+
+// 普通边缘宽 4 点，命中一条边后沿另一轴放宽到 8 点，方便拖角。
+- (unsigned)resizeEdgesAt:(NSPoint)p {
+  CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+  if (p.x < 0 || p.y < 0 || p.x > w || p.y > h) return 0;
+  if (_miniLyric) return p.x >= w - 4 ? PanelRight : 0;
+  if (!_resizable) return 0;
+  CGFloat x = MIN(p.x, w - p.x), y = MIN(p.y, h - p.y);
+  if (x > 4 && y > 4) return 0;
+  unsigned edges = 0;
+  if (x <= 8) edges |= p.x < w / 2 ? PanelLeft : PanelRight;
+  if (y <= 8) edges |= p.y < h / 2 ? PanelTop : PanelBottom;
+  return edges;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+  NSView *hit = [super hitTest:point];
+  if (hit && [self resizeEdgesAt:[self convertPoint:point fromView:self.superview]]) return self;
+  return hit;
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (!_resizable && !_miniLyric) return;
+  CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+  if (_miniLyric) {
+    [self addCursorRect:NSMakeRect(w - 4, 0, 4, h) cursor:resizeCursor(PanelRight)];
+    return;
+  }
+  CGFloat xs[] = {0, 4, 8, w - 8, w - 4, w}, ys[] = {0, 4, 8, h - 8, h - 4, h};
+  for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) {
+    NSRect rect = NSMakeRect(xs[i], ys[j], xs[i+1] - xs[i], ys[j+1] - ys[j]);
+    unsigned edges = [self resizeEdgesAt:NSMakePoint(NSMidX(rect), NSMidY(rect))];
+    if (edges) [self addCursorRect:rect cursor:resizeCursor(edges)];
+  }
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -464,9 +696,95 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
   self.needsDisplay = YES;
 }
 
+- (void)setInfoItems:(NSArray<NSString *> *)items option:(NSInteger)option {
+  if (_infoItems == items && _infoOption == option) return;
+  _infoItems = items;
+  _infoOption = option;
+  _infoIndex = 0;
+  [self startInfo];
+}
+
+- (void)startInfo {
+  SkinControl *info = _controls[@"info"];
+  if (!info) return;
+  info.incoming = nil;
+  info.slideOffset = 0;
+  info.text = _infoItems.count ? _infoItems[_infoIndex] : @"";
+  [info layoutInfo];
+  _direction = info.overflow ? 1 : 0;
+  _hold = 25;
+  [self updateInfoTimer];
+  [self setNeedsDisplayInRect:info.frame];
+}
+
+- (BOOL)canSlide {
+  return (_infoOption & 0x10000) && _infoItems.count > 1;
+}
+
+- (void)advanceInfo {
+  SkinControl *info = _controls[@"info"];
+  if (!_direction) {
+    if (!self.canSlide) return;
+    if (!info.incoming) {
+      SkinControl *next = [SkinControl new];
+      next.frame = info.frame;
+      next.attributes = info.attributes;
+      next.text = _infoItems[(_infoIndex + 1) % _infoItems.count];
+      [next layoutInfo];
+      info.incoming = next;
+      [self updateInfoTimer];
+      return;
+    }
+    if (++info.slideOffset >= NSHeight(info.frame)) {
+      _infoIndex = (_infoIndex + 1) % _infoItems.count;
+      [self startInfo];
+    } else [self setNeedsDisplayInRect:info.frame];
+    return;
+  }
+  if (_hold > 0) {
+    --_hold;
+    return;
+  }
+  info.scrollOffset += _direction;
+  if (info.scrollOffset == info.overflow || !info.scrollOffset) {
+    _direction = -_direction;
+    _hold = 25;
+    if (!info.scrollOffset && self.canSlide) {
+      _direction = 0;
+      [self updateInfoTimer];
+    }
+  }
+  [self setNeedsDisplayInRect:info.frame];
+}
+
+- (void)updateInfoTimer {
+  [_infoTimer invalidate];
+  _infoTimer = nil;
+  if (!self.window || (!_direction && !self.canSlide)) return;
+  BOOL animating = _direction || _controls[@"info"].incoming;
+  NSTimeInterval interval = animating ? .04 : MAX(1, _infoOption & 0xffff);
+  __weak SkinPanel *panel = self;
+  _infoTimer = [NSTimer timerWithTimeInterval:interval repeats:YES block:^(NSTimer *) {
+    if (panel.window.visible) [panel advanceInfo];
+  }];
+  [NSRunLoop.mainRunLoop addTimer:_infoTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  _drag = nil;
+  [self updateInfoTimer];
+}
+
+- (void)dealloc { [_infoTimer invalidate]; }
+
 - (void)setText:(NSString *)text forControl:(NSString *)name {
   SkinControl *item = _controls[name];
   if (!item || [item.text isEqual:text]) return;
+  if ([name isEqual:@"info"]) {
+    [self setInfoItems:@[text] option:0];
+    return;
+  }
   item.text = text;
   if (item.led) {
     NSRect rect = item.anchor;
@@ -494,7 +812,7 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 
 - (void)mouseMoved:(NSEvent *)event {
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-  NSString *name = [self controlAt:point];
+  NSString *name = [self resizeEdgesAt:point] ? nil : [self controlAt:point];
   SkinControl *item = name ? _controls[name] : nil;
   if (item.slider && !NSPointInRect(point, item.thumb)) name = nil;
   [self hover:name];
@@ -503,11 +821,20 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseExited:(NSEvent *)event { [self hover:nil]; }
 
+- (void)rightMouseDown:(NSEvent *)event {
+  [_delegate panelMouseDown:self];
+  [super rightMouseDown:event];
+}
+
 - (void)mouseDown:(NSEvent *)event {
+  [_delegate panelMouseDown:self];
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-  NSString *name = [self controlAt:point];
+  _drag = nil;
+  unsigned edges = [self resizeEdgesAt:point];
+  NSString *name = edges ? nil : [self controlAt:point];
   if (!name) {
-    [self.window performWindowDragWithEvent:event];
+    _moved = NO;
+    _drag = [_delegate beginDrag:self at:[self.window convertPointToScreen:event.locationInWindow] edges:edges];
     return;
   }
   SkinControl *item = _controls[name];
@@ -531,6 +858,11 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+  if (_drag) {
+    _moved = YES;
+    [_drag moveWithEvent:event];
+    return;
+  }
   if (!_pressed) return;
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
   SkinControl *item = _controls[_pressed];
@@ -546,6 +878,11 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 }
 
 - (void)mouseUp:(NSEvent *)event {
+  if (_drag && _moved) {
+    [_drag moveWithEvent:event];
+    [_delegate finishPanelDrag];
+  }
+  _drag = nil;
   if (!_pressed) return;
   NSString *name = _pressed;
   SkinControl *item = _controls[name];
@@ -558,6 +895,7 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 }
 
 - (void)cancelOperation:(id)sender {
+  _drag = nil;
   if (!_pressed) return;
   NSString *name = _pressed;
   SkinControl *item = _controls[name];
@@ -600,6 +938,18 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
+  if (_miniLyric) {
+    [_miniBackground setFill];
+    NSRectFill(self.bounds);
+    CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+    [_miniTop setFill];
+    NSRectFill(NSMakeRect(0, 0, w, 1));
+    NSRectFill(NSMakeRect(0, 0, 1, h));
+    [_miniBottom setFill];
+    NSRectFill(NSMakeRect(w - 1, 0, 1, h));
+    NSRectFill(NSMakeRect(0, h - 1, w, 1));
+    return;
+  }
   NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
   // 在未翻转的图像坐标系做九宫格，避免上下边框切片被反转。
   [NSGraphicsContext saveGraphicsState];

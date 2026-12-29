@@ -45,35 +45,54 @@ int main(int argc, char **argv) {
   auto list = lib.active();
   list.insert(0, batch);
   CHECK(lib.save(0, list) && lib.mark(0, 2));
+  lib.rememberRow(0);
   list = lib.active();
   std::swap(list.rows[0], list.rows[1]);
   CHECK(lib.save(0, list));
+  CHECK(lib.active().caret == 1 && lib.active().find(lib.active().caret) == 1);
   auto old = read(xml / "0000.xml");
   CHECK(old.find("&amp;") != old.npos);
-  CHECK(lib.create("第二列表", rows) && lib.rename("默认列表"));
+  CHECK(lib.create("第二列表", rows) && lib.rename(1, "默认列表"));
   CHECK(read(xml / "0000.xml") == old && lib.mark(1, 1));
-  Library again(root);
+  CHECK(!fs::exists(xml / "Index.xml"));
+  Library again(root, 2, 1, rows[0].path);
   CHECK(again.index() == 1 && again.playing() == 1 && again.lists().size() == 2);
+  CHECK(!again.lists()[0].caret);
   CHECK(again.lists()[0].current == 2 && again.lists()[0].find(2) == 0);
   CHECK(again.lists()[0].rows[0].path == wav && again.lists()[0].rows[1].album == tags.album);
   CHECK(again.lists()[0].rows[2].path == root / "离线.flac");
-  CHECK(again.remove() && fs::exists(xml / "0001.xml"));
-  CHECK(again.create("新名单") && again.active().id == "0002");
-  fs::remove(xml / "Index.xml");
-  Library recovered(root);
-  CHECK(recovered.lists().size() == 3 && recovered.lists()[0].rows.size() == 3);
-  CHECK(recovered.select(1));
+  CHECK(again.active().name == "默认列表" && again.active().current == 1);
+  CHECK(!again.rename(0, "") && !again.rename(2, "越界"));
+  CHECK(again.rename(0, "中文 & 🎵") && again.index() == 1 && again.playing() == 1);
+  CHECK(Library(root, 2, 1).lists()[0].name == "中文 & 🎵");
+  CHECK(again.remove() && !fs::exists(xml / "0001.xml"));
+  CHECK(again.create("新名单", rows) && again.active().slot == 1);
+  CHECK(again.create("第三张", rows) && again.active().slot == 2);
+  auto third = again.active().id;
+  CHECK(again.mark(2, 1) && again.select(1) && again.remove());
+  CHECK(again.playing() == 1 && again.active().id == third && again.active().slot == 1);
+  CHECK(!fs::exists(xml / "0002.xml") && fs::exists(wav));
+  Library recovered(root, 2, 1);
+  CHECK(recovered.lists().size() == 2 && recovered.lists()[0].rows.size() == 3);
+  CHECK(recovered.active().name == "第三张" && recovered.active().current == 1);
+  fs::rename(xml / "0001.xml", xml / "0099.xml");
+  std::ofstream(xml / "other.xml") << "保留";
+  Library gap(root, 2, 99);
+  CHECK(gap.index() == 1 && gap.active().slot == 99 && gap.flush());
+  CHECK(gap.active().slot == 1 && !fs::exists(xml / "0099.xml"));
+  CHECK(read(xml / "other.xml") == "保留");
   for (auto malformed : {"<PlayList", "<PlayList version='3'/>",
          "<PlayList version='1'><Track id='1'><Path>test.wav</Path></Track></PlayList>"}) {
     std::ofstream(xml / "0000.xml") << malformed;
     Library damaged(root);
-    CHECK(damaged.lists()[0].damaged && damaged.lists()[1].rows.size() == 2);
-    CHECK(!damaged.save(0, list) && read(xml / "0000.xml") == malformed);
+    CHECK(!damaged.warning.empty() && damaged.lists().size() == 1 && damaged.active().slot == 1);
+    CHECK(damaged.active().rows.size() == 2 && damaged.flush() && read(xml / "0000.xml") == malformed);
   }
-  std::ofstream(xml / "Index.xml") << "<PlayLists version='9'/>";
-  Library locked(root);
-  CHECK(locked.locked() && !locked.create("不可写") && !locked.save(0, list));
-  CHECK(read(xml / "Index.xml") == "<PlayLists version='9'/>");
+  fs::remove(xml / "0001.xml");
+  Library fresh(root);
+  CHECK(fresh.active().slot == 1 && fresh.flush() && fs::exists(xml / "0001.xml"));
+  CHECK(read(xml / "0000.xml").find("test.wav") != std::string::npos);
+  CHECK(!fs::exists(xml / "Index.xml"));
 
   const auto cue = root / "分段.cue";
   std::ofstream(cue) << "TITLE \"专辑\"\nFILE \"" << wav.lexically_relative(root).string()

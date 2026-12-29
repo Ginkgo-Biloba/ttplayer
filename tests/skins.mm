@@ -1,6 +1,7 @@
 #import "PlaylistView.h"
 #import "AppearanceSettings.h"
 #import "Playback.h"
+#import "StatusControls.h"
 #include "SilentWav.hpp"
 #import "SkinController.h"
 #import "SkinPanel.h"
@@ -9,6 +10,52 @@
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { NSLog(@"失败，第 %d 行：%s", __LINE__, #x); return 1; } } while (0)
+
+@interface SkinPanel (ScrollTest)
+- (void)advanceInfo;
+@end
+
+// 截获按钮所请求的弹出菜单，避免进入系统菜单的模态事件循环。
+@interface SkinController (MenuTest) <SkinPanelDelegate>
+@end
+@interface TestController : SkinController
+@property NSMenu *requestedModes;
+@end
+@implementation TestController
+- (NSMenu *)popupForResource:(NSInteger)resource {
+  NSMenu *menu = [super popupForResource:resource];
+  if (resource != 150) return menu;
+  self.requestedModes = menu;
+  return nil;
+}
+@end
+
+// 不激活应用或抢占用户的键盘焦点。
+@interface PlaylistView (DrawingTest)
+- (NSInteger)capacity;
+- (NSRect)dividerRect;
+- (NSRect)dividerHitRect;
+- (void)draw:(NSString *)text in:(NSRect)rect color:(NSColor *)color right:(BOOL)right;
+@end
+
+@interface TestPlaylist : PlaylistView
+@property NSMutableDictionary<NSString *, NSColor *> *colors;
+@property NSMutableDictionary<NSString *, NSValue *> *numbers;
+@property BOOL focused;
+@end
+@implementation TestPlaylist
+- (BOOL)hasListFocus { return _focused; }
+- (void)drawRect:(NSRect)dirty {
+  _colors = [NSMutableDictionary new];
+  _numbers = [NSMutableDictionary new];
+  [super drawRect:dirty];
+}
+- (void)draw:(NSString *)text in:(NSRect)rect color:(NSColor *)color right:(BOOL)right {
+  _colors[text] = color;
+  if (right && [text hasSuffix:@"."]) _numbers[text] = [NSValue valueWithRect:rect];
+  [super draw:text in:rect color:color right:right];
+}
+@end
 
 static NSURL *url(const std::filesystem::path &path) {
   return [NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:YES relativeToURL:nil];
@@ -40,21 +87,69 @@ static void mouse(NSView *panel, NSEventType type, NSPoint point, NSInteger clic
   }
 }
 
-static void click(SkinPanel *panel, NSPoint point) {
+static void click(NSView *panel, NSPoint point) {
   mouse(panel, NSEventTypeLeftMouseDown, point);
   mouse(panel, NSEventTypeLeftMouseUp, point);
 }
 
-static bool render(SkinPanel *panel, NSString *name) {
-  if (!panel) return false;
+static NSMenu *contextAt(NSView *view, NSPoint point) {
+  NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:[view convertPoint:point toView:nil]
+    modifierFlags:0 timestamp:0 windowNumber:view.window.windowNumber context:nil eventNumber:2 clickCount:1 pressure:1];
+  return [view menuForEvent:event];
+}
+
+static BOOL invoke(NSMenuItem *item) {
+  return item.enabled && [NSApp sendAction:item.action to:item.target from:item];
+}
+
+static NSBitmapImageRep *snapshot(NSView *panel) {
   NSBitmapImageRep *bitmap = [panel bitmapImageRepForCachingDisplayInRect:panel.bounds];
   [panel cacheDisplayInRect:panel.bounds toBitmapImageRep:bitmap];
+  return bitmap;
+}
+
+static bool render(NSView *panel, NSString *name) {
+  if (!panel) return false;
+  NSBitmapImageRep *bitmap = snapshot(panel);
   if (!bitmap.bitmapData || bitmap.pixelsWide < panel.bounds.size.width) return false;
   NSString *output = NSProcessInfo.processInfo.environment[@"TT_SKIN_PREVIEWS"];
   if (!output.length) return true;
   NSString *file = [output stringByAppendingPathComponent:[name stringByAppendingString:@".png"]];
   return [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
            writeToFile:file atomically:YES];
+}
+
+// 按窗口实际坐标绘制测试预览，不抓取桌面。接缝两侧必须都有不透明像素。
+static bool checkSeams(NSWindow *main, NSWindow *list, NSWindow *lyric, NSWindow *eq) {
+  NSRect bounds = NSUnionRect(NSUnionRect(main.frame, list.frame), NSUnionRect(lyric.frame, eq.frame));
+  CGFloat scale = main.backingScaleFactor;
+  NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil
+    pixelsWide:NSWidth(bounds) * scale pixelsHigh:NSHeight(bounds) * scale bitsPerSample:8 samplesPerPixel:4
+    hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+  image.size = bounds.size;
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
+  [NSColor.clearColor setFill];
+  NSRectFill({NSZeroPoint, bounds.size});
+  for (NSWindow *window in @[main, list, lyric, eq]) {
+    NSRect r = NSOffsetRect(window.frame, -NSMinX(bounds), -NSMinY(bounds));
+    [snapshot(window.contentView) drawInRect:r];
+  }
+  [NSGraphicsContext restoreGraphicsState];
+  auto opaque = [&](NSInteger x, NSInteger y) {
+    return [image colorAtX:x y:y].alphaComponent == 1;
+  };
+  NSInteger seam = NSWidth(main.frame) * scale;
+  for (NSInteger y = 0; y < (NSHeight(lyric.frame) + NSHeight(eq.frame)) * scale; ++y)
+    if (!opaque(seam - 1, y) || !opaque(seam, y)) return false;
+  for (NSInteger x = 0; x < image.pixelsWide; ++x) {
+    NSInteger y = NSHeight(x < seam ? main.frame : lyric.frame) * scale;
+    if (!opaque(x, y - 1) || !opaque(x, y)) return false;
+  }
+  NSString *folder = NSProcessInfo.processInfo.environment[@"TT_SKIN_PREVIEWS"];
+  if (!folder.length) return true;
+  return [[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+    writeToFile:[folder stringByAppendingPathComponent:@"TT601拼接.png"] atomically:YES];
 }
 
 int main(int argc, char **argv) {
@@ -72,7 +167,7 @@ int main(int argc, char **argv) {
     CHECK(TTMenuIcon(resources, 0xe141).size.width == 16);
     auto start = [&] {
       AppearanceSettings *settings = [[AppearanceSettings alloc] initWithDirectory:url(root)];
-      return [[SkinController alloc] initWithData:url(root) resources:resources settings:settings];
+      return [[TestController alloc] initWithData:url(root) resources:resources settings:settings];
     };
     auto controller = start();
     CHECK(controller && !controller.selectedName.length && !controller.window.visible);
@@ -105,6 +200,52 @@ int main(int argc, char **argv) {
       } else {
         CHECK(NSIntersectsRect(panel.bounds, [panel frameForControl:@"play"]));
       }
+      if (!NSIsEmptyRect([panel frameForControl:@"info"])) {
+        [panel setText:@"芦苇荡 Gy 한글" forControl:@"info"];
+        if ([name hasPrefix:@"TT601"]) {
+          NSArray *info = @[@"第一行", @"第二行"];
+          [panel setInfoItems:info option:65537];
+          NSData *line1 = snapshot(panel).TIFFRepresentation;
+          [panel advanceInfo];
+          NSInteger height = NSHeight([panel frameForControl:@"info"]);
+          for (int i = 0; i < height; ++i) [panel advanceInfo];
+          CHECK(![line1 isEqual:snapshot(panel).TIFFRepresentation]);
+          [panel setInfoItems:info option:1];
+          for (int i = 0; i < height + 2; ++i) [panel advanceInfo];
+          CHECK([line1 isEqual:snapshot(panel).TIFFRepresentation]);
+          NSString *title = [@"芦苇荡 Gy " stringByPaddingToLength:80 withString:@"滚动信息 " startingAtIndex:0];
+          [panel setInfoItems:@[title, @"第二行"] option:65537];
+          NSData *start = snapshot(panel).TIFFRepresentation;
+          for (int i = 0; i < 25; ++i) [panel advanceInfo];
+          CHECK([start isEqual:snapshot(panel).TIFFRepresentation]);
+          for (int i = 0; i < 12; ++i) [panel advanceInfo];
+          CHECK(![start isEqual:snapshot(panel).TIFFRepresentation]);
+          // 长标题先往返，回到起点后才进入停留和纵向切换。
+          NSInteger overflow = [[panel valueForKeyPath:@"controls.info.overflow"] integerValue];
+          CHECK(overflow > 12);
+          for (int i = 12; i < 2 * overflow + 25; ++i) [panel advanceInfo];
+          CHECK([start isEqual:snapshot(panel).TIFFRepresentation]);
+          for (int i = 0; i <= height; ++i) [panel advanceInfo];
+          CHECK(![start isEqual:snapshot(panel).TIFFRepresentation]);
+          [panel setText:@"芦苇荡" forControl:@"info"];
+          [panel setText:title forControl:@"info"];
+          CHECK([start isEqual:snapshot(panel).TIFFRepresentation]);
+          [panel setText:@"芦苇荡" forControl:@"info"];
+          NSBitmapImageRep *image = snapshot(panel);
+          NSRect area = [panel frameForControl:@"info"];
+          CGFloat scale = image.pixelsWide / NSWidth(panel.bounds);
+          NSInteger top = NSMinY(area) * scale, bottom = NSMaxY(area) * scale;
+          int ink = 0;
+          for (NSInteger y = top; y < bottom; ++y) {
+            for (NSInteger x = NSMinX(area) * scale; x < NSMaxX(area) * scale; ++x) {
+              if ([image colorAtX:x y:y].redComponent < .6) continue;
+              CHECK(y > top && y < bottom - 1);
+              ++ink;
+            }
+          }
+          CHECK(ink > 20);
+        }
+      }
       CHECK(render(panel, item.title));
       NSMenu *windows = [NSMenu new];
       [controller addWindowCommands:windows];
@@ -123,8 +264,33 @@ int main(int argc, char **argv) {
         CHECK([panel stateForControl:role] == 2);
         SkinPanel *child = (SkinPanel *)[controller windowForRole:role].contentView;
         CHECK(render(child, [item.title stringByAppendingFormat:@"-%@", role]));
+        if ([name hasPrefix:@"TT601"] && [role isEqual:@"lyric"]) {
+          NSPoint pin = hitPoint(child, @"ontop");
+          CHECK(pin.x >= 0);
+          click(child, pin);
+          CHECK(child.window.level == NSFloatingWindowLevel && [child stateForControl:@"ontop"] == 2);
+          CHECK(render(child, @"TT601歌词置顶"));
+          click(child, pin);
+          CHECK(child.window.level == NSNormalWindowLevel && [child stateForControl:@"ontop"] == 0);
+        }
         if ([item.title isEqual:@"Classic"] && ![role isEqual:@"equalizer"]) {
           CHECK(NSEqualRects([child frameForControl:@"title"], NSMakeRect(106, 8, 55, 13)));
+        }
+        if (![role isEqual:@"equalizer"] && child.minimumPanelSize.width > 0) {
+          NSRect original = child.window.frame;
+          NSRect expanded = original;
+          expanded.size.width += 85;
+          expanded.size.height += 46;
+          expanded.origin.y -= 46;
+          [child.window setFrame:expanded display:NO];
+          CHECK(NSEqualSizes(child.bounds.size, expanded.size));
+          if (!NSIsEmptyRect([child frameForControl:@"close"])) CHECK(hitPoint(child, @"close").x >= 0);
+          if ([role isEqual:@"playlist"]) {
+            CHECK(NSEqualRects(controller.playlistView.frame, child.listBounds));
+            NSRect bar = [child frameForControl:@"toolbar"];
+            if (!NSIsEmptyRect(bar)) CHECK(NSEqualRects(child.subviews.lastObject.frame, bar));
+          }
+          [child.window setFrame:original display:NO];
         }
         NSPoint close = hitPoint(child, @"close");
         if ([role isEqual:@"playlist"] && ([item.title isEqual:@"千千仿百度8默认皮肤"] ||
@@ -168,7 +334,7 @@ int main(int argc, char **argv) {
     SkinPanel *main = (SkinPanel *)controller.window.contentView;
     CHECK([main stateForControl:@"play"] == 3 && [main stateForControl:@"progress"] == 3);
     CHECK(controller.volume == 100 && !controller.muted);
-    // 不激活应用，不生成系统鼠标事件。透明窗口只检查 AppKit 实际挂接和收起。
+    // 不激活应用，不生成系统鼠标事件。使用透明的独立 AppKit 窗口。
     NSWindow *host = controller.window;
     host.alphaValue = 0;
     host.ignoresMouseEvents = YES;
@@ -179,30 +345,142 @@ int main(int argc, char **argv) {
       child.alphaValue = 0;
       child.ignoresMouseEvents = YES;
       click(main, hitPoint(main, role));
-      CHECK(child.visible && child.parentWindow == host);
+      CHECK(child.visible && !child.parentWindow);
       SkinPanel *panel = (SkinPanel *)child.contentView;
       click(panel, hitPoint(panel, @"close"));
       CHECK(!child.visible && !child.parentWindow);
     }
-    CHECK([main.menu itemWithTitle:@"皮肤"].submenu.numberOfItems == NSInteger(count));
-    CHECK([main.menu itemWithTitle:@"播放"].submenu);
+    NSMenu *popup = main.menu;
+    [popup update];
+    CHECK([popup itemAtIndex:0].tag == 57664);
+    NSInteger commands[] = {57664, 141, 142, 150, 151, 145, 143, 144, 155, 147, 146, 32825, 32213, 390, 57665};
+    size_t cursor = 0;
+    for (NSMenuItem *item in popup.itemArray) {
+      if (item.separatorItem) continue;
+      CHECK(cursor < std::size(commands) && item.tag == commands[cursor++]);
+      CHECK(!item.offStateImage && item.image.size.width == 18 && !item.image.isTemplate);
+    }
+    CHECK(cursor == std::size(commands) && ![popup itemWithTag:32825].enabled);
+    NSMenu *skinPopup = [popup itemWithTag:155].submenu;
+    [skinPopup.delegate menuNeedsUpdate:skinPopup];
+    [skinPopup update];
+    CHECK(skinPopup.numberOfItems == NSInteger(count) + 2);
+    CHECK([skinPopup itemAtIndex:0].tag == 31000 && [skinPopup itemAtIndex:2].state);
+    NSMenu *windowsPopup = [popup itemWithTag:146].submenu;
+    CHECK(![windowsPopup itemWithTag:32104] && ![windowsPopup itemWithTag:32588]);
+    CHECK([windowsPopup itemWithTag:32102].image && [windowsPopup itemWithTag:32100].image);
+    NSMenu *playerMenu = [popup itemWithTag:141].submenu;
+    [playerMenu.delegate menuNeedsUpdate:playerMenu];
+    [playerMenu update];
+    CHECK(![playerMenu itemWithTag:32009] && [playerMenu itemWithTag:32001].hidden);
+    CHECK(![playerMenu itemWithTag:32008].enabled && [playerMenu itemWithTag:57601].enabled);
+    CHECK(![[popup itemWithTag:143].submenu itemWithTag:32815]);
+    CHECK(![[popup itemWithTag:143].submenu itemWithTag:32821]);
+    NSMenu *alphaMenu = [popup itemWithTag:147].submenu;
+    CHECK(alphaMenu.numberOfItems == 11 && ![alphaMenu itemWithTag:32222]);
+    CHECK([popup itemWithTag:390].submenu.numberOfItems == 4);
+    NSMenu *volumeMenu = [popup itemWithTag:142].submenu;
+    CHECK(invoke([volumeMenu itemWithTag:32011]) && controller.volume == 95);
+    CHECK(invoke([volumeMenu itemWithTag:32010]) && controller.volume == 100);
+    NSMenu *modes = [popup itemWithTag:150].submenu;
+    NSImage *unmarked = [modes itemWithTag:32582].image;
+    CHECK(invoke([modes itemWithTag:32582]));
+    [modes update];
+    CHECK([modes itemWithTag:32582].state && ![modes itemWithTag:32583].state);
+    CHECK([modes itemWithTag:32582].image != unmarked && ![modes itemWithTag:32582].image.isTemplate);
+    CHECK(invoke([modes itemWithTag:32583]));
+    [modes update];
+    CHECK([modes itemWithTag:32582].image == unmarked);
     CHECK(hitPoint(main, @"icon").x >= 0);
     click(main, hitPoint(main, @"playlist"));
     click(main, hitPoint(main, @"lyric"));
     click(main, hitPoint(main, @"equalizer"));
-    CHECK(host.childWindows.count == 3);
+    auto shown = [&] {
+      return int([controller windowForRole:@"playlist"].visible) + int([controller windowForRole:@"lyric"].visible) +
+             int([controller windowForRole:@"equalizer"].visible);
+    };
+    CHECK(shown() == 3);
+    SkinPanel *lyricPanel = (SkinPanel *)[controller windowForRole:@"lyric"].contentView;
+    NSPoint pinPoint = hitPoint(lyricPanel, @"ontop");
+    CHECK(pinPoint.x >= 0);
+    click(lyricPanel, pinPoint);
+    NSMenu *lyricMenu = [popup itemWithTag:143].submenu;
+    [lyricMenu update];
+    CHECK([lyricMenu itemWithTag:32819].state && lyricPanel.window.level == NSFloatingWindowLevel);
+    CHECK([lyricPanel stateForControl:@"ontop"] == 2);
+    [controller.window.delegate windowWillMiniaturize:
+      [NSNotification notificationWithName:NSWindowWillMiniaturizeNotification object:host]];
+    CHECK(shown() == 1 && lyricPanel.window.visible);
+    [controller.window.delegate windowDidDeminiaturize:
+      [NSNotification notificationWithName:NSWindowDidDeminiaturizeNotification object:host]];
+    CHECK(shown() == 3);
+    click(lyricPanel, pinPoint);
+    [lyricMenu update];
+    CHECK(![lyricMenu itemWithTag:32819].state && lyricPanel.window.level == NSNormalWindowLevel);
+    // 用一个无关窗口挡住整个播放器，观察同一进程内的真实窗口顺序。
+    auto transparentWindow = [] {
+      NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 300, 200)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+      window.alphaValue = 0;
+      window.ignoresMouseEvents = YES;
+      [window orderFront:nil];
+      return window;
+    };
+    NSWindow *optionsWindow = transparentWindow();
+    controller.settingsWindow = optionsWindow;
+    NSWindow *cover = transparentWindow();
+    auto z = [](NSWindow *window) {
+      return [[NSWindow windowNumbersWithOptions:0] indexOfObject:@(window.windowNumber)];
+    };
+    CHECK(z(cover) < z(host) && z(host) != NSNotFound);
+    click(main, {120, 10});
+    CHECK(z(host) < z(optionsWindow) && z(optionsWindow) < z(cover));
+    for (NSString *role in @[@"playlist", @"equalizer", @"lyric"]) {
+      NSWindow *child = [controller windowForRole:role];
+      CHECK(z(host) < z(child) && z(child) < z(cover) && !child.parentWindow);
+    }
+    [optionsWindow orderOut:nil];
+    [cover orderFront:nil];
+    click(main, {120, 10});
+    CHECK(!optionsWindow.visible && z([controller windowForRole:@"playlist"]) < z(cover));
+    [windowsPopup update];
+    CHECK([windowsPopup itemWithTag:32102].state && [windowsPopup itemWithTag:32101].state);
     click(main, hitPoint(main, @"minimode"));
-    CHECK(!host.childWindows.count);
+    CHECK(!shown());
     SkinPanel *miniPanel = (SkinPanel *)host.contentView;
     click(miniPanel, hitPoint(miniPanel, @"lyric"));
-    CHECK(host.childWindows.count == 1);
+    CHECK(shown() == 1);
+    [cover orderFront:nil];
+    [miniPanel.delegate panelMouseDown:miniPanel];
+    CHECK(shown() == 1 && z([controller windowForRole:@"lyric"]) < z(cover));
+    [cover orderOut:nil];
+    // 主窗带来的置顶不等于独立钉住。只有后者在最小化时保留迷你歌词。
+    NSWindow *miniLyric = [controller windowForRole:@"lyric"];
+    auto minimize = [&] {
+      [host.delegate windowWillMiniaturize:
+        [NSNotification notificationWithName:NSWindowWillMiniaturizeNotification object:host]];
+    };
+    auto restore = [&] {
+      [host.delegate windowDidDeminiaturize:
+        [NSNotification notificationWithName:NSWindowDidDeminiaturizeNotification object:host]];
+    };
+    [lyricMenu update];
+    CHECK(![lyricMenu itemWithTag:32819].state && miniLyric.level == NSFloatingWindowLevel);
+    minimize();
+    CHECK(!shown());
+    restore();
+    CHECK(miniLyric.visible && invoke([lyricMenu itemWithTag:32819]));
+    minimize();
+    CHECK(shown() == 1 && miniLyric.visible);
+    restore();
+    CHECK(invoke([lyricMenu itemWithTag:32819]) && !controller.lyricPinned);
     click(miniPanel, hitPoint(miniPanel, @"lyric"));
     click(miniPanel, hitPoint(miniPanel, @"minimode"));
-    CHECK(host.childWindows.count == 3);
+    CHECK(shown() == 3);
     for (NSString *role in @[@"playlist", @"equalizer", @"lyric"]) {
       click(main, hitPoint(main, role));
     }
-    CHECK(!host.childWindows.count);
+    CHECK(!shown());
     [host orderOut:nil];
     click(main, hitPoint(main, @"mute"));
     CHECK(controller.muted && [main stateForControl:@"mute"] == 2);
@@ -230,6 +508,92 @@ int main(int argc, char **argv) {
       CHECK(controller.volume == 100 && controller.muted);
     }
 
+    // 在真实窗口坐标上重现 TT601 的两列布局。只向指定视图传递事件。
+    if (fs::exists(root / "Skin/TT601 for 5.0.1.skn")) {
+      CHECK([controller selectSkin:@"TT601 for 5.0.1.skn"]);
+      main = (SkinPanel *)host.contentView;
+      [host orderFront:nil];
+      NSMenu *toolbarModes = [controller.playlistView.commands itemWithTitle:@"模式"].submenu;
+      CHECK([toolbarModes.identifier isEqual:@"150"] && toolbarModes.numberOfItems == 8);
+      NSArray *buttons = @[@"mode_single", @"mode_loop", @"mode_slider", @"mode_circle", @"mode_random"];
+      for (NSInteger i = 0; i < 5; ++i) {
+        CHECK(invoke([toolbarModes itemWithTag:32581 + i]));
+        NSPoint point = hitPoint(main, buttons[i]);
+        CHECK(point.x >= 0);
+        controller.requestedModes = nil;
+        click(main, point);
+        NSMenu *offered = controller.requestedModes;
+        CHECK(offered && controller.playback.mode == i && [offered itemWithTag:32581 + i].state);
+        CHECK([[offered.itemArray valueForKey:@"tag"] isEqual:[toolbarModes.itemArray valueForKey:@"tag"]]);
+      }
+      CHECK(invoke([controller.requestedModes itemWithTag:32583]) && controller.playback.mode == 2);
+      for (NSString *role in @[@"playlist", @"lyric", @"equalizer"])
+        if (![controller windowForRole:role].visible) click(main, hitPoint(main, role));
+      CHECK(shown() == 3);
+      NSWindow *list = [controller windowForRole:@"playlist"];
+      NSWindow *lyric = [controller windowForRole:@"lyric"];
+      NSWindow *eq = [controller windowForRole:@"equalizer"];
+      NSRect area = host.screen.visibleFrame;
+      [host setFrameOrigin:NSMakePoint(NSMinX(area) + 80, NSMaxY(area) - 80 - NSHeight(host.frame))];
+      [list setFrameOrigin:NSMakePoint(NSMinX(host.frame) + 17, NSMinY(host.frame) - NSHeight(list.frame) - 40)];
+      [lyric setFrameOrigin:NSMakePoint(NSMaxX(host.frame) + 60, NSMaxY(host.frame) - 200)];
+      [eq setFrameOrigin:NSMakePoint(NSMaxX(host.frame) + 85, NSMinY(lyric.frame) - 170)];
+      auto drag = [](NSWindow *window, CGFloat x, CGFloat top) {
+        SkinPanel *panel = (SkinPanel *)window.contentView;
+        NSPoint down = {120, 10};
+        if ([panel controlAt:down]) return false;
+        NSPoint end = {down.x + x - NSMinX(window.frame), down.y - top + NSMaxY(window.frame)};
+        mouse(panel, NSEventTypeLeftMouseDown, down);
+        mouse(panel, NSEventTypeLeftMouseDragged, end);
+        mouse(panel, NSEventTypeLeftMouseUp, down);
+        return true;
+      };
+      CHECK(drag(list, NSMinX(host.frame) + 3, NSMinY(host.frame) - 1));
+      CHECK(NSMaxY(list.frame) == NSMinY(host.frame) && NSMinX(list.frame) == NSMinX(host.frame));
+      CHECK(drag(lyric, NSMaxX(host.frame) + 1, NSMaxY(host.frame) - 4));
+      CHECK(NSMinX(lyric.frame) == NSMaxX(host.frame) && NSMaxY(lyric.frame) == NSMaxY(host.frame));
+      CHECK(drag(eq, NSMinX(lyric.frame) - 2, NSMinY(lyric.frame) - 10));
+      CHECK(NSMaxY(eq.frame) == NSMinY(lyric.frame) && NSMinX(eq.frame) == NSMinX(lyric.frame));
+      CHECK(checkSeams(host, list, lyric, eq));
+      // 鼠标松开后立即重建控制器，不依赖退出时的额外保存。
+      auto reopened = start();
+      CHECK(NSEqualRects(reopened.window.frame, host.frame));
+      for (NSString *role in @[@"playlist", @"lyric", @"equalizer"])
+        CHECK(NSEqualRects([reopened windowForRole:role].frame, [controller windowForRole:role].frame));
+      [reopened.window close];
+      NSRect oldList = list.frame, oldEq = eq.frame, oldLyric = lyric.frame;
+      CHECK(drag(host, NSMinX(host.frame) + 18, NSMaxY(host.frame) - 25));
+      CHECK(NSEqualRects(list.frame, NSOffsetRect(oldList, 18, -25)));
+      CHECK(NSEqualRects(eq.frame, NSOffsetRect(oldEq, 18, -25)));
+      CHECK(NSEqualRects(lyric.frame, NSOffsetRect(oldLyric, 18, -25)));
+      NSRect oldHost = host.frame;
+      CHECK(drag(list, NSMinX(host.frame) - 50, NSMinY(host.frame) - 55));
+      CHECK(NSEqualRects(oldHost, host.frame));
+      oldList = list.frame;
+      click(main, hitPoint(main, @"playlist"));
+      CHECK(drag(host, NSMinX(host.frame) - 20, NSMaxY(host.frame) + 20));
+      click(main, hitPoint(main, @"playlist"));
+      CHECK(NSEqualRects(oldList, list.frame));
+      // 断开均衡器与主窗的直接接触，改为通过歌词窗相连。
+      CHECK(drag(eq, NSMaxX(lyric.frame) - 2, NSMaxY(lyric.frame)));
+      CHECK(NSMinX(eq.frame) == NSMaxX(lyric.frame));
+      oldEq = eq.frame;
+      CHECK(drag(host, NSMinX(host.frame) + 15, NSMaxY(host.frame) - 15));
+      CHECK(NSEqualRects(eq.frame, NSOffsetRect(oldEq, 15, -15)));
+      CHECK(NSEqualRects(oldList, list.frame));
+      oldLyric = lyric.frame;
+      click(main, hitPoint(main, @"minimode"));
+      click((SkinPanel *)host.contentView, hitPoint((SkinPanel *)host.contentView, @"minimode"));
+      CHECK(host.contentView == main && NSEqualRects(oldList, list.frame) && NSEqualRects(oldLyric, lyric.frame));
+      AppearanceSettings *config = [[AppearanceSettings alloc] initWithDirectory:url(root)];
+      CHECK([config saveValues:@{@"Snap_Windows":@10} inSection:@"General"]);
+      CHECK(drag(host, NSMinX(host.frame) - 1, NSMaxY(host.frame)));
+      CHECK(NSEqualRects(oldLyric, lyric.frame) && NSMinX(lyric.frame) == NSMaxX(host.frame) + 1);
+      CHECK([config saveValues:@{@"Snap_Windows":@65546} inSection:@"General"]);
+      [host orderOut:nil];
+      for (NSString *role in @[@"playlist", @"lyric", @"equalizer"]) click(main, hitPoint(main, role));
+    }
+
     // 整条链路使用 BASS 无声设备，覆盖按键切换、计时、下一首和定位。
     const auto first = root / "测试音乐.wav";
     const auto second = root / "第二首.wav";
@@ -244,7 +608,35 @@ int main(int argc, char **argv) {
       return [NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:NO relativeToURL:nil];
     };
     NSArray *tracks = @[fileURL(first), fileURL(second)];
+    StatusControls *buttons = [[StatusControls alloc] initWithPlayback:playback];
+    auto button = [&](NSString *key) -> NSButton * {
+      for (NSView *child in buttons.subviews)
+        if ([child.identifier isEqual:key]) return (NSButton *)child;
+      return nil;
+    };
+    NSButton *prev = button(@"prev"), *toggle = button(@"toggle"), *next = button(@"next");
+    CHECK(prev.image.symbolConfiguration && next.image.symbolConfiguration && toggle.image.symbolConfiguration && !toggle.enabled);
     CHECK([playback openFiles:tracks]);
+    [buttons menuWillOpen:[NSMenu new]];
+    SkinPanel *playerPanel = (SkinPanel *)music.window.contentView;
+    [playerPanel setInfoItems:@[@"甲", @"乙"] option:65541];
+    CHECK([[playerPanel valueForKey:@"infoTimer"] timeInterval] == 5);
+    [playerPanel setInfoItems:@[@"甲", @"乙"] option:65537];
+    CHECK([[playerPanel valueForKey:@"infoTimer"] timeInterval] == 1);
+    [playerPanel setInfoItems:@[@"甲", @"乙"] option:1];
+    CHECK(![playerPanel valueForKey:@"infoTimer"]);
+    [playback update:playerPanel];
+    CHECK(playback.infoItems.count == 3 && [playback.infoItems.lastObject isEqual:@"长度：0:02"]);
+    CHECK([playback.infoItems[1] hasPrefix:@"格式：PCM"]);
+    CHECK(!prev.enabled && next.enabled && toggle.image.symbolConfiguration && [toggle.toolTip isEqual:@"暂停"]);
+    CHECK(render(buttons, @"菜单栏控制"));
+    [toggle performClick:nil];
+    CHECK([playback canPerform:@"play"] && [toggle.toolTip isEqual:@"播放"] && toggle.image);
+    [toggle performClick:nil];
+    [next performClick:nil];
+    CHECK([playback marked:1] && prev.enabled && !next.enabled);
+    [prev performClick:nil];
+    CHECK([playback marked:0] && !prev.enabled && next.enabled);
     main = (SkinPanel *)music.window.contentView;
     CHECK([main stateForControl:@"progress"] != 3 && [main stateForControl:@"stop"] != 3);
     CHECK([main stateForControl:@"prev"] == 3 && [main stateForControl:@"next"] != 3);
@@ -284,10 +676,188 @@ int main(int argc, char **argv) {
     CHECK(![playback canPerform:@"stop"] && [playback canPerform:@"play"]);
     auto playlistPanel = [&] { return (SkinPanel *)[music windowForRole:@"playlist"].contentView; };
     auto view = [&] { return (PlaylistView *)playlistPanel().subviews.firstObject; };
+    auto testList = [&](const fs::path &layout) {
+      SkinPanel *panel = playlistPanel();
+      for (NSView *v in panel.subviews.copy) [v removeFromSuperview];
+      return [[TestPlaylist alloc] initWithPanel:panel playback:playback layout:fileURL(layout)];
+    };
     CHECK([view() isKindOfClass:PlaylistView.class] && view().commands.numberOfItems == 7);
     mouse(view(), NSEventTypeLeftMouseDown, {126, 18}, 2);
     mouse(view(), NSEventTypeLeftMouseUp, {126, 18}, 2);
     CHECK([playback marked:1]);
+    NSMenu *songs = [music.window.contentView.menu itemWithTag:151].submenu;
+    [songs.delegate menuNeedsUpdate:songs];
+    [songs update];
+    CHECK(songs.numberOfItems == 2 && [songs itemAtIndex:1].state);
+    auto smallList = playback.library.active();
+    auto longList = smallList;
+    for (int i = 0; i < 55; ++i) {
+      auto track = smallList.rows[0];
+      track.title = "歌曲 " + std::to_string(i + 3);
+      track.artist = "演唱者";
+      track.album = "专辑";
+      longList.insert(longList.rows.size(), {track});
+    }
+    CHECK([playback saveList:longList]);
+    for (int index : {0, 1, 28, 55, 56}) {
+      CHECK([playback playRow:index]);
+      [songs.delegate menuNeedsUpdate:songs];
+      [songs update];
+      NSScrollView *scroll = (NSScrollView *)[songs itemAtIndex:0].view;
+      CHECK(songs.numberOfItems == 1 && [scroll isKindOfClass:NSScrollView.class]);
+      NSRect visible = scroll.documentVisibleRect;
+      NSView *document = scroll.documentView;
+      CGFloat rowHeight = NSHeight(document.bounds) / longList.rows.size();
+      if (index < 2) CHECK(NSMinY(visible) == 0);
+      if (index > 54) CHECK(NSMaxY(visible) == NSHeight(document.bounds));
+      if (index == 28) {
+        CHECK(NSMidY(visible) == (index + .5) * rowHeight);
+        CHECK(playback.infoItems.count == 6 && [playback.infoItems[2] isEqual:@"艺术家：演唱者"]);
+        [scroll.contentView scrollToPoint:NSMakePoint(0, 4 * rowHeight)];
+        mouse(document, NSEventTypeLeftMouseUp, {50, 5.5 * rowHeight});
+        CHECK([playback marked:5]);
+      }
+    }
+    // 经窗口命中和第一响应者分发，避免直接调用列表的按键方法掩盖焦点问题。
+    NSWindow *listWindow = playlistPanel().window;
+    listWindow.alphaValue = 0;
+    listWindow.ignoresMouseEvents = YES;
+    [listWindow orderFront:nil];
+    [listWindow makeFirstResponder:playlistPanel()];
+    auto sendMouse = [&](NSEventType type, NSPoint point) {
+      [listWindow sendEvent:[NSEvent mouseEventWithType:type location:[view() convertPoint:point toView:nil]
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:listWindow.windowNumber
+        context:nil eventNumber:1 clickCount:1 pressure:1]];
+    };
+    auto sendKey = [&](unsigned short code, unichar key, NSEventModifierFlags flags = 0) {
+      NSString *text = [NSString stringWithCharacters:&key length:1];
+      [listWindow sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:listWindow.windowNumber
+        context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code]];
+    };
+    auto focusRow = [&] { return playback.library.active().find(playback.library.active().caret); };
+    auto top = [&] { return [[view() valueForKey:@"top"] integerValue]; };
+    sendMouse(NSEventTypeLeftMouseDown, {126, 5});
+    sendMouse(NSEventTypeLeftMouseUp, {126, 5});
+    CHECK(listWindow.firstResponder == view() && focusRow() == 0);
+    sendKey(36, NSCarriageReturnCharacter);
+    CHECK([playback marked:0]);
+    sendKey(125, NSDownArrowFunctionKey, NSEventModifierFlagFunction);
+    CHECK(focusRow() == 1 && [playback marked:0]);
+    sendKey(76, NSEnterCharacter, NSEventModifierFlagNumericPad);
+    CHECK([playback marked:1]);
+    NSInteger page = view().capacity;
+    sendKey(121, NSPageDownFunctionKey, NSEventModifierFlagFunction);
+    CHECK(focusRow() == size_t(page + 1) && top() == 2);
+    sendKey(116, NSPageUpFunctionKey, NSEventModifierFlagFunction);
+    CHECK(focusRow() == 1 && top() == 1);
+    sendKey(126, NSUpArrowFunctionKey, NSEventModifierFlagShift);
+    CHECK(focusRow() == 0 && top() == 0 && [[view() valueForKey:@"selection"] count] == 2);
+    sendKey(119, NSEndFunctionKey);
+    sendKey(121, NSPageDownFunctionKey);
+    CHECK(focusRow() == 56 && top() == 57 - page);
+    sendKey(115, NSHomeFunctionKey);
+    sendKey(116, NSPageUpFunctionKey);
+    CHECK(focusRow() == 0 && top() == 0);
+    CGFloat x = NSWidth(view().bounds) - playlistPanel().scrollbarWidth / 2;
+    CGFloat h = NSHeight(view().bounds);
+    CHECK(playlistPanel().scrollThumbs.count == 3 && playlistPanel().scrollButtons.count == 3);
+    sendMouse(NSEventTypeLeftMouseDown, {x, 16});
+    sendMouse(NSEventTypeLeftMouseDragged, {x, h + 40});
+    sendMouse(NSEventTypeLeftMouseUp, {x, h + 40});
+    CHECK(top() == 57 - page && focusRow() == 0 && [playback marked:1]);
+    click(view(), {x, 2});
+    CHECK(top() == 56 - page);
+    click(view(), {x, 10});
+    CHECK(top() == 56 - 2 * page);
+    click(view(), {x, h - 2});
+    CHECK(top() == 57 - 2 * page);
+    [listWindow orderOut:nil];
+    CHECK([playback saveList:smallList] && [playback playRow:1]);
+    [songs.delegate menuNeedsUpdate:songs];
+    CHECK(songs.numberOfItems == 2 && [songs itemAtIndex:1].state);
+    NSMenu *control = [music.window.contentView.menu itemWithTag:141].submenu;
+    [control.delegate menuNeedsUpdate:control];
+    [control update];
+    CHECK([control itemWithTag:32000].hidden && ![control itemWithTag:32001].hidden);
+    CHECK([control itemWithTag:32003].enabled && [control itemWithTag:57602].enabled);
+    auto slide = [&](CGFloat x, CGFloat offset = 0) {
+      NSPoint start = NSMakePoint(NSMinX(view().dividerRect) + offset, 13);
+      mouse(view(), NSEventTypeLeftMouseDown, start);
+      mouse(view(), NSEventTypeLeftMouseDragged, {x, 13});
+      mouse(view(), NSEventTypeLeftMouseUp, {x, 13});
+    };
+    CHECK(NSMinX(view().dividerRect) == 55 && NSWidth(view().dividerRect) == 1);
+    CHECK(NSWidth(view().dividerHitRect) == 5 && NSMinX(view().dividerHitRect) == 53);
+    slide(97, -2);
+    CHECK(NSMinX(view().dividerRect) == 99 && [[settings history:@"SplitOnLists"] isEqual:@"99"]);
+    CHECK([playback marked:1] && [music selectSkin:@""]);
+    CHECK(NSMinX(view().dividerRect) == 99);
+    slide(-40);
+    CHECK(NSMinX(view().dividerRect) == 0);
+    CHECK(NSMinX(view().dividerHitRect) == 0 && NSWidth(view().dividerHitRect) == 5);
+    slide(1000, 4);
+    CHECK(NSMaxX(view().dividerRect) == NSWidth(view().bounds) - 24);
+    slide(77);
+    CHECK([playback marked:1] && NSMinX(view().dividerRect) == 77);
+    NSBitmapImageRep *lines = snapshot(view());
+    NSInteger xLine = lround(77 * lines.pixelsWide / NSWidth(view().bounds));
+    NSColor *lineColor = [lines colorAtX:xLine y:0];
+    CHECK(lineColor.alphaComponent == 1);
+    for (NSInteger y = 1; y < lines.pixelsHigh; ++y)
+      CHECK([[lines colorAtX:xLine y:y] isEqual:lineColor]);
+    CHECK(![[lines colorAtX:xLine - 1 y:lines.pixelsHigh - 1] isEqual:lineColor]);
+    NSMenu *catalogueMenu = contextAt(view(), {4, 4});
+    CHECK([catalogueMenu itemWithTag:32513].enabled && [catalogueMenu itemWithTag:32516].enabled);
+    NSMenu *single = contextAt(view(), {115, 4});
+    CHECK([single itemWithTag:32501].enabled && [single itemWithTag:32502].enabled);
+    CHECK(![single itemWithTag:32535].enabled && ![single itemWithTag:32525]);
+    [view() selectRange:NSMakeRange(0, 2)];
+    NSMenu *multiple = contextAt(view(), {115, 4});
+    CHECK(![multiple itemWithTag:32501] && ![multiple itemWithTag:32502].enabled);
+    CHECK([multiple itemWithTag:32531].enabled);
+    NSMenu *blank = contextAt(view(), {115, 54});
+    CHECK(blank.numberOfItems == 7 && ![[blank itemAtIndex:0].submenu itemWithTag:32524]);
+    CHECK(![[blank itemAtIndex:1].submenu itemWithTag:32535].enabled);
+    CHECK(contextAt(view(), {78, 2}) == nil);
+    // 默认皮肤的选中文字和高亮都可能是白色，用不同的覆盖色验证优先级。
+    const auto colors = root / "colors.xml";
+    std::ofstream(colors) << R"(<ttplayer><PlayList Color_Hilight="#00ff00" Color_SelText="#ff0000"
+      Color_Select="#ff00ff" Color_Duration="#0000ff"/></ttplayer>)";
+    TestPlaylist *probe = testList(colors);
+    NSColor *highlight = [NSColor colorWithSRGBRed:0 green:1 blue:0 alpha:1];
+    NSColor *selected = [NSColor colorWithSRGBRed:1 green:0 blue:0 alpha:1];
+    NSColor *duration = [NSColor colorWithSRGBRed:0 green:0 blue:1 alpha:1];
+    NSString *catalogue = @(playback.library.active().name.c_str());
+    [playback perform:@"pause"];
+    snapshot(probe);
+    CHECK([probe.colors[catalogue] isEqual:highlight] && [probe.colors[@"2."] isEqual:highlight]);
+    CHECK([probe.colors[@"00:02"] isEqual:duration]);
+    // 选中行的上下边缘和内部必须同色，两栏都不能再画渐变或焦点框。
+    auto solidRow = [&](NSInteger x) {
+      NSBitmapImageRep *rep = snapshot(probe);
+      CGFloat scale = rep.pixelsWide / NSWidth(probe.bounds);
+      NSColor *fill = [rep colorAtX:(x + 1) * scale y:2 * scale];
+      for (int y = 0; y < (probe.listFont.pointSize + 4) * scale; ++y)
+        if (![[rep colorAtX:x * scale y:y] isEqual:fill]) return false;
+      NSColor *rgb = [fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+      return rgb.redComponent > .9 && rgb.blueComponent > .9 && rgb.greenComponent < .4;
+    };
+    probe.focused = YES;
+    click(probe, {124, 18});
+    snapshot(probe);
+    CHECK([probe.colors[@"2."] isEqual:selected] && [probe.colors[catalogue] isEqual:highlight]);
+    click(probe, {124, 2});
+    CHECK(solidRow(NSMaxX(probe.dividerRect)));
+    CHECK([probe.colors[@"1."] isEqual:selected] && [probe.colors[@"2."] isEqual:highlight]);
+    click(probe, {4, 2});
+    CHECK(solidRow(0));
+    CHECK([probe.colors[catalogue] isEqual:selected] && ![probe.colors[@"1."] isEqual:selected]);
+    click(probe, {4, 35});
+    snapshot(probe);
+    CHECK([probe.colors[catalogue] isEqual:highlight] && [playback marked:1]);
+    [playback perform:@"play"];
+    CHECK([music selectSkin:@""]);
     CHECK([view() drop:tracks point:NSMakePoint(120, 1)]);
     CHECK(playback.library.active().rows.size() == 4 && [playback marked:3]);
     CHECK(render(playlistPanel(), @"列表插入"));
@@ -303,9 +873,110 @@ int main(int argc, char **argv) {
     CHECK(![playback marked:0] && [playback canPerform:@"pause"]);
     CHECK([view() drop:tracks point:NSMakePoint(5, 4)]);
     CHECK(playback.library.lists()[0].rows.size() == 6 && playback.library.active().rows.size() == 2);
-    [playback selectList:0];
+    NSMenu *otherList = contextAt(view(), {4, 4});
+    CHECK(playback.library.index() == 1 && [otherList itemWithTag:32517].enabled);
+    NSWindow *catalogueWindow = playlistPanel().window;
+    catalogueWindow.alphaValue = 0;
+    catalogueWindow.ignoresMouseEvents = YES;
+    [catalogueWindow orderFront:nil];
+    auto editor = [&]() -> NSTextView * {
+      for (NSView *child in view().subviews) {
+        if ([child.identifier isEqual:@"PlaylistName"])
+          return (NSTextView *)[(NSTextField *)child currentEditor];
+      }
+      return nil;
+    };
+    CHECK(invoke([otherList itemWithTag:32516]) && editor());
+    CHECK(editor().selectedRange.length == editor().string.length);
+    editor().string = @"保留原名";
+    editor().selectedRange = NSMakeRange(0, 0);
+    NSEvent *selectName = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+      modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:catalogueWindow.windowNumber
+      context:nil characters:@"a" charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:0];
+    CHECK([view() performKeyEquivalent:selectName] && editor().selectedRange.length == 4);
+    [editor() doCommandBySelector:@selector(cancelOperation:)];
+    CHECK(!editor() && playback.library.index() == 1 && playback.library.lists()[0].name != "保留原名");
+    NSEvent *f2 = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+      modifierFlags:NSEventModifierFlagFunction timestamp:0 windowNumber:catalogueWindow.windowNumber
+      context:nil characters:@"\uf705" charactersIgnoringModifiers:@"\uf705" isARepeat:NO keyCode:120];
+    [view() keyDown:f2];
+    CHECK(editor());
+    editor().string = @"收藏 & 练习";
+    [editor() doCommandBySelector:@selector(insertNewline:)];
+    CHECK(!editor() && playback.library.lists()[0].name == "收藏 & 练习" && playback.library.index() == 1);
+    CHECK(catalogueWindow.firstResponder == view() && [playback canPerform:@"pause"]);
+    CHECK(invoke([[view().commands itemWithTitle:@"列表"].submenu itemWithTitle:@"重命名"]) && editor());
+    editor().string = @"";
+    [editor() doCommandBySelector:@selector(insertNewline:)];
+    CHECK(!editor() && playback.library.lists()[0].name == "收藏 & 练习");
+    CHECK(invoke([otherList itemWithTag:32516]) && editor());
+    editor().string = @"默认列表";
+    [catalogueWindow makeFirstResponder:view()];
+    CHECK(!editor() && playback.library.lists()[0].name == "默认列表" && playback.library.index() == 1);
+    [catalogueWindow orderOut:nil];
+    CHECK(invoke([otherList itemWithTag:32517]) && playback.library.index() == 0);
+    NSMenu *blankList = contextAt(view(), {4, 53});
+    CHECK(![blankList itemWithTag:32514].enabled && ![blankList itemWithTag:32516].enabled);
     CHECK([playback marked:1]);
+    click(view(), {122, 35});
+    const auto caret = playback.library.active().rows[2].id;
+    CHECK(playback.library.active().caret == caret && [playback marked:1]);
+    click(view(), {4, 18});
+    CHECK(playback.library.index() == 1 && ![playback marked:1]);
+    click(view(), {4, 1});
+    CHECK(playback.library.active().caret == caret && [playback marked:1]);
+    mouse(view(), NSEventTypeLeftMouseDown, {4, 1}, 2);
+    mouse(view(), NSEventTypeLeftMouseUp, {4, 1}, 2);
+    CHECK([playback marked:2]);
+    click(view(), {4, 55});
+    CHECK(playback.library.index() == 0 && [playback marked:2]);
+    NSMenu *options = [view().commands itemWithTag:150].submenu;
+    CHECK(invoke([options itemWithTag:32587]) && playback.playFollowCursor);
+    CHECK([settings playerValue:@"PlayFollowCursor" fallback:0] == 1);
+    [view() selectRange:NSMakeRange(4, 1)];
+    CHECK([playback marked:2]);
+    [playback perform:@"prev"];
+    CHECK([playback marked:1]);
+    [playback perform:@"next"];
+    CHECK([playback marked:4]);
+    [playback perform:@"next"];
+    CHECK([playback marked:5]);
+    CHECK([playback playRow:1]);
+    [view() selectRange:NSMakeRange(4, 1)];
+    [playback selectList:1];
+    [playback selectList:0];
+    [playback perform:@"next"];
+    CHECK([playback marked:2]);
+    [view() selectRange:NSMakeRange(3, 1)];
+    [playback rememberRow:5];
+    [playback perform:@"next"];
+    CHECK([playback marked:3]);
+    [music selectMode:1];
+    [view() selectRange:NSMakeRange(0, 1)];
+    [playback seek:9600 final:YES];
+    limit = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (![playback marked:0] && limit.timeIntervalSinceNow > 0)
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+    CHECK([playback marked:0]);
+    [music selectMode:2];
+    CHECK(invoke([options itemWithTag:32587]) && !playback.playFollowCursor);
     CHECK([playback playRow:5]);
+    [playback selectList:1];
+    CHECK([music saveSession]);
+    CHECK([settings playerValue:@"ActiveList" fallback:-1] == 1);
+    CHECK([settings playerValue:@"PlayLists" fallback:-1] == 2);
+    CHECK([settings playerValue:@"Volume" fallback:-1] == music.volume);
+    CHECK([settings playerValue:@"Mute" fallback:-1] == music.muted);
+    CHECK([settings playerValue:@"PlayMode" fallback:-1] == playback.mode);
+    CHECK([settings playerValue:@"ShowElapsedTime" fallback:-1] == playback.elapsed);
+    CHECK([settings playerValue:@"PlayingTime" fallback:-1] >= 0);
+    CHECK([[settings playerString:@"PlayingFileName"] isEqual:fileURL(second).path]);
+    CHECK(!fs::exists(root / "PlayList/Index.xml"));
+    Playback *restored = [[Playback alloc] initSilent:YES];
+    [restored configure:url(root) settings:settings];
+    CHECK(restored.library.index() == 1 && ![restored marked:0]);
+    CHECK(restored.library.lists()[0].current == playback.library.lists()[0].rows[5].id);
+    [playback selectList:0];
     playback.autoSwitch = YES;
     [playback seek:9600 final:YES];
     limit = [NSDate dateWithTimeIntervalSinceNow:2];
@@ -316,7 +987,13 @@ int main(int argc, char **argv) {
     CHECK(![playback marked:0]);
     CHECK([view() drop:tracks point:NSMakePoint(130, 18)]);
     CHECK(![playback canPerform:@"pause"]);
-    CHECK([playback createList:@"后台测试"]);
+    [catalogueWindow orderFront:nil];
+    CHECK(invoke([contextAt(view(), {4, 52}) itemWithTag:32513]) && editor());
+    CHECK(playback.library.active().name == "新列表3");
+    editor().string = @"后台测试";
+    click(view(), {120, 3});
+    CHECK(!editor() && playback.library.active().name == "后台测试");
+    [catalogueWindow orderOut:nil];
     NSArray *bulk = @[tracks[0], tracks[1], tracks[0], tracks[1], tracks[0], tracks[1]];
     CHECK([playback openFiles:bulk]);
     CHECK([playback openFiles:@[tracks[0]]]);
@@ -337,14 +1014,96 @@ int main(int argc, char **argv) {
       const auto &rows = playback.library.active().rows;
       CHECK(rows.size() == 6);
       for (const auto &track : rows) CHECK(track.duration > 0 && track.path.is_absolute());
-      CHECK([playback playRow:1]);
+      size_t sample = 1;
+      for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].path.extension() == ".ogg") sample = i;
+      CHECK([playback playRow:sample]);
       [view() selectRange:NSMakeRange(2, 1)];
       CHECK(render(playlistPanel(), @"本地音乐"));
       if (fs::exists(root / "Skin/Classic.skn")) {
         CHECK([music selectSkin:@"Classic.skn"]);
         CHECK(render(playlistPanel(), @"Classic本地音乐"));
       }
+      if (fs::exists(root / "Skin/TT601 for 5.0.1.skn")) {
+        CHECK([music selectSkin:@"TT601 for 5.0.1.skn"]);
+        CHECK(render((SkinPanel *)music.window.contentView, @"TT601主面板"));
+        SkinPanel *panel = playlistPanel();
+        TestPlaylist *list = testList(root / "Skin/TT601 for 5.0.1.skn.xml");
+        CHECK([playback marked:sample] && render(panel, @"TT601播放高亮"));
+        list.focused = YES;
+        click(list, {122, 35});
+        CHECK([playback marked:sample] && render(panel, @"TT601文件选中"));
+        NSRect original = panel.window.frame;
+        NSRect expanded = original;
+        expanded.size.width += 101;
+        expanded.size.height += 93;
+        expanded.origin.y -= 93;
+        [panel.window setFrame:expanded display:NO];
+        CHECK(NSEqualRects(list.frame, panel.listBounds));
+        CHECK([playback marked:sample] && render(panel, @"TT601拉伸后选中与高亮"));
+        [panel.window setFrame:original display:NO];
+        click(list, {4, 35});
+        CHECK([playback marked:sample] && render(panel, @"TT601列表选中"));
+        click(list, {4, 65});
+        CHECK([playback marked:sample] && render(panel, @"TT601目录空白"));
+        [catalogueWindow orderFront:nil];
+        CHECK(invoke([contextAt(list, {4, 19}) itemWithTag:32516]) && editor());
+        CHECK(render(panel, @"TT601就地重命名"));
+        [editor() doCommandBySelector:@selector(cancelOperation:)];
+        [catalogueWindow orderOut:nil];
+        auto many = playback.library.active();
+        while (many.rows.size() < 145) {
+          auto song = many.rows[many.rows.size() % 6];
+          many.insert(many.rows.size(), {song});
+        }
+        CHECK([playback saveList:many]);
+        expanded = original;
+        expanded.size.height += 180;
+        [panel.window setFrame:expanded display:NO];
+        CHECK(panel.scrollThumbs.firstObject.size.height == 72);
+        click(list, {124, 6});
+        [list selectRange:NSMakeRange(104, 1)];
+        list.focused = YES;
+        CHECK(render(panel, @"TT601滚动条"));
+        music.skinScalePercent = 150;
+        CHECK(render(panel, @"TT601列表150"));
+        SkinPanel *scaled = (SkinPanel *)music.window.contentView;
+        CHECK(render(scaled, @"TT601主面板150"));
+        BOOL mutedBefore = music.muted;
+        click(scaled, hitPoint(scaled, @"mute"));
+        CHECK(music.muted != mutedBefore);
+        click(scaled, hitPoint(scaled, @"mute"));
+        music.skinScalePercent = 100;
+        CHECK(render(panel, @"TT601列表100"));
+        NSRect two = list.numbers[@"99."].rectValue, three = list.numbers[@"100."].rectValue;
+        CHECK(NSWidth(two) > 0 && NSWidth(two) == NSWidth(three) && NSMaxX(two) == NSMaxX(three));
+        [panel.window setFrame:original display:NO];
+        for (int i = 0; i < 10; ++i)
+          CHECK(([playback createList:[NSString stringWithFormat:@"滚动测试 %d", i]]));
+        [playback selectList:0];
+        CHECK(view() == list && listWindow == panel.window);
+        [listWindow orderFront:nil];
+        click(list, {6, 3});
+        sendKey(121, NSPageDownFunctionKey);
+        CHECK(playback.library.index() == size_t(list.capacity));
+        sendKey(115, NSHomeFunctionKey);
+        CHECK(playback.library.index() == 0);
+        CGFloat gripX = NSMinX(list.dividerRect) - panel.scrollbarWidth / 2;
+        sendMouse(NSEventTypeLeftMouseDown, {gripX, 15});
+        sendMouse(NSEventTypeLeftMouseDragged, {gripX, NSHeight(list.bounds)});
+        sendMouse(NSEventTypeLeftMouseUp, {gripX, NSHeight(list.bounds)});
+        CHECK([[list valueForKey:@"listTop"] integerValue] == NSInteger(playback.library.lists().size()) - list.capacity);
+        CHECK(playback.library.index() == 0);
+        [listWindow orderOut:nil];
+      }
       [playback perform:@"stop"];
+    }
+    if ([playback canPerform:@"closeFile"]) {
+      NSMenu *file = [music.window.contentView.menu itemWithTag:141].submenu;
+      [file update];
+      CHECK(invoke([file itemWithTag:57602]));
+      CHECK(![playback canPerform:@"closeFile"] && !playback.currentTrack);
+      CHECK(![settings playerString:@"PlayingFileName"].length);
     }
     [music.window close];
 

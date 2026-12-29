@@ -8,8 +8,11 @@
 
 namespace playlist {
 namespace {
-bool validId(std::string_view value) {
-  return value.size() >= 4 && value.size() <= 12 && value.find_first_not_of("0123456789") == value.npos;
+constexpr int maxSlots = 1000;
+
+fs::path slotPath(const fs::path &root, int slot) {
+  auto number = std::to_string(slot);
+  return root / (std::string(4 - number.size(), '0') + number + ".xml");
 }
 
 bool read(const fs::path &file, pugi::xml_document &doc, std::string_view tag) {
@@ -39,8 +42,11 @@ bool write(const fs::path &file, pugi::xml_document &doc) {
 bool loadList(const fs::path &path, List &list) {
   pugi::xml_document doc;
   if (!read(path, doc, "PlayList")) return false;
+  auto root = doc.document_element();
+  list.name = root.attribute("name").as_string("默认列表");
+  list.current = root.attribute("current").as_ullong();
   std::set<Id> ids;
-  for (auto row : doc.document_element().children()) {
+  for (auto row : root.children()) {
     if (row.type() != pugi::node_element) continue;
     if (std::string_view(row.name()) != "Track") return false;
     Track t;
@@ -81,76 +87,88 @@ void List::insert(size_t at, std::vector<Track> tracks) {
               std::make_move_iterator(tracks.end()));
 }
 
-Library::Library(const fs::path &data) : root_(data / "PlayList") {
+Library::Library(const fs::path &data, int scanHint, int activeSlot,
+                 const fs::path &lastFile, int subTrack) : root_(data / "PlayList") {
   try {
-    auto file = root_ / "Index.xml";
-    if (!fs::exists(file) && !fs::is_symlink(file)) {
-      newIndex_ = true;
-      if (fs::exists(root_)) {
-        std::vector<fs::path> found;
-        for (const auto &entry : fs::directory_iterator(root_)) {
-          auto name = entry.path();
-          if (name.extension() == ".xml" && validId(name.stem().string())) found.push_back(name);
-        }
-        std::sort(found.begin(), found.end());
-        for (auto &path : found) {
-          List list;
-          list.id = path.stem().string();
-          list.name = "恢复列表 " + list.id;
-          lists_.push_back(list);
-        }
+    int limit = std::clamp(scanHint, 100, maxSlots);
+    for (int slot = 0; slot < limit; ++slot) {
+      const auto file = slotPath(root_, slot);
+      if (!fs::exists(file)) continue;
+      List list;
+      if (!fs::is_regular_file(file) || !loadList(file, list)) {
+        warning = "部分列表无法读取，已跳过并保留原文件。";
+        continue;
       }
-    } else {
-      pugi::xml_document doc;
-      if (!read(file, doc, "PlayLists")) throw std::runtime_error("index");
-      auto root = doc.document_element();
-      std::set<std::string> ids;
-      for (auto n : root.children()) {
-        if (n.type() != pugi::node_element) continue;
-        List list;
-        list.id = n.attribute("id").value();
-        list.name = n.attribute("name").value();
-        if (std::string_view(n.name()) != "PlayList" || !validId(list.id) || list.name.empty() ||
-            !ids.insert(list.id).second) throw std::runtime_error("list");
-        list.current = n.attribute("current").as_ullong();
-        if (list.id == root.attribute("active").value()) active_ = lists_.size();
-        if (list.id == root.attribute("playing").value()) playing_ = lists_.size();
-        lists_.push_back(std::move(list));
-      }
+      list.id = std::to_string(nextIdentity_++);
+      list.slot = slot;
+      if (slot == activeSlot) active_ = lists_.size();
+      lists_.push_back(std::move(list));
     }
-    for (auto &list : lists_) {
-      if (!loadList(root_ / (list.id + ".xml"), list)) {
-        list.damaged = true;
-        list.current = 0;
-        list.rows.clear();
-        warning = "部分列表无法读取，已保留原文件。";
+    if (lists_.empty()) {
+      List list;
+      list.slot = freeSlot(0);
+      if (list.slot < 0) throw std::runtime_error("slots");
+      list.id = std::to_string(nextIdentity_++);
+      list.name = "默认列表";
+      lists_.push_back(std::move(list));
+    }
+    playing_ = active_;
+    if (!lastFile.empty()) {
+      // 先检查当前列表，再按目录顺序查找。重复项优先使用列表内保存的行。
+      for (size_t pass = 0; pass < lists_.size(); ++pass) {
+        size_t index = !pass ? active_ : pass <= active_ ? pass - 1 : pass;
+        auto &list = lists_[index];
+        auto matches = [&](const Track &t) { return t.path == lastFile && t.subTrack == subTrack; };
+        size_t row = list.find(list.current);
+        if (row == list.rows.size() || !matches(list.rows[row])) {
+          auto it = std::find_if(list.rows.begin(), list.rows.end(), matches);
+          if (it == list.rows.end()) continue;
+          list.current = it->id;
+        }
+        playing_ = index;
+        break;
       }
     }
   } catch (const std::exception &) {
     locked_ = true;
-    warning = "无法读取列表索引，已停止写入并保留原文件。";
-    lists_.clear();
-    active_ = playing_ = 0;
-  }
-  if (lists_.empty()) {
-    List list;
-    list.id = "0000";
-    list.name = "默认列表";
-    list.damaged = locked_;
-    lists_.push_back(std::move(list));
-    newIndex_ = true;
+    warning = "无法读取播放列表目录，已停止写入并保留原文件。";
+    if (lists_.empty()) {
+      List list;
+      list.damaged = true;
+      list.name = "默认列表";
+      lists_.push_back(std::move(list));
+    }
   }
 }
 
-std::string Library::freeId() const {
-  for (unsigned i = 0;; ++i) {
-    std::string id = std::to_string(i);
-    if (id.size() < 4) id.insert(0, 4 - id.size(), '0');
+int Library::freeSlot(int start) const {
+  for (int slot = start; slot < maxSlots; ++slot) {
     std::error_code ec;
-    auto path = root_ / (id + ".xml");
-    if (std::none_of(lists_.begin(), lists_.end(), [&](const List &l) { return l.id == id; }) &&
-        !fs::exists(path, ec) && !fs::is_symlink(path, ec)) return id;
+    auto status = fs::symlink_status(slotPath(root_, slot), ec);
+    if (status.type() == fs::file_type::not_found) return slot;
+    if (ec) break;
   }
+  return -1;
+}
+
+// 列表按槽号递增。只向前移动到空位，不覆盖无法读取的文件。
+bool Library::flush() {
+  if (locked_) return false;
+  int target = 0;
+  for (auto &list : lists_) {
+    auto file = slotPath(root_, list.slot);
+    std::error_code ec;
+    if (!fs::exists(file, ec) && (ec || !writeList(list))) return false;
+    if (target < list.slot) {
+      int slot = freeSlot(target);
+      if (slot >= 0 && slot < list.slot) {
+        if (renamex_np(file.c_str(), slotPath(root_, slot).c_str(), RENAME_EXCL)) return false;
+        list.slot = slot;
+      }
+    }
+    target = list.slot + 1;
+  }
+  return true;
 }
 
 bool Library::writeList(const List &list) {
@@ -158,6 +176,8 @@ bool Library::writeList(const List &list) {
   pugi::xml_document doc;
   auto root = doc.append_child("PlayList");
   root.append_attribute("version") = 1;
+  root.append_attribute("name") = list.name.c_str();
+  if (list.current) root.append_attribute("current") = list.current;
   std::set<Id> ids;
   for (const auto &t : list.rows) {
     if (!t.path.is_absolute() || !t.id || t.id == UINT64_MAX || !ids.insert(t.id).second)
@@ -172,88 +192,72 @@ bool Library::writeList(const List &list) {
     if (!t.album.empty()) row.append_child("Album").text() = t.album.c_str();
     if (t.duration) row.append_child("DurationMs").text() = t.duration;
   }
-  return write(root_ / (list.id + ".xml"), doc);
-}
-
-bool Library::writeIndex() {
-  if (locked_) return false;
-  pugi::xml_document doc;
-  auto root = doc.append_child("PlayLists");
-  root.append_attribute("version") = 1;
-  root.append_attribute("active") = active().id.c_str();
-  root.append_attribute("playing") = lists_[playing_].id.c_str();
-  for (const auto &l : lists_) {
-    if (newIndex_ && !l.damaged && access((root_ / (l.id + ".xml")).c_str(), F_OK) &&
-        !writeList(l)) return false;
-    auto row = root.append_child("PlayList");
-    row.append_attribute("id") = l.id.c_str();
-    row.append_attribute("name") = l.name.c_str();
-    if (l.current) row.append_attribute("current") = l.current;
-  }
-  if (!write(root_ / "Index.xml", doc)) return false;
-  newIndex_ = false;
-  return true;
+  return write(slotPath(root_, list.slot), doc);
 }
 
 bool Library::select(size_t index) {
   if (index >= lists_.size()) return false;
   active_ = index;
-  return writeIndex();
+  return true;
+}
+
+void Library::rememberRow(size_t row) {
+  auto &list = lists_[active_];
+  list.caret = row < list.rows.size() ? list.rows[row].id : 0;
 }
 
 bool Library::mark(size_t list, Id id) {
   if (list >= lists_.size() || (id && lists_[list].find(id) == lists_[list].rows.size())) return false;
   playing_ = list;
+  if (lists_[list].current == id) return true;
   lists_[list].current = id;
-  return writeIndex();
+  return writeList(lists_[list]);
 }
 
 bool Library::save(size_t index, List value) {
   if (index >= lists_.size() || value.id != lists_[index].id || lists_[index].damaged) return false;
   if (value.find(value.current) == value.rows.size()) value.current = 0;
-  bool update = newIndex_ || value.current != lists_[index].current;
+  if (value.caret && value.find(value.caret) == value.rows.size()) value.caret = 0;
+  value.slot = lists_[index].slot;
   if (!writeList(value)) return false;
   lists_[index] = std::move(value);
-  return !update || writeIndex();
+  return true;
 }
 
 bool Library::create(std::string name, std::vector<Track> rows) {
-  if (locked_ || name.empty()) return false;
+  if (name.empty() || !flush()) return false;
   List list;
-  list.id = freeId();
+  list.slot = freeSlot(lists_.back().slot + 1);
+  if (list.slot < 0) return false;
+  list.id = std::to_string(nextIdentity_++);
   list.name = std::move(name);
   list.insert(0, std::move(rows));
   if (!writeList(list)) return false;
-  auto old = active_;
   active_ = lists_.size();
   lists_.push_back(std::move(list));
-  if (writeIndex()) return true;
-  lists_.pop_back();
-  active_ = old;
-  return false;
+  return true;
 }
 
-bool Library::rename(std::string name) {
-  if (locked_ || name.empty()) return false;
-  auto &old = lists_[active_].name;
+bool Library::rename(size_t index, std::string name) {
+  if (locked_ || index >= lists_.size() || name.empty()) return false;
+  auto &old = lists_[index].name;
+  if (old == name) return true;
   old.swap(name);
-  if (writeIndex()) return true;
+  if (writeList(lists_[index])) return true;
   old.swap(name);
   return false;
 }
 
 bool Library::remove() {
   if (locked_ || lists_.size() <= 1) return false;
-  auto old = active_, playing = playing_;
-  auto list = std::move(lists_[old]);
+  const auto file = slotPath(root_, active().slot);
+  std::error_code ec;
+  if (fs::is_symlink(file, ec) || !fs::is_regular_file(file, ec) || !fs::remove(file, ec)) return false;
+  auto old = active_;
   lists_.erase(lists_.begin() + old);
   active_ = std::min(old, lists_.size() - 1);
-  playing_ = playing == old ? active_ : playing - (playing > old);
-  if (writeIndex()) return true;
-  lists_.insert(lists_.begin() + old, std::move(list));
-  active_ = old;
-  playing_ = playing;
-  return false;
+  playing_ = playing_ == old ? active_ : playing_ - (playing_ > old);
+  return flush();
 }
 
 std::vector<size_t> Shuffle::round(bool forward) {

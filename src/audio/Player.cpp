@@ -3,11 +3,22 @@
 #include <algorithm>
 #include <bass.h>
 #include <cmath>
+#include <cctype>
 
 namespace audio {
 Player::~Player() {
-  if (stream_) BASS_StreamFree(stream_);
+  close();
   if (initialized_) BASS_Free();
+}
+
+void Player::close() {
+  if (stream_) BASS_StreamFree(stream_);
+  stream_ = 0;
+  state_ = State::stopped;
+  start_ = duration_ = 0;
+  channels_ = 0;
+  title_.clear();
+  format_.clear();
 }
 
 bool Player::open(const std::filesystem::path &file) {
@@ -63,6 +74,23 @@ bool Player::open(const playlist::Track &track) {
   start_ = source.start;
   duration_ = end - start_;
   channels_ = int(info.chans);
+  switch (info.ctype) {
+    case BASS_CTYPE_STREAM_WAV_PCM: format_ = "PCM"; break;
+    case BASS_CTYPE_STREAM_WAV_FLOAT: format_ = "IEEE Float"; break;
+    case BASS_CTYPE_STREAM_MP3: format_ = "MP3"; break;
+    case BASS_CTYPE_STREAM_OGG: format_ = "Ogg Vorbis"; break;
+    case BASS_CTYPE_STREAM_AIFF: format_ = "AIFF"; break;
+    default: {
+      auto ext = (file.empty() ? std::filesystem::path(track.member) : file).extension().string();
+      format_ = ext.empty() ? "" : ext.substr(1);
+      for (auto &ch : format_) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    }
+  }
+  float kbps = 0;
+  if (info.freq && BASS_ChannelGetAttribute(stream_, BASS_ATTRIB_BITRATE, &kbps) && kbps >= 1) {
+    if (!format_.empty()) format_ += " ";
+    format_ += std::to_string(info.freq / 1000) + "kHz " + std::to_string(int(kbps)) + "K";
+  }
   state_ = State::playing;
   return true;
 }

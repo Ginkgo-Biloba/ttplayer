@@ -8,9 +8,10 @@
   fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #condition); return 1; \
 } } while (0)
 
-static NSSegmentedControl *selectorForWindow(NSWindow *window) {
-  for (NSView *child in window.contentView.subviews) {
-    if ([child isKindOfClass:NSSegmentedControl.class]) return (NSSegmentedControl *)child;
+static NSSegmentedControl *appearanceControl(NSView *view) {
+  for (NSView *child in view.subviews) {
+    if ([child.identifier isEqual:@"MacAppearance"]) return (NSSegmentedControl *)child;
+    if (auto match = appearanceControl(child)) return match;
   }
   return nil;
 }
@@ -38,7 +39,7 @@ int main(int argc, char **argv) {
     [delegate createMenu];
     CHECK(!delegate.window.visible);
     CHECK(NSApp.mainMenu.numberOfItems >= 2);
-    NSSegmentedControl *control = selectorForWindow(delegate.window);
+    NSSegmentedControl *control = appearanceControl(delegate.window.contentView);
     CHECK(control && control.selectedSegment == PlayerAppearanceSystem);
     CHECK(!fs::exists(portable / "TTPlayer.xml"));
     selectMode(control, PlayerAppearanceLight);
@@ -50,7 +51,7 @@ int main(int argc, char **argv) {
 
     PlayerDelegate *reopened = [PlayerDelegate new];
     [reopened prepareWindow:paths];
-    control = selectorForWindow(reopened.window);
+    control = appearanceControl(reopened.window.contentView);
     CHECK(control.selectedSegment == PlayerAppearanceDark);
     selectMode(control, PlayerAppearanceSystem);
     CHECK(NSApp.appearance == nil);
@@ -95,7 +96,7 @@ int main(int argc, char **argv) {
     auto standard = AppPaths::resolve(portable / "TTPlayer.app", root / "support", root / "caches");
     PlayerDelegate *normal = [PlayerDelegate new];
     [normal prepareWindow:standard];
-    selectMode(selectorForWindow(normal.window), PlayerAppearanceDark);
+    selectMode(appearanceControl(normal.window.contentView), PlayerAppearanceDark);
     CHECK(fs::is_regular_file(root / "support" / "TTPlayer" / "TTPlayer.xml"));
     CHECK([[NSData dataWithContentsOfURL:xml] isEqual:before]);
     [normal.window close];

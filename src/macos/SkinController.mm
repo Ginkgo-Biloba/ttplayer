@@ -1,4 +1,7 @@
+#import "PanelDrag.h"
+#import "PlayerMenus.h"
 #include <algorithm>
+#include <vector>
 #import "SkinController.h"
 #import "Playback.h"
 #import "PlaylistView.h"
@@ -8,6 +11,13 @@
 static NSDictionary *visibilityFields() {
   return @{@"playlist":@"PlayListVisible", @"lyric":@"LyricVisible", @"equalizer":@"EqualizerVisible"};
 }
+
+static NSDictionary<NSString *, NSString *> *layoutFields(BOOL mini) {
+  return mini ? @{@"player":@"PlayerWnd2", @"lyric":@"LyricWnd2"} :
+    @{@"player":@"PlayerWnd", @"lyric":@"LyricWnd", @"playlist":@"PlayListWnd", @"equalizer":@"EqualizerWnd"};
+}
+
+static CGFloat primaryTop() { return NSMaxY(NSScreen.screens.firstObject.frame); }
 
 @interface PlayerWindow : NSWindow
 @end
@@ -22,6 +32,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     styleMask:mask backing:NSBackingStoreBuffered defer:NO];
   window.title = title;
   window.opaque = NO;
+  window.hasShadow = NO;
   window.backgroundColor = NSColor.clearColor;
   window.releasedWhenClosed = NO;
   window.acceptsMouseMovedEvents = YES;
@@ -29,21 +40,26 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   return window;
 }
 
-@interface SkinController () <SkinPanelDelegate>
+@interface SkinController () <SkinPanelDelegate, NSWindowDelegate>
 @end
 
 @implementation SkinController {
   Playback *_playback;
   NSURL *_directory;
   NSURL *_builtin;
-  NSURL *_resources;
   AppearanceSettings *_settings;
   AppearanceSettings *_layout;
+  PlayerMenus *_menus;
   NSDictionary<NSString *, NSWindow *> *_windows;
   NSDictionary<NSString *, SkinPanel *> *_panels;
   NSMutableSet<NSString *> *_visible;
   NSInteger _mode;
   BOOL _mini, _miniLyric;
+  NSMutableDictionary<NSString *, NSNumber *> *_windowOptions;
+  NSMutableDictionary<NSString *, NSValue *> *_frames;
+  CGFloat _primaryTop;
+  NSDictionary *_scaleSource, *_scaleResult;
+  NSInteger _sourcePercent;
 }
 
 - (instancetype)initWithData:(NSURL *)data resources:(NSURL *)resources
@@ -56,13 +72,31 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
                     settings:(AppearanceSettings *)settings playback:(Playback *)playback {
   if (!(self = [super init])) return nil;
   _directory = [data URLByAppendingPathComponent:@"Skin" isDirectory:YES];
-  _resources = resources;
+  _menus = [[PlayerMenus alloc] initWithResources:resources controller:self];
   _builtin = [resources URLByAppendingPathComponent:@"Skin/Default.skn"];
   _settings = settings;
+  NSInteger scale = [settings playerValue:@"SkinScale" fallback:100];
+  // 旧版允许任意整数。仅将显示比例归到最近档位，布局仍按原始比例换算。
+  _skinScalePercent = 100;
+  if (scale >= 50 && scale <= 300) {
+    for (NSNumber *option in SkinController.skinScaleOptions)
+      if (labs(option.integerValue - scale) < labs(_skinScalePercent - scale))
+        _skinScalePercent = option.integerValue;
+  }
   _volume = std::clamp<NSInteger>([settings playerValue:@"Volume" fallback:100], 0, 100);
   _muted = [settings playerValue:@"Mute" fallback:0] != 0;
   _mode = std::clamp<NSInteger>([settings playerValue:@"PlayMode" fallback:2], 0, 4);
+  _mini = [settings playerValue:@"MiniMode" fallback:0] != 0;
   _miniLyric = [settings playerValue:@"LyricVisible2" fallback:0] != 0;
+  NSDictionary *player = [settings valuesInSection:@"Player"];
+  _windowOptions = [@{
+    @"AlphaPercent":@(std::clamp<NSInteger>([player[@"AlphaPercent"] integerValue], 0, 90)),
+    @"OpaqueWhenActive":@([player[@"OpaqueWhenActive"] boolValue]),
+    @"TopMost":@([player[@"TopMost"] boolValue]),
+    @"TopMost2":@([(player[@"TopMost2"] ?: @"1") boolValue]),
+    @"LyricTopMost":@([player[@"LyricTopMost"] boolValue]),
+    @"LyricTopMost2":@([player[@"LyricTopMost2"] boolValue])
+  } mutableCopy];
   _playback = playback;
   [_playback configure:data settings:settings];
   _playback.elapsed = [settings playerValue:@"ShowElapsedTime" fallback:1] != 0;
@@ -70,35 +104,313 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   _playback.refresh = ^{ [weakSelf updatePlayback]; };
   _visible = [NSMutableSet new];
   _window = createWindow(@"千千静听", YES);
+  _window.delegate = self;
   _playback.window = _window;
   _windows = @{@"playlist":createWindow(@"播放列表", NO),
                @"lyric":createWindow(@"歌词", NO),
                @"equalizer":createWindow(@"均衡器", NO)};
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  for (NSWindow *window in [_windows.allValues arrayByAddingObject:_window]) {
+    [center addObserver:self selector:@selector(activationChanged:) name:NSWindowDidBecomeKeyNotification object:window];
+    [center addObserver:self selector:@selector(activationChanged:) name:NSWindowDidResignKeyNotification object:window];
+  }
+  [center addObserver:self selector:@selector(activationChanged:) name:NSApplicationDidBecomeActiveNotification object:NSApp];
+  [center addObserver:self selector:@selector(activationChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
+  [self applyOpacityForKeyWindow:nil];
   if (![self applySkin:settings.skin] && ![self applySkin:@""]) return nil;
-  [_window center];
-  [self positionWindows];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screensChanged:)
+    name:NSApplicationDidChangeScreenParametersNotification object:NSApp];
   return self;
 }
 
 - (NSWindow *)windowForRole:(NSString *)role { return _windows[role]; }
+
+- (NSInteger)windowOption:(NSString *)key { return _windowOptions[key].integerValue; }
+
+- (NSString *)activeTopMostKey { return _mini ? @"TopMost2" : @"TopMost"; }
+
+- (NSString *)activeLyricTopMostKey { return _mini ? @"LyricTopMost2" : @"LyricTopMost"; }
+
+- (BOOL)lyricPinned { return [self windowOption:self.activeLyricTopMostKey]; }
+
+- (void)setSettingsWindow:(NSWindow *)window {
+  _settingsWindow = window;
+  window.level = _window.level;
+}
+
+- (void)applyWindowLevels {
+  BOOL top = [self windowOption:self.activeTopMostKey];
+  NSWindowLevel level = top ? NSFloatingWindowLevel : NSNormalWindowLevel;
+  NSWindow *lyric = _windows[@"lyric"];
+  NSMutableArray *targets = [_windows.allValues mutableCopy];
+  [targets addObject:_window];
+  if (_settingsWindow) [targets addObject:_settingsWindow];
+  // 按原先从后到前的顺序换层，隐藏窗口也同步层级，不主动显示或激活。
+  for (NSWindow *window in NSApp.orderedWindows) {
+    if (![targets containsObject:window]) continue;
+    [targets removeObject:window];
+    [targets insertObject:window atIndex:0];
+  }
+  for (NSWindow *window in targets) {
+    NSWindowLevel wanted = window == lyric && self.lyricPinned ? NSFloatingWindowLevel : level;
+    if (window.level != wanted) window.level = wanted;
+  }
+  // 钉子表示歌词自己的选择。主窗带着歌词一起置顶时不改写这个选择。
+  [_panels[@"lyric"] setControl:@"ontop" enabled:YES checked:[self windowOption:@"LyricTopMost"]];
+}
+
+- (void)applyOpacityForKeyWindow:(NSWindow *)key {
+  BOOL active = key && (key == _window || [_windows.allValues containsObject:key]);
+  CGFloat alpha = active && [self windowOption:@"OpaqueWhenActive"]
+    ? 1 : (100 - [self windowOption:@"AlphaPercent"]) / 100.;
+  _window.alphaValue = alpha;
+  for (NSWindow *child in _windows.allValues) child.alphaValue = alpha;
+}
+
+- (void)activationChanged:(NSNotification *)note {
+  if (![self windowOption:@"OpaqueWhenActive"] || ![self windowOption:@"AlphaPercent"]) return;
+  if ([note.name isEqual:NSWindowDidBecomeKeyNotification]) [self applyOpacityForKeyWindow:note.object];
+  else if ([note.name isEqual:NSApplicationDidBecomeActiveNotification]) [self applyOpacityForKeyWindow:NSApp.keyWindow];
+  else [self applyOpacityForKeyWindow:nil];
+}
+
+- (void)setWindowOption:(NSString *)key value:(NSInteger)value {
+  if (!_windowOptions[key]) return;
+  BOOL alpha = [key isEqual:@"AlphaPercent"];
+  value = alpha ? std::clamp<NSInteger>(value, 0, 90) : value != 0;
+  if (value == [self windowOption:key]) return;
+  if ([_settings savePlayerValues:@{key:@(value)}]) {
+    _windowOptions[key] = @(value);
+    if (alpha || [key isEqual:@"OpaqueWhenActive"]) {
+      [self applyOpacityForKeyWindow:NSApp.isActive ? NSApp.keyWindow : nil];
+    } else {
+      [self applyWindowLevels];
+      if (_window.miniaturized) [self updateWindows];
+    }
+  } else [self warnIfNeeded:_settings];
+  if (_windowOptionsChanged) _windowOptionsChanged();
+}
 
 - (void)show {
   [_window makeKeyAndOrderFront:nil];
   [self updateWindows];
 }
 
-- (void)positionWindows {
-  NSRect main = _window.frame;
-  for (NSString *role in _windows) {
-    SkinPanel *panel = _panels[role];
-    if (!panel) continue;
-    NSPoint offset = panel.offset;
-    NSSize size = panel.frame.size;
-    NSRect frame = NSMakeRect(NSMinX(main) + offset.x, NSMaxY(main) - offset.y - size.height,
-                              size.width, size.height);
-    [_windows[role] setFrame:frame display:NO];
+- (void)captureFrames {
+  NSDictionary *fields = layoutFields(_mini);
+  _frames[fields[@"player"]] = [NSValue valueWithRect:_window.frame];
+  for (NSString *role in self.panelRoles)
+    if (_panels[role]) _frames[fields[role]] = [NSValue valueWithRect:_windows[role].frame];
+}
+
+- (NSMutableDictionary *)layoutValues {
+  [self captureFrames];
+  CGFloat top = _primaryTop;
+  NSMutableDictionary *values = [@{@"LayoutScale":@(_skinScalePercent)} mutableCopy];
+  for (BOOL mini : {NO, YES}) {
+    for (NSString *key in layoutFields(mini).allValues)
+      values[key] = panelLayout::encode(_frames[key].rectValue, top);
+  }
+  for (NSString *role in visibilityFields()) values[visibilityFields()[role]] = @([_visible containsObject:role]);
+  return values;
+}
+
+- (void)finishPanelDrag {
+  NSMutableDictionary *values = [self layoutValues];
+  if (![_layout savePlayerValues:values]) [self warnIfNeeded:_layout];
+  // 启动回退只更新实际使用的内置皮肤，不把外置皮肤的全局坐标覆盖掉。
+  if ([_settings.skin isEqual:_selectedName]) {
+    values[@"MiniMode"] = @(_mini);
+  } else {
+    values = [NSMutableDictionary new];
+  }
+  values[@"SkinScale"] = @(_skinScalePercent);
+  if (![_settings savePlayerValues:values]) [self warnIfNeeded:_settings];
+}
+
+- (BOOL)saveSession {
+  NSMutableDictionary *layout = [self layoutValues];
+  BOOL saved = [_layout savePlayerValues:layout];
+  NSMutableDictionary *values = [@{@"Volume":@(_volume), @"Mute":@(_muted),
+    @"LyricVisible2":@(_miniLyric), @"SkinScale":@(_skinScalePercent)} mutableCopy];
+  if ([_settings.skin isEqual:_selectedName]) {
+    [values addEntriesFromDictionary:layout];
+    values[@"MiniMode"] = @(_mini);
+  }
+  return [_playback saveSession:values] && saved;
+}
+
+- (NSArray<NSString *> *)panelRoles {
+  return _mini ? @[@"lyric"] : @[@"lyric", @"playlist", @"equalizer"];
+}
+
+- (PanelDrag *)beginDrag:(SkinPanel *)panel at:(NSPoint)point edges:(unsigned)edges {
+  NSMutableArray *windows = [NSMutableArray arrayWithObject:_window];
+  for (NSString *role in self.panelRoles)
+    if (_panels[role]) [windows addObject:_windows[role]];
+  NSInteger option = _settings.snapOption;
+  return [[PanelDrag alloc] initWithSource:panel.window anchor:point windows:windows
+                                 distance:(option & 0x10000) ? option & 0xffff : 0
+                                    edges:edges minimum:panel.scaledMinimumSize];
+}
+
+- (void)scaleLayoutsFrom:(NSInteger)percent {
+  CGFloat ratio = CGFloat(_skinScalePercent) / percent;
+  for (SkinPanel *panel in _panels.allValues) panel.skinScale = _skinScalePercent / 100.;
+  if (percent == _skinScalePercent) return;
+  for (BOOL mini : {NO, YES}) {
+    NSDictionary *fields = layoutFields(mini);
+    NSMutableArray<NSString *> *keys = [NSMutableArray new];
+    std::vector<NSRect> rects;
+    std::vector<NSSize> sizes;
+    for (NSString *role in @[@"player", @"lyric", @"playlist", @"equalizer"]) {
+      NSString *key = fields[role];
+      if (!key || !_frames[key]) continue;
+      SkinPanel *panel = _panels[mini ? ([role isEqual:@"player"] ? @"mini" : @"miniLyric") : role];
+      if (!panel) continue;
+      NSRect rect = _frames[key].rectValue;
+      NSSize size = panel.scaledPanelSize, minimum = panel.scaledMinimumSize;
+      if (minimum.width) {
+        size.width = MAX(minimum.width, round(NSWidth(rect) * ratio));
+        if (!mini) size.height = MAX(minimum.height, round(NSHeight(rect) * ratio));
+      }
+      [keys addObject:key];
+      rects.push_back(rect);
+      sizes.push_back(size);
+    }
+    panelLayout::rescale(rects, sizes, ratio);
+    for (size_t i = 0; i < rects.size(); ++i) _frames[keys[i]] = [NSValue valueWithRect:rects[i]];
   }
 }
+
++ (NSArray<NSNumber *> *)skinScaleOptions {
+  return @[@100, @125, @150, @175, @200, @250];
+}
+
+- (void)setSkinScalePercent:(NSInteger)percent {
+  if (percent == _skinScalePercent || ![SkinController.skinScaleOptions containsObject:@(percent)]) return;
+  [self captureFrames];
+  // 连续试调从同一份布局计算，避免反复舍入改变用户拉伸过的宽高。
+  if (![_scaleResult isEqual:_frames]) {
+    _scaleSource = _frames.copy;
+    _sourcePercent = _skinScalePercent;
+  }
+  _frames = _scaleSource.mutableCopy;
+  _skinScalePercent = percent;
+  [self scaleLayoutsFrom:_sourcePercent];
+  [self recoverLayouts];
+  [self positionWindows];
+  [self finishPanelDrag];
+  _scaleResult = _frames.copy;
+}
+
+- (void)recoverLayouts {
+  std::vector<NSRect> areas;
+  for (NSScreen *screen in NSScreen.screens)
+    if (!NSIsEmptyRect(screen.visibleFrame)) areas.push_back(screen.visibleFrame);
+  NSInteger option = _settings.snapOption;
+  // 普通与迷你共用 AppKit 窗口，分别恢复两份布局。
+  for (BOOL mini : {NO, YES}) {
+    SkinPanel *main = _panels[mini ? @"mini" : @"player"];
+    if (!main) continue;
+    NSDictionary *fields = layoutFields(mini);
+    NSMutableArray<NSString *> *keys = [NSMutableArray new];
+    std::vector<NSRect> rects;
+    for (NSString *role in @[@"player", @"lyric", @"playlist", @"equalizer"]) {
+      BOOL player = [role isEqual:@"player"];
+      SkinPanel *panel = player ? main : _panels[mini && [role isEqual:@"lyric"] ? @"miniLyric" : role];
+      NSString *key = fields[role];
+      if (!key || !panel) continue;
+      NSRect saved = _frames[key].rectValue;
+      NSSize size = panel.scaledPanelSize;
+      NSPoint topLeft;
+      if (!NSIsEmptyRect(saved)) {
+        topLeft = NSMakePoint(NSMinX(saved), NSMaxY(saved));
+      } else if (player) {
+        NSRect base = mini ? _frames[@"PlayerWnd"].rectValue : _window.frame;
+        topLeft = NSMakePoint(NSMinX(base), NSMaxY(base));
+      } else {
+        NSRect base = rects.front();
+        NSPoint offset = mini ? NSMakePoint(NSWidth(base), 0) :
+          NSMakePoint(round(panel.offset.x * panel.skinScale), round(panel.offset.y * panel.skinScale));
+        topLeft = NSMakePoint(NSMinX(base) + offset.x, NSMaxY(base) - offset.y);
+        for (NSRect other : rects)
+          if (topLeft.x == NSMinX(other) && topLeft.y == NSMaxY(other)) topLeft.y = NSMinY(other);
+      }
+      NSSize minimum = panel.scaledMinimumSize;
+      if (minimum.width > 0) {
+        if (!NSIsEmptyRect(saved)) size = saved.size;
+        if (mini) size.height = minimum.height;
+        NSRect proposed = NSMakeRect(topLeft.x, topLeft.y - size.height, size.width, size.height);
+        size = panelLayout::restoredSize(proposed, minimum, areas);
+      }
+      rects.push_back(NSMakeRect(round(topLeft.x), round(topLeft.y) - size.height, size.width, size.height));
+      [keys addObject:key];
+    }
+    panelLayout::recover(rects, areas, (option & 0x10000) ? option & 0xffff : 0);
+    for (size_t i = 0; i < rects.size(); ++i) _frames[keys[i]] = [NSValue valueWithRect:rects[i]];
+  }
+}
+
+- (void)positionWindows {
+  NSDictionary *fields = layoutFields(_mini);
+  [_window setFrame:_frames[fields[@"player"]].rectValue display:NO];
+  for (NSString *role in self.panelRoles) {
+    if (!_panels[role]) continue;
+    NSWindow *window = _windows[role];
+    SkinPanel *panel = _panels[_mini ? @"miniLyric" : role];
+    BOOL switching = window.contentView != panel;
+    if (switching) window.contentView = nil;
+    NSRect target = _frames[fields[role]].rectValue;
+    BOOL sameSize = NSEqualSizes(panel.frame.size, target.size);
+    [window setFrame:target display:NO];
+    if (switching) window.contentView = panel;
+    // 窗口已占满屏幕时，比例变了但外框可能不变，AppKit 不会触发尺寸回调。
+    if (sameSize && panel.minimumPanelSize.width) [panel setFrameSize:target.size];
+  }
+}
+
+- (void)screensChanged:(NSNotification *)note {
+  if (!NSScreen.screens.count) return;
+  // 系统可能已经逐窗搬动过。按主屏左上角还原最近一次完整布局。
+  CGFloat top = primaryTop();
+  if (top != _primaryTop) {
+    for (NSString *key in _frames.allKeys)
+      _frames[key] = [NSValue valueWithRect:NSOffsetRect(_frames[key].rectValue, 0, top - _primaryTop)];
+    _primaryTop = top;
+  }
+  [self recoverLayouts];
+  [self positionWindows];
+}
+
+- (void)panelMouseDown:(SkinPanel *)panel {
+  if (panel.window != _window || !_window.visible || _window.miniaturized) return;
+  // 前后顺序与几何吸附独立。只调整已显示的窗口，不建立父子关系或转移键盘焦点。
+  [_window orderFront:nil];
+  for (NSString *role in self.panelRoles) {
+    NSWindow *child = _windows[role];
+    if (!child.visible || child.miniaturized) continue;
+    if (child.level == _window.level)
+      [child orderWindow:NSWindowBelow relativeTo:_window.windowNumber];
+    else [child orderFront:nil];
+  }
+  NSWindow *settings = self.settingsWindow;
+  if (settings.visible && !settings.miniaturized)
+    [settings orderWindow:NSWindowBelow relativeTo:_window.windowNumber];
+}
+
+- (void)hidePanels {
+  for (NSWindow *child in _windows.allValues) [child orderOut:nil];
+}
+
+- (void)windowWillMiniaturize:(NSNotification *)note {
+  for (NSString *role in _windows) {
+    if ([role isEqual:@"lyric"] && self.lyricPinned) continue;
+    [_windows[role] orderOut:nil];
+  }
+}
+- (void)windowDidDeminiaturize:(NSNotification *)note { [self updateWindows]; }
+- (void)windowWillClose:(NSNotification *)note { [self hidePanels]; }
 
 - (void)updateWindows {
   for (NSString *role in @[@"equalizer", @"playlist", @"lyric"]) {
@@ -106,31 +418,10 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     BOOL visible = _mini ? _miniLyric && [role isEqual:@"lyric"] : [_visible containsObject:role];
     [_panels[_mini ? @"mini" : @"player"] setControl:role enabled:_panels[role] != nil &&
       (!_mini || [role isEqual:@"lyric"]) checked:visible];
-    if (_window.visible && visible && !child.parentWindow) {
-      NSRect frame = child.frame;
-      NSPoint offset = _panels[role].offset;
-      frame.origin.x = NSMinX(_window.frame) + offset.x;
-      frame.origin.y = NSMaxY(_window.frame) - offset.y - frame.size.height;
-      if (_mini) frame.origin = NSMakePoint(NSMaxX(_window.frame), NSMaxY(_window.frame) - NSHeight(frame));
-      // 部分皮肤把两个窗口指定到相同起点，避免后打开的完全挡住前一个。
-      for (NSWindow *other in _window.childWindows) {
-        if (NSEqualPoints(NSMakePoint(NSMinX(frame), NSMaxY(frame)),
-                          NSMakePoint(NSMinX(other.frame), NSMaxY(other.frame)))) {
-          frame.origin.y = NSMinY(other.frame) - frame.size.height;
-        }
-      }
-      NSRect screen = _window.screen.visibleFrame;
-      if (!NSIsEmptyRect(screen)) {
-        frame.origin.x = MAX(NSMinX(screen), MIN(frame.origin.x, NSMaxX(screen) - frame.size.width));
-        frame.origin.y = MAX(NSMinY(screen), MIN(frame.origin.y, NSMaxY(screen) - frame.size.height));
-        [child setFrame:frame display:NO];
-      }
-      [_window addChildWindow:child ordered:NSWindowAbove];
-      [child orderFront:nil];
-    } else if (!visible && child.parentWindow) {
-      [_window removeChildWindow:child];
-      [child orderOut:nil];
-    }
+    BOOL canShow = _window.miniaturized ? (self.lyricPinned && [role isEqual:@"lyric"]) : _window.visible;
+    if (visible && _panels[role] && canShow) {
+      if (!child.visible) [child orderFront:nil];
+    } else if (child.visible) [child orderOut:nil];
   }
 }
 
@@ -154,44 +445,81 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 - (void)installPanel {
   SkinPanel *panel = _panels[_mini ? @"mini" : @"player"];
   NSRect old = _window.frame;
-  NSSize size = panel.frame.size;
+  NSSize size = panel.scaledPanelSize;
   _window.contentView = nil;
   [_window setFrame:NSMakeRect(old.origin.x, NSMaxY(old) - size.height, size.width, size.height)
             display:NO];
   _window.contentView = panel;
   [_window makeFirstResponder:panel];
   [_window invalidateShadow];
-  for (NSWindow *child in _window.childWindows) {
-    if ([_windows.allValues containsObject:child]) {
-      [_window removeChildWindow:child];
-      [child orderOut:nil];
-    }
-  }
+  if (!_frames[@"PlayerWnd"] && !_window.visible) [_window center];
+  [self recoverLayouts];
   [self positionWindows];
+  [self applyWindowLevels];
   [self refreshControls];
   [self updateWindows];
 }
 
-- (BOOL)applySkin:(NSString *)name {
+- (Playback *)playback { return _playback; }
+
+- (PlaylistView *)playlistView {
+  for (NSView *view in _panels[@"playlist"].subviews)
+    if ([view isKindOfClass:PlaylistView.class]) return (PlaylistView *)view;
+  return nil;
+}
+
+- (NSDictionary *)loadSkin:(NSString *)name {
   NSURL *url = _builtin;
   if (name.length) {
     if (![name.lastPathComponent isEqual:name] || ![name.pathExtension.lowercaseString isEqual:@"skn"])
-      return NO;
+      return nil;
     url = [_directory URLByAppendingPathComponent:name];
   }
-  if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) return NO;
-  auto panels = [SkinPanel panelsWithPackage:url];
-  if (!panels) return NO;
-  _panels = panels;
-  _selectedName = [name copy];
+  if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) return nil;
+  return [SkinPanel panelsWithPackage:url];
+}
+
+- (SkinPanel *)previewSkin:(NSString *)name {
+  return [self loadSkin:name][@"player"];
+}
+
+- (BOOL)applySkin:(NSString *)name {
+  if (name.length && (![name.lastPathComponent isEqual:name] || ![name.pathExtension.lowercaseString isEqual:@"skn"]))
+    return NO;
   NSString *file = name.length ? [name stringByAppendingString:@".xml"] : @"Default.xml";
-  _layout = [[AppearanceSettings alloc] initWithFile:[_directory URLByAppendingPathComponent:file]];
+  AppearanceSettings *layout = [[AppearanceSettings alloc] initWithFile:[_directory URLByAppendingPathComponent:file]];
+  NSDictionary *profile = [layout valuesInSection:@"Player"];
+  NSDictionary *global = !_panels && [name isEqual:_settings.skin] ? [_settings valuesInSection:@"Player"] : nil;
+  NSMutableDictionary *frames = [NSMutableDictionary new];
+  CGFloat top = primaryTop();
+  for (BOOL mini : {NO, YES}) {
+    NSDictionary *fields = layoutFields(mini);
+    for (NSString *role in fields) {
+      NSString *key = fields[role];
+      NSRect rect = panelLayout::decode(global[key], top);
+      if (NSIsEmptyRect(rect)) rect = panelLayout::decode(profile[key], top);
+      if (NSIsEmptyRect(rect)) continue;
+      frames[key] = [NSValue valueWithRect:rect];
+    }
+  }
+  auto panels = [self loadSkin:name];
+  if (!panels) return NO;
+  if (_panels && ![_layout savePlayerValues:[self layoutValues]]) [self warnIfNeeded:_layout];
+  _primaryTop = top;
+  _frames = frames;
+  _panels = panels;
+  _scaleSource = _scaleResult = nil;
+  NSInteger savedScale = [(global[@"LayoutScale"] ?: profile[@"LayoutScale"]) integerValue];
+  [self scaleLayoutsFrom:savedScale >= 50 && savedScale <= 300 ? savedScale : 100];
+  _selectedName = [name copy];
+  _layout = layout;
   _mini = _mini && panels[@"mini"];
   [_visible removeAllObjects];
+  NSMenu *context = [self popupForResource:138];
   for (NSString *role in _panels) {
     SkinPanel *panel = _panels[role];
     panel.delegate = self;
-    panel.menu = [self contextMenu];
+    panel.menu = context;
     if ([role isEqual:@"playlist"]) {
       (void)[[PlaylistView alloc] initWithPanel:panel playback:_playback
                                   layout:[_directory URLByAppendingPathComponent:file]];
@@ -207,14 +535,14 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
       };
     }
     if (_windows[role]) {
-      [_windows[role] setContentSize:panel.frame.size];
+      _windows[role].contentView = nil;
+      [_windows[role] setContentSize:panel.scaledPanelSize];
       _windows[role].contentView = panel;
       [_windows[role] invalidateShadow];
-      if ([_layout playerValue:visibilityFields()[role] fallback:0]) [_visible addObject:role];
+      NSString *key = visibilityFields()[role];
+      if ([(profile[key] ?: global[key]) boolValue]) [_visible addObject:role];
     }
   }
-  [_panels[@"lyric"] setControl:@"ontop" enabled:YES
-                       checked:_windows[@"lyric"].level == NSFloatingWindowLevel];
   [self installPanel];
   return YES;
 }
@@ -265,21 +593,22 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
       if (panel == _panels[role]) [self toggleWindow:role];
     }
   } else if ([control isEqual:@"ontop"]) {
-    NSWindow *window = _windows[@"lyric"];
-    BOOL top = window.level != NSFloatingWindowLevel;
-    window.level = top ? NSFloatingWindowLevel : NSNormalWindowLevel;
-    [panel setControl:control enabled:YES checked:top];
-  } else if ([control isEqual:@"icon"]) {
+    if (panel == _panels[_mini ? @"miniLyric" : @"lyric"])
+      [self setWindowOption:self.activeLyricTopMostKey value:!self.lyricPinned];
+  } else if ([control isEqual:@"icon"] || [control hasPrefix:@"mode_"]) {
+    NSMenu *menu = [control isEqual:@"icon"] ? panel.menu : [self popupForResource:150];
     NSRect rect = [panel frameForControl:control];
-    [panel.menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(rect), NSMaxY(rect))
-                                 inView:panel];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(rect), NSMaxY(rect))
+                           inView:panel];
   } else if ([control isEqual:@"exit"]) {
     [NSApp terminate:nil];
   } else if ([control isEqual:@"minimize"]) {
     [_window miniaturize:nil];
   } else if ([control isEqual:@"minimode"] && _panels[@"mini"]) {
+    [self captureFrames];
     _mini = !_mini;
     [self installPanel];
+    [self finishPanelDrag];
   } else if ([control isEqual:@"set"]) {
     [NSApp sendAction:NSSelectorFromString(@"showSettings:") to:NSApp.delegate from:panel];
   } else if ([control isEqual:@"mute"]) {
@@ -291,8 +620,6 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     _playback.elapsed = !_playback.elapsed;
     [_settings savePlayerValue:_playback.elapsed field:@"ShowElapsedTime"];
     [self updatePlayback];
-  } else if ([control hasPrefix:@"mode_"]) {
-    [self selectMode:(_mode + 1) % 5];
   } else {
     [_playback perform:control];
   }
@@ -305,6 +632,13 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   [self warnIfNeeded:_settings];
 }
 
+- (void)changeVolumeBy:(NSInteger)change {
+  _volume = std::clamp<NSInteger>(_volume + change, 0, 100);
+  [self refreshControls];
+  [_settings savePlayerValue:_volume field:@"Volume"];
+  [self warnIfNeeded:_settings];
+}
+
 - (void)command:(NSMenuItem *)item {
   if ([item.representedObject isKindOfClass:NSNumber.class])
     [self selectMode:[item.representedObject integerValue]];
@@ -313,21 +647,25 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
   if (item.action != @selector(command:)) return YES;
+  return [self validatePlayerCommand:item];
+}
+
+- (BOOL)validatePlayerCommand:(NSMenuItem *)item {
   id role = item.representedObject;
   if ([role isKindOfClass:NSNumber.class]) {
-    item.state = [role integerValue] == _mode;
+    [_menus setItem:item checked:[role integerValue] == _mode];
   } else if ([role isEqual:@"mute"]) {
-    item.state = _muted;
+    [_menus setItem:item checked:_muted];
   } else if ([@[@"open", @"folder", @"add", @"play", @"pause", @"stop", @"prev", @"next"] containsObject:role]) {
     return [_playback canPerform:role];
   } else if ([role isEqual:@"exit"] || [role isEqual:@"set"]) {
     return YES;
   } else if ([role isEqual:@"minimode"]) {
-    item.state = _mini;
+    [_menus setItem:item checked:_mini];
     return _panels[@"mini"] != nil;
   } else {
     BOOL enabled = _panels[role] != nil && (!_mini || [role isEqual:@"lyric"]);
-    item.state = enabled && (_mini ? _miniLyric : [_visible containsObject:role]);
+    [_menus setItem:item checked:enabled && (_mini ? _miniLyric : [_visible containsObject:role])];
     return enabled;
   }
   return YES;
@@ -337,7 +675,8 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   NSMenuItem *item = [menu addItemWithTitle:title action:@selector(command:) keyEquivalent:@""];
   item.target = self;
   item.representedObject = command;
-  item.image = TTMenuIcon(_resources, icon);
+  item.tag = icon;
+  [_menus decorate:item];
 }
 
 - (void)addWindowCommands:(NSMenu *)menu {
@@ -369,20 +708,15 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   return menu;
 }
 
-- (NSMenu *)contextMenu {
-  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"千千静听"];
-  [menu addItemWithTitle:@"播放" action:nil keyEquivalent:@""].submenu = [self playbackMenu];
-  [menu addItemWithTitle:@"皮肤" action:nil keyEquivalent:@""].submenu = [self skinMenu];
-  [menu addItem:NSMenuItem.separatorItem];
-  [self addWindowCommands:menu];
-  [self addCommand:@"set" title:@"设置…" icon:0xe140 menu:menu];
-  [self addCommand:@"exit" title:@"退出千千静听" icon:0xe141 menu:menu];
-  return menu;
+- (NSMenu *)popupForResource:(NSInteger)resource {
+  return [_menus menu:resource];
 }
 
 - (BOOL)selectSkin:(NSString *)name {
   if (![self applySkin:name]) return NO;
-  [_settings saveSkin:name];
+  NSMutableDictionary *values = [self layoutValues];
+  values[@"MiniMode"] = @(_mini);
+  [_settings saveSkin:name playerValues:values];
   return YES;
 }
 

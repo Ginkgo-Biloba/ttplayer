@@ -1,6 +1,8 @@
 """仅从固定版本的简体发行包读取 PE 资源，不运行 Windows 程序。"""
 
 import hashlib
+import json
+import re
 from pathlib import Path
 import struct
 
@@ -79,3 +81,97 @@ for i in range(count):
   directory += entry[:12] + struct.pack("<I", 6 + count * 16 + len(pixels))
   pixels += exe[3, struct.unpack_from("<H", entry, 12)[0]]
 (icons / "TTPlayer.ico").write_bytes(directory + pixels)
+
+
+# 从简体 RT_MENU 取标题、层次和命令号。Windows 助记键由 AppKit 接管。
+def menu_items(resource):
+  data = dll[4, resource]
+  offset = 4
+
+  def word():
+    nonlocal offset
+    value = struct.unpack_from("<H", data, offset)[0]
+    offset += 2
+    return value
+
+  def read():
+    items = []
+    while True:
+      flags = word()
+      popup = flags & 16
+      command = -1 if popup else word()
+      start = offset
+      while word():
+        pass
+      text = data[start:offset-2].decode("utf-16-le").split("\t")[0]
+      text = re.sub(r"\(&?[a-zA-Z0-9]\)|&", "", text).strip().replace("...", "…").replace(" -> ", " → ")
+      item = [command, text]
+      if popup:
+        item.append(read())
+      items.append(item)
+      if flags & 128:
+        return items
+  return read()
+
+
+def string_item(command):
+  data = dll[6, command // 16 + 1]
+  for _ in range(command % 16 + 1):
+    end = 2 + 2 * struct.unpack_from("<H", data)[0]
+    value = data[2:end].decode("utf-16-le")
+    data = data[end:]
+  return value
+
+
+def offline(items):
+  result = []
+  for item in items:
+    command = item[0]
+    if command in excluded:
+      continue
+    if not command and (not result or not result[-1][0]):
+      continue
+    if len(item) == 3:
+      item[2] = offline(item[2])
+    result.append(item)
+  if result and not result[-1][0]:
+    result.pop()
+  return result
+
+
+# 主菜单按 Sonic 的普通窗口模式裁剪，编辑态、全屏态以后单独装配。
+excluded = {32222, 157, 148, 32104, 32588, 32009, 32815, 32821, 2145, 32525, 32524, 32506, 32747, 32977}
+menus = {139: offline(menu_items(139))}
+for key in (138, 141, 142, 143, 144, 145, 146, 147, 150, 151, 152, 153, 155, 156, 390):
+  rows = menu_items(key)[0][2]
+  if key == 142:
+    rows.insert(-1, [0xb670, "手动输入…"])
+  if key == 143:
+    del rows[17:21]
+  if key == 144:
+    presets = string_item(0x8174).split("|")[1:]
+    rows[2][2][:1] = [[32401+i, name] for i, name in enumerate(presets)]
+    rows.insert(4, [0x7e31, string_item(0x8176).splitlines()[0]])
+  if key == 145:
+    del rows[6:10]
+  if key == 147:
+    rows[1:1] = [[32200+i, f"{i*10}%"] for i in range(1, 10)]
+  if key == 155:
+    rows = [rows[-1], [0, ""], rows[0]]
+  menus[key] = offline(rows)
+
+# 播放列表工具栏和主面板共用菜单 150。
+assert menus[139][-1][2] == menus[150]
+menus[139][-1] = [150, menus[139][-1][1]]
+
+folder = resources / "Menus"
+folder.mkdir(exist_ok=True)
+with (folder / "Player.json").open("w", encoding="utf-8") as stream:
+  stream.write("{\n")
+  for i, (key, rows) in enumerate(menus.items()):
+    if i:
+      stream.write(",\n")
+    stream.write(f'  "{key}": [\n    ')
+    stream.write(",\n    ".join(json.dumps(row, ensure_ascii=False) for row in rows))
+    stream.write("\n  ]")
+  stream.write("\n}\n")

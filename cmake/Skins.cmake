@@ -6,7 +6,7 @@ add_custom_command(OUTPUT "${icon}"
 set_target_properties(TTPlayer PROPERTIES MACOSX_BUNDLE_ICON_FILE TTPlayer.icns)
 set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 target_sources(TTPlayer PRIVATE "${icon}")
-foreach(folder Icons Skin)
+foreach(folder Icons Skin Menus)
   file(GLOB assets CONFIGURE_DEPENDS "${resources}/${folder}/*")
   list(FILTER assets EXCLUDE REGEX "\\.ico$")
   set_source_files_properties(${assets} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/${folder}")

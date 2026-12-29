@@ -19,6 +19,7 @@ public:
   bool play();
   bool pause();
   void stop();
+  void close();
   bool seek(double seconds);
   void volume(int level, bool muted);
   // 仅在自然结束时返回一次 true，由上层选择下一首。
@@ -26,6 +27,7 @@ public:
   double position() const;
   double duration() const { return duration_; }
   State state() const { return state_; }
+  const std::string &format() const { return format_; }
   int channels() const { return channels_; }
   const std::string &title() const { return title_; }
 
@@ -37,6 +39,6 @@ private:
   double duration_{}, start_{};
   float gain_{1};
   int channels_{};
-  std::string title_;
+  std::string title_, format_;
 };
 }

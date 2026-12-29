@@ -1,6 +1,8 @@
 #include "AudioSupport.hpp"
 
 #include <bass.h>
+#include <bassmix.h>
+#include <cmath>
 #include <fileref.h>
 #include <tag.h>
 #include <miniz.h>
@@ -52,6 +54,28 @@ int main(int argc, char **argv) {
   REQUIRE(BASS_ChannelGetData(stream, pcm.data(), sizeof(pcm)) == sizeof(pcm));
   REQUIRE(pcm[64] == 0.5f && pcm[0] == 0.0f);
   REQUIRE(BASS_StreamFree(stream));
+  // 仅用内存信号验证包内 BASSmix，不改变播放器的输出路径。
+  const DWORD version = BASS_Mixer_GetVersion();
+  REQUIRE((version >> 16) == BASSVERSION);
+  std::cout << "BASSmix " << (version >> 24) << '.' << ((version >> 16) & 255)
+            << '.' << ((version >> 8) & 255) << '.' << (version & 255) << '\n';
+  const DWORD decode = BASS_SAMPLE_FLOAT | BASS_STREAM_DECODE;
+  auto surround = BASS_StreamCreate(44100, 6, decode, STREAMPROC_PUSH, nullptr);
+  auto stereo = BASS_Mixer_StreamCreate(48000, 2, decode | BASS_MIXER_END);
+  REQUIRE(surround && stereo);
+  std::array<float, 4410 * 6> input{};
+  input[441 * 6] = .5f;           // 左前，10 毫秒
+  input[1323 * 6 + 1] = .5f;      // 右前，30 毫秒
+  input[2205 * 6 + 2] = .5f;      // 中置，50 毫秒
+  REQUIRE(BASS_StreamPutData(surround, input.data(), sizeof(input) | BASS_STREAMPROC_END) != DWORD(-1));
+  REQUIRE(BASS_Mixer_StreamAddChannel(stereo, surround, BASS_MIXER_CHAN_DOWNMIX));
+  std::array<float, 3840 * 2> output{};
+  REQUIRE(BASS_ChannelGetData(stereo, output.data(), sizeof(output)) == sizeof(output));
+  REQUIRE(output[480 * 2] > .01f && std::abs(output[480 * 2 + 1]) < .001f);
+  REQUIRE(output[1440 * 2 + 1] > .01f && std::abs(output[1440 * 2]) < .001f);
+  REQUIRE(output[2400 * 2] > .01f && output[2400 * 2 + 1] > .01f);
+  REQUIRE(BASS_StreamFree(stereo));
+  REQUIRE(BASS_StreamFree(surround));
   BASS_PluginFree(0);
   BASS_Free();
 

@@ -2,7 +2,9 @@
 #import "PlayerDelegate.h"
 #import "AppearanceSettings.h"
 #import "SkinController.h"
+#import "SettingsWindow.h"
 #import "SkinPanel.h"
+#import "StatusControls.h"
 #include <stdexcept>
 
 static std::filesystem::path userDirectory(NSSearchPathDirectory directory) {
@@ -12,57 +14,56 @@ static std::filesystem::path userDirectory(NSSearchPathDirectory directory) {
   return url.fileSystemRepresentation;
 }
 
-static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
-  auto *field = [NSTextField labelWithString:text];
-  field.font = [NSFont systemFontOfSize:size weight:weight];
-  [field sizeToFit];
-  return field;
-}
-
 @implementation PlayerDelegate {
   NSURL *_dataURL;
   AppearanceSettings *_settings;
   SkinController *_skins;
-  NSTextField *_warning;
-}
-
-- (void)applyAppearance {
-  switch (_settings.mode) {
-    case PlayerAppearanceLight: NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua]; break;
-    case PlayerAppearanceDark: NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]; break;
-    case PlayerAppearanceSystem: NSApp.appearance = nil; break;
-  }
-  _warning.stringValue = _settings.warning ?: @"";
-}
-
-- (void)changeAppearance:(NSSegmentedControl *)control {
-  [_settings saveMode:static_cast<PlayerAppearance>(control.selectedSegment)];
-  [self applyAppearance];
-}
-
-- (void)openDataFolder:(id)sender {
-  NSError *error = nil;
-  if (![NSFileManager.defaultManager createDirectoryAtURL:_dataURL
-                              withIntermediateDirectories:YES attributes:nil error:&error]) {
-    [self.window presentError:error];
-    return;
-  }
-  if (![NSWorkspace.sharedWorkspace openURL:_dataURL]) {
-    _warning.stringValue = @"无法在访达中打开数据目录。";
-  }
+  SettingsWindow *_preferences;
+  NSStatusItem *_statusItem;
 }
 
 - (void)showSettings:(id)sender {
-  [self.window makeKeyAndOrderFront:nil];
+  [_preferences showWindow:sender];
+}
+
+- (void)showSettingsPage:(NSNumber *)page {
+  [_preferences selectPage:page.integerValue];
+  [self showSettings:page];
+}
+
+- (void)showTrayIcon:(BOOL)show {
+  if (!show) {
+    if (_statusItem) [NSStatusBar.systemStatusBar removeStatusItem:_statusItem];
+    _statusItem = nil;
+    return;
+  }
+  if (_statusItem || !_skins) return;
+  _statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+  NSImage *image = [NSApp.applicationIconImage copy];
+  image.size = NSMakeSize(18, 18);
+  _statusItem.button.image = image;
+  _statusItem.button.toolTip = @"千千静听";
+  _statusItem.button.accessibilityLabel = @"千千静听";
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"千千静听"];
+  menu.autoenablesItems = NO;
+  menu.showsStateColumn = NO;
+  NSMenuItem *controls = [menu addItemWithTitle:@"播放控制" action:nil keyEquivalent:@""];
+  StatusControls *panel = [[StatusControls alloc] initWithPlayback:_skins.playback];
+  controls.view = panel;
+  menu.delegate = panel;
+  _statusItem.menu = menu;
+}
+
+- (void)about:(id)sender {
+  [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionApplicationName:@"千千静听"}];
 }
 
 - (void)createMenu {
   NSMenu *main = [NSMenu new];
-  NSMenuItem *item = [main addItemWithTitle:@"TTPlayer" action:nil keyEquivalent:@""];
-  NSMenu *app = [[NSMenu alloc] initWithTitle:@"TTPlayer"];
+  NSMenuItem *item = [main addItemWithTitle:@"千千静听" action:nil keyEquivalent:@""];
+  NSMenu *app = [[NSMenu alloc] initWithTitle:@"千千静听"];
   item.submenu = app;
-  [app addItemWithTitle:@"关于 TTPlayer" action:@selector(orderFrontStandardAboutPanel:)
-          keyEquivalent:@""];
+  [app addItemWithTitle:@"关于千千静听" action:@selector(about:) keyEquivalent:@""].target = self;
   auto *settings = [app addItemWithTitle:@"设置…" action:@selector(showSettings:) keyEquivalent:@","];
   settings.target = self;
   if (_skins) {
@@ -70,10 +71,10 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
     settings.image.size = NSMakeSize(16, 16);
   }
   [app addItemWithTitle:@"打开数据目录" action:@selector(openDataFolder:)
-          keyEquivalent:@""].target = self;
+          keyEquivalent:@""].target = _preferences;
   [app addItem:NSMenuItem.separatorItem];
-  [app addItemWithTitle:@"隐藏 TTPlayer" action:@selector(hide:) keyEquivalent:@"h"];
-  [app addItemWithTitle:@"退出 TTPlayer" action:@selector(terminate:) keyEquivalent:@"q"].image =
+  [app addItemWithTitle:@"隐藏千千静听" action:@selector(hide:) keyEquivalent:@"h"];
+  [app addItemWithTitle:@"退出千千静听" action:@selector(terminate:) keyEquivalent:@"q"].image =
     TTMenuIcon(NSBundle.mainBundle.resourceURL, 0xe141);
   if (_skins) {
     [main addItemWithTitle:@"播放" action:nil keyEquivalent:@""].submenu = [_skins playbackMenu];
@@ -106,11 +107,17 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
   }
   _skins = [[SkinController alloc] initWithData:_dataURL resources:NSBundle.mainBundle.resourceURL
                                       settings:_settings];
+  _preferences.skins = _skins;
+  __weak PlayerDelegate *weakSelf = self;
+  _preferences.showTrayIcon = ^(BOOL show) { [weakSelf showTrayIcon:show]; };
+  [self showTrayIcon:_settings.trayIcon];
   [self createMenu];
   if (_skins) {
     [_skins show];
+    if ([[_settings valuesInSection:@"General"][@"StartupMinimize"] boolValue])
+      [_skins.window miniaturize:nil];
   } else {
-    _warning.stringValue = @"无法读取内置皮肤，请检查应用资源。";
+    [_preferences showError:@"无法读取内置皮肤，请检查应用资源。"];
     [self.window makeKeyAndOrderFront:nil];
   }
 }
@@ -119,60 +126,14 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
   _dataURL = [NSURL fileURLWithFileSystemRepresentation:paths.data.c_str()
                                            isDirectory:YES relativeToURL:nil];
   _settings = [[AppearanceSettings alloc] initWithDirectory:_dataURL];
-  _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 242)
-    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
-    backing:NSBackingStoreBuffered defer:NO];
-  self.window.title = @"TTPlayer";
-  self.window.releasedWhenClosed = NO;
-  NSView *view = self.window.contentView;
-  NSImageView *icon = [NSImageView imageViewWithImage:
-    [NSImage imageWithSystemSymbolName:@"music.note.list" accessibilityDescription:nil]];
-  icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:26
-                                                                             weight:NSFontWeightMedium];
-  icon.contentTintColor = NSColor.controlAccentColor;
-  icon.frame = NSMakeRect(23, 164, 40, 44);
-  [view addSubview:icon];
-  NSTextField *title = label(@"千千静听", 20, NSFontWeightSemibold);
-  [title setFrameOrigin:NSMakePoint(72, 184)];
-  [view addSubview:title];
-  NSTextField *mode = label(paths.portable ? @"绿色版" : @"标准版", 12, NSFontWeightRegular);
-  mode.textColor = NSColor.secondaryLabelColor;
-  [mode setFrameOrigin:NSMakePoint(72, 164)];
-  [view addSubview:mode];
-  NSBox *line = [NSBox new];
-  line.boxType = NSBoxSeparator;
-  line.frame = NSMakeRect(26, 143, 428, 1);
-  [view addSubview:line];
-  NSTextField *appearance = label(@"外观", 13, NSFontWeightMedium);
-  [appearance setFrameOrigin:NSMakePoint(26, 101)];
-  [view addSubview:appearance];
-  NSSegmentedControl *options = [NSSegmentedControl segmentedControlWithLabels:
-    @[@"跟随系统", @"浅色", @"深色"] trackingMode:NSSegmentSwitchTrackingSelectOne
-    target:self action:@selector(changeAppearance:)];
-  options.selectedSegment = _settings.mode;
-  [options sizeToFit];
-  [options setFrameOrigin:NSMakePoint(454 - options.frame.size.width, 96)];
-  [view addSubview:options];
-  NSTextField *folder = label(@"数据目录", 13, NSFontWeightMedium);
-  [folder setFrameOrigin:NSMakePoint(26, 60)];
-  [view addSubview:folder];
-  NSButton *open = [NSButton buttonWithTitle:@"在访达中显示" target:self action:@selector(openDataFolder:)];
-  [open sizeToFit];
-  [open setFrameOrigin:NSMakePoint(457 - open.frame.size.width, 53)];
-  [view addSubview:open];
-  NSTextField *path = label(_dataURL.path, 12, NSFontWeightRegular);
-  path.textColor = NSColor.secondaryLabelColor;
-  path.lineBreakMode = NSLineBreakByTruncatingMiddle;
-  path.selectable = YES;
-  path.toolTip = _dataURL.path;
-  path.frame = NSMakeRect(26, 32, 428, 19);
-  [view addSubview:path];
-  _warning = label(@"", 12, NSFontWeightRegular);
-  _warning.textColor = NSColor.systemRedColor;
-  _warning.frame = NSMakeRect(26, 10, 428, 18);
-  [view addSubview:_warning];
-  [self applyAppearance];
-  [self.window center];
+  _preferences = [[SettingsWindow alloc] initWithSettings:_settings data:_dataURL portable:paths.portable];
+  _window = _preferences.window;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+  [self showTrayIcon:NO];
+  if (self.window.visible) [_preferences rememberPage];
+  if (_skins && ![_skins saveSession]) NSLog(@"退出时无法保存播放列表或全局设置。");
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

@@ -54,7 +54,7 @@ configure_file("${taglib}/COPYING.MPL" "${notices}/taglib-MPL.txt" COPYONLY)
 # 各架构只复制自己的切片。原始归档保留在 downloads 下。
 set(bassDir "${CMAKE_CURRENT_BINARY_DIR}/bass")
 file(MAKE_DIRECTORY "${bassDir}")
-foreach(name bass bassflac bassape bassopus basswv)
+foreach(name bass bassmix bassflac bassape bassopus basswv)
   set(source "${deps}/universal2/${name}")
   set(dylib "${bassDir}/lib${name}.dylib")
   if(NOT EXISTS "${dylib}" OR "${source}/lib${name}.dylib" IS_NEWER_THAN "${dylib}")
@@ -65,9 +65,13 @@ foreach(name bass bassflac bassape bassopus basswv)
   list(APPEND bassLibraries "${dylib}")
   configure_file("${source}/${name}.txt" "${notices}/${name}.txt" COPYONLY)
 endforeach()
-add_library(bass SHARED IMPORTED)
-set_target_properties(bass PROPERTIES IMPORTED_LOCATION "${bassDir}/libbass.dylib"
-  INTERFACE_INCLUDE_DIRECTORIES "${deps}/universal2/bass/c")
+# BASSmix 使用独立 API，不交给 BASS_PluginLoad 当解码器加载。
+foreach(name bass bassmix)
+  add_library(${name} SHARED IMPORTED)
+  set_target_properties(${name} PROPERTIES IMPORTED_LOCATION "${bassDir}/lib${name}.dylib"
+    INTERFACE_INCLUDE_DIRECTORIES "${deps}/universal2/${name}/c")
+endforeach()
+target_link_libraries(bassmix INTERFACE bass)
 
 add_library(player_audio STATIC src/audio/AudioSupport.cpp src/audio/Player.cpp
   src/playlist/Playlist.cpp src/playlist/Import.cpp)

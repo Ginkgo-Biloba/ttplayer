@@ -4,6 +4,16 @@
 #include <string_view>
 
 namespace {
+void setValues(pugi::xml_node root, NSString *section, NSDictionary *values) {
+  auto player = root.child(section.UTF8String);
+  if (!player) player = root.prepend_child(section.UTF8String);
+  for (NSString *field in [values.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+    auto attr = player.attribute(field.UTF8String);
+    if (!attr) attr = player.append_attribute(field.UTF8String);
+    attr = [values[field] description].UTF8String;
+  }
+}
+
 class XMLBuffer : public pugi::xml_writer {
 public:
   NSMutableData *bytes = [NSMutableData data];
@@ -15,10 +25,13 @@ public:
 
 @implementation AppearanceSettings {
   NSURL *_file;
+  BOOL _global;
 }
 
 - (instancetype)initWithDirectory:(NSURL *)directory {
-  return [self initWithFile:[directory URLByAppendingPathComponent:@"TTPlayer.xml"]];
+  self = [self initWithFile:[directory URLByAppendingPathComponent:@"TTPlayer.xml"]];
+  if (self) _global = YES;
+  return self;
 }
 
 - (instancetype)initWithFile:(NSURL *)file {
@@ -71,23 +84,63 @@ public:
   return document.document_element().child("Player").attribute(field.UTF8String).as_int(int(fallback));
 }
 
+- (NSString *)playerString:(NSString *)field {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return @"";
+  return @(document.document_element().child("Player").attribute(field.UTF8String).value());
+}
+
 - (void)savePlayerValue:(NSInteger)value field:(NSString *)field {
+  [self savePlayerValues:@{field:@(value)}];
+}
+
+- (NSDictionary<NSString *, NSString *> *)valuesInSection:(NSString *)section {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return @{};
+  NSMutableDictionary *result = [NSMutableDictionary new];
+  for (auto field : document.document_element().child(section.UTF8String).attributes())
+    result[@(field.name())] = @(field.value());
+  return result;
+}
+
+- (BOOL)savePlayerValues:(NSDictionary<NSString *, id> *)values {
+  return [self saveValues:values inSection:@"Player"];
+}
+
+- (BOOL)saveValues:(NSDictionary *)values inSection:(NSString *)section {
   _warning = nil;
   pugi::xml_document document;
-  if (![self readDocument:document]) return;
+  if (![self readDocument:document]) return NO;
   auto root = document.document_element();
-  auto player = root.child("Player");
-  if (!player) player = root.append_child("Player");
-  auto attr = player.attribute(field.UTF8String);
-  if (!attr) attr = player.append_attribute(field.UTF8String);
-  attr = int(value);
+  setValues(root, section, values);
   [self writeDocument:document];
+  return !_warning;
 }
 
 - (NSString *)history:(NSString *)field {
   pugi::xml_document document;
   if (![self readDocument:document]) return nil;
   return @(document.document_element().child("Histroy").attribute(field.UTF8String).value());
+}
+
+- (BOOL)trayIcon {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return YES;
+  return document.document_element().child("General").attribute("TrayIcon").as_int(1) != 0;
+}
+
+- (NSInteger)titleSlideOption {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return 65541;
+  int value = document.document_element().child("General").attribute("TitleSlideInterval").as_int(65541);
+  return (value & 0x10000) | MAX(1, MIN(100, value & 0xffff));
+}
+
+- (NSInteger)snapOption {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return 65546;
+  int value = document.document_element().child("General").attribute("Snap_Windows").as_int(65546);
+  return (value & 0x10000) | MAX(1, MIN(100, value & 0xffff));
 }
 
 - (BOOL)recursive {
@@ -124,7 +177,7 @@ public:
   [self writeDocument:document];
 }
 
-- (void)saveSkin:(NSString *)name {
+- (void)saveSkin:(NSString *)name playerValues:(NSDictionary *)values {
   _skin = [name copy];
   _warning = nil;
   pugi::xml_document document;
@@ -135,10 +188,18 @@ public:
   auto attr = skin.attribute("PackageName");
   if (!attr) attr = skin.append_attribute("PackageName");
   attr = name.length ? name.UTF8String : "<Default_Skin>";
+  setValues(root, @"Player", values);
   [self writeDocument:document];
 }
 
 - (void)writeDocument:(pugi::xml_document &)document {
+  if (_global) {
+    auto root = document.document_element();
+    if (!root.attribute("MacAppearance")) root.append_attribute("MacAppearance") = "system";
+    auto skin = root.child("Skin");
+    if (!skin) skin = root.append_child("Skin");
+    if (!skin.attribute("PackageName")) skin.append_attribute("PackageName") = "<Default_Skin>";
+  }
   XMLBuffer buffer;
   document.save(buffer, "  ", pugi::format_default, pugi::encoding_utf8);
   NSURL *directory = _file.URLByDeletingLastPathComponent;
