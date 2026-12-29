@@ -11,6 +11,8 @@ typedef NS_ENUM(NSInteger, PlayerAppearance) {
 @interface AppearanceSettings : NSObject
 - (instancetype)initWithDirectory:(NSURL *)directory;
 @property(nonatomic, readonly) PlayerAppearance mode;
+@property(nonatomic, readonly, copy) NSString *skin;
+- (void)saveSkin:(NSString *)name;
 @property(nonatomic, readonly, copy) NSString *warning;
 - (void)saveMode:(PlayerAppearance)mode;
 @end

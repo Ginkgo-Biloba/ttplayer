@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
     [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
     PlayerDelegate *delegate = [PlayerDelegate new];
     [delegate prepareWindow:paths];
+    [delegate createMenu];
     CHECK(!delegate.window.visible);
     CHECK(NSApp.mainMenu.numberOfItems >= 2);
     NSSegmentedControl *control = selectorForWindow(delegate.window);

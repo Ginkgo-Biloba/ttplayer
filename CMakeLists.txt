@@ -10,11 +10,14 @@ include(cmake/Dependencies.cmake)
 add_compile_options(-Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 
 find_library(APPKIT AppKit REQUIRED)
-add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm)
+find_library(IMAGEIO ImageIO REQUIRED)
+add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm
+  src/macos/SkinPanel.mm src/macos/SkinController.mm)
 target_include_directories(player_ui PUBLIC src/macos)
-target_link_libraries(player_ui PUBLIC "${APPKIT}" player_audio pugixml miniz)
+target_link_libraries(player_ui PUBLIC "${APPKIT}" "${IMAGEIO}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
 target_link_libraries(TTPlayer PRIVATE player_ui)
+include(cmake/Skins.cmake)
 set_target_properties(TTPlayer PROPERTIES
   MACOSX_BUNDLE_BUNDLE_NAME TTPlayer
   MACOSX_BUNDLE_GUI_IDENTIFIER "com.github.Ginkgo-Biloba.ttplayer"
@@ -50,11 +53,19 @@ if(BUILD_TESTING)
   add_executable(window_test tests/window.mm)
   target_link_libraries(window_test PRIVATE player_ui)
   add_test(NAME window COMMAND window_test "${CMAKE_SOURCE_DIR}/workdir")
-endif()
 
-if(BUILD_TESTING)
   add_executable(dependencies_test tests/dependencies.cpp)
   target_link_libraries(dependencies_test PRIVATE player_audio miniz pugixml)
+  add_dependencies(dependencies_test TTPlayer)
   add_test(NAME dependencies COMMAND dependencies_test "${CMAKE_SOURCE_DIR}/workdir"
     "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
+
+  add_executable(skins_test tests/skins.mm)
+  target_link_libraries(skins_test PRIVATE player_ui)
+  add_dependencies(skins_test TTPlayer)
+  add_test(NAME skins COMMAND skins_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources" "${TT_SKIN_SOURCE}")
+  add_test(NAME install_preserves_data COMMAND ${CMAKE_COMMAND}
+    "-Dbuild=${CMAKE_BINARY_DIR}" "-Dsource=${TT_SKIN_SOURCE}"
+    "-Dworkdir=${CMAKE_SOURCE_DIR}/workdir" -P "${CMAKE_SOURCE_DIR}/tests/install.cmake")
 endif()

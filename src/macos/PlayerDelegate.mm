@@ -1,6 +1,8 @@
 #include "AudioSupport.hpp"
 #import "PlayerDelegate.h"
 #import "AppearanceSettings.h"
+#import "SkinController.h"
+#import "SkinPanel.h"
 #include <stdexcept>
 
 static std::filesystem::path userDirectory(NSSearchPathDirectory directory) {
@@ -20,6 +22,7 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
 @implementation PlayerDelegate {
   NSURL *_dataURL;
   AppearanceSettings *_settings;
+  SkinController *_skins;
   NSTextField *_warning;
 }
 
@@ -49,6 +52,10 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
   }
 }
 
+- (void)showSettings:(id)sender {
+  [self.window makeKeyAndOrderFront:nil];
+}
+
 - (void)createMenu {
   NSMenu *main = [NSMenu new];
   NSMenuItem *item = [main addItemWithTitle:@"TTPlayer" action:nil keyEquivalent:@""];
@@ -56,11 +63,21 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
   item.submenu = app;
   [app addItemWithTitle:@"关于 TTPlayer" action:@selector(orderFrontStandardAboutPanel:)
           keyEquivalent:@""];
+  auto *settings = [app addItemWithTitle:@"设置…" action:@selector(showSettings:) keyEquivalent:@","];
+  settings.target = self;
+  if (_skins) {
+    settings.image = [NSApp.applicationIconImage copy];
+    settings.image.size = NSMakeSize(16, 16);
+  }
   [app addItemWithTitle:@"打开数据目录" action:@selector(openDataFolder:)
           keyEquivalent:@""].target = self;
   [app addItem:NSMenuItem.separatorItem];
   [app addItemWithTitle:@"隐藏 TTPlayer" action:@selector(hide:) keyEquivalent:@"h"];
-  [app addItemWithTitle:@"退出 TTPlayer" action:@selector(terminate:) keyEquivalent:@"q"];
+  [app addItemWithTitle:@"退出 TTPlayer" action:@selector(terminate:) keyEquivalent:@"q"].image =
+    TTMenuIcon(NSBundle.mainBundle.resourceURL, 0xe141);
+  if (_skins) {
+    [main addItemWithTitle:@"皮肤" action:nil keyEquivalent:@""].submenu = [_skins skinMenu];
+  }
   NSMenu *window = [[NSMenu alloc] initWithTitle:@"窗口"];
   [main addItemWithTitle:@"窗口" action:nil keyEquivalent:@""].submenu = window;
   [window addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
@@ -85,11 +102,18 @@ static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
   for (const auto &decoder : audio::loadDecoders(NSBundle.mainBundle.privateFrameworksURL.fileSystemRepresentation)) {
     NSLog(@"无法加载音频解码器 %s", decoder.c_str());
   }
-  [self.window makeKeyAndOrderFront:nil];
+  _skins = [[SkinController alloc] initWithData:_dataURL resources:NSBundle.mainBundle.resourceURL
+                                      settings:_settings];
+  [self createMenu];
+  if (_skins) {
+    [_skins.window makeKeyAndOrderFront:nil];
+  } else {
+    _warning.stringValue = @"无法读取内置皮肤，请检查应用资源。";
+    [self.window makeKeyAndOrderFront:nil];
+  }
 }
 
 - (void)prepareWindow:(const AppPaths &)paths {
-  [self createMenu];
   _dataURL = [NSURL fileURLWithFileSystemRepresentation:paths.data.c_str()
                                            isDirectory:YES relativeToURL:nil];
   _settings = [[AppearanceSettings alloc] initWithDirectory:_dataURL];

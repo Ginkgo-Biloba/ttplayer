@@ -47,19 +47,22 @@ CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++
 
 - 皮肤 XML 坐标映射到逻辑点，鼠标命中同一坐标系。使用视图实际背板像素尺寸绘制，跨屏时重建必要缓存。系统负责缩放，不添加自定义缩放比例。
 - Core Graphics 绘制位图，Core Text 绘制文字。ImageIO 从内存解码 BMP、PNG 和封面。核对颜色键、Alpha、位图方向、遮挡顺序。系统主题不对皮肤做自动反色。
-- 原版 `ttpres.dll` 的 `<DEFAULT_SKIN>` ZIP 可作为内置包对照，包含 80 个条目。内外皮肤共用解析流程。发布前单独核对资源使用权限。
-- 先按[菜单命令映射](../../TTPlayerRebuild/docs/MENU_STYLE.md)盘点资源 130、131、148，删除无关命令后再确定需要的图标。优先复用可取得的 Windows 彩色 SVG。原生菜单使用 `NSMenuItem.image`，应用图标单独生成 ICNS。简单 SVG 离屏测试不能替代实际菜单和复杂图标验证。
+- 「均衡器」「歌词」「列表」等开关的字样属于位图。沿用皮肤原图，随系统显示比例放大，保持按钮各帧的原始布局。高清皮肤留到软件功能完成后制作。
 
-### Windows 分支参考位置
+### 资源来源
 
-首次克隆时 `origin/dev` 位于 `dfc1d02`。下列内容只读盘点，尚未引入 macOS 工程。后续对照时注明实际版本，避免随 Windows 开发进度改变已确认的行为。
+内置资源只从 [TTPlayerRebuild-2026.11.28](../../TTPlayerRebuild-2026.11.28/) 提取。跳过 `dev` 的 SVG 和 5.7.23 的繁体程序资源。普通构建直接读取仓库的 [resources](../resources/)，无需 Windows 程序。仅在重新提取时用项目指定的 Python 运行 [tools/extract_resources.py](../tools/extract_resources.py)，脚本校验两个文件的 SHA-256，按 PE 资源表读取数据，不执行程序。对外发布前核对资源使用权限。
 
-| 路径 | 可参考内容 |
+| 来源 | 用途 |
 | --- | --- |
-| `assets/default_skin.skn` | 154314 字节的默认皮肤包，复用前核对内容与来源 |
-| `assets/icons/`、`src/app/menu_icons.cpp` | 46 个 SVG 文件与 Windows 菜单映射，按保留的功能筛选 |
-| `src/audio/bass_engine.cpp`、`src/audio/tag_reader.cpp` | BASS 和 TagLib 调用方式 |
-| `src/playlist/`、`src/lyrics/` | CUE、列表模型和歌词解析。macOS 仍使用 UTF-8 与绝对路径 XML |
+| `ttpres.dll` 中的 `<DEFAULT_SKIN>` | 原样保存为 `Skin/Default.skn`，共 130105 字节、75 个条目。默认主面板为 327 × 141 逻辑点 |
+| `ttpres.dll` 中的 130、131、148 | 保留工具栏命令表和位图条。按命令编号裁剪，交给 `NSMenuItem.image`。参见[菜单命令映射](../../TTPlayerRebuild/docs/MENU_STYLE.md) |
+| `TTPlayerRebuild.exe` 中的图标组 128 | 提取 ICO，构建时用系统工具 `sips` 转为应用 ICNS |
+| [5.7.23 外置皮肤](../../TTPlayer-5.7.23/Skin/) | 安装时只补齐缺少的 `.skn`，不覆盖已有同名文件，不复制旧 XML。可用 CMake 变量 `TT_SKIN_SOURCE` 指定来源 |
+
+内置和外置皮肤共用 [SkinPanel](../src/macos/SkinPanel.mm)。miniz 直接从包中读取资源，解析前按 UTF-8、GB18030 的顺序尝试解码。部分旧 XML 存在属性间缺空格和数字值缺引号的问题，仅在内存中兼容。ImageIO 解码后处理 BMP 颜色键与 PNG 透明度。主面板保留原图尺寸，按钮先校验位置，再按图条单帧尺寸绘制。
+
+Windows 分支只读参考音频、列表和歌词代码。首次盘点 `origin/dev` 位于 `dfc1d02`，以后对照注明具体版本。
 
 ## 音频与可视化
 

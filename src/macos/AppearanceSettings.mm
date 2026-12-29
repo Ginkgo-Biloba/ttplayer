@@ -20,11 +20,14 @@ public:
 - (instancetype)initWithDirectory:(NSURL *)directory {
   if (!(self = [super init])) return nil;
   _file = [directory URLByAppendingPathComponent:@"TTPlayer.xml"];
+  _skin = @"";
   pugi::xml_document document;
   if ([self readDocument:document]) {
     std::string_view value = document.document_element().attribute("MacAppearance").value();
     if (value == "light") _mode = PlayerAppearanceLight;
     if (value == "dark") _mode = PlayerAppearanceDark;
+    auto name = document.document_element().child("Skin").attribute("PackageName").value();
+    if (std::string_view(name) != "<Default_Skin>") _skin = @(name) ?: @"";
   }
   NSFileManager *fm = NSFileManager.defaultManager;
   if (!_warning && [fm fileExistsAtPath:directory.path] &&
@@ -66,6 +69,24 @@ public:
   auto attr = root.attribute("MacAppearance");
   if (!attr) attr = root.append_attribute("MacAppearance");
   attr = mode == PlayerAppearanceDark ? "dark" : mode == PlayerAppearanceLight ? "light" : "system";
+  [self writeDocument:document];
+}
+
+- (void)saveSkin:(NSString *)name {
+  _skin = [name copy];
+  _warning = nil;
+  pugi::xml_document document;
+  if (![self readDocument:document]) return;
+  auto root = document.document_element();
+  auto skin = root.child("Skin");
+  if (!skin) skin = root.append_child("Skin");
+  auto attr = skin.attribute("PackageName");
+  if (!attr) attr = skin.append_attribute("PackageName");
+  attr = name.length ? name.UTF8String : "<Default_Skin>";
+  [self writeDocument:document];
+}
+
+- (void)writeDocument:(pugi::xml_document &)document {
   XMLBuffer buffer;
   document.save(buffer, "  ", pugi::format_default, pugi::encoding_utf8);
   NSURL *directory = _file.URLByDeletingLastPathComponent;
@@ -73,7 +94,7 @@ public:
   if (([fm fileExistsAtPath:_file.path] && ![fm isWritableFileAtPath:_file.path]) ||
       ![fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nullptr] ||
       ![buffer.bytes writeToURL:_file options:NSDataWritingAtomic error:nullptr]) {
-    _warning = @"无法保存外观，请检查数据目录的写入权限。";
+    _warning = @"无法保存设置，请检查数据目录的写入权限。";
   }
 }
 @end
