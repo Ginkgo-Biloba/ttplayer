@@ -126,6 +126,10 @@ NSImage *TTMenuIcon(NSURL *resources, unsigned int command) {
 
 @interface SkinControl : NSObject
 @property NSRect frame;
+@property NSRect anchor;
+@property NSString *text;
+@property NSDictionary *attributes;
+@property BOOL led, left;
 @property NSArray<NSImage *> *images;
 @property NSData *mask;
 @property NSImage *bar;
@@ -187,6 +191,23 @@ static NSRect centered(NSRect frame, NSSize size) {
 
 - (void)drawState:(NSInteger)state {
   if (_hidden) return;
+  if (_attributes) {
+    NSRect rect = _frame;
+    rect.origin.y += floor((rect.size.height - [_text sizeWithAttributes:_attributes].height) / 2);
+    [_text drawInRect:rect withAttributes:_attributes];
+    return;
+  }
+  if (_led) {
+    NSRect rect = _frame;
+    rect.size.width = _images.firstObject.size.width;
+    for (NSUInteger i = 0; i < _text.length; ++i) {
+      unichar ch = [_text characterAtIndex:i];
+      int glyph = ch == ':' ? 10 : ch == '-' ? 11 : ch - '0';
+      if (glyph >= 0 && glyph < 12) draw(_images[glyph], rect);
+      rect.origin.x += rect.size.width;
+    }
+    return;
+  }
   NSImage *image = _images.count == 4 ? _images[state] : _images.firstObject;
   if (!_slider) {
     draw(image, _frame);
@@ -279,7 +300,7 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 - (void)loadControls:(pugi::xml_node)window package:(Package &)package key:(unsigned)key {
   for (auto node : window.children()) {
     std::string_view name(node.name());
-    if (name == "browser" || name == "led" || name == "pause") continue;
+    if (name == "browser") continue;
     NSRect rect = position(node);
     if (NSIsEmptyRect(rect)) continue;
     auto read = [&](const char *attr) { return package.read(node.attribute(attr).value()); };
@@ -289,7 +310,35 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
     for (int n = 0; n < (bands ? 10 : 1); ++n) {
       NSString *control = bands ? [NSString stringWithFormat:@"eqfactor%d", n] : @(node.name());
       SkinControl *item = [SkinControl new];
-      if (name == "icon" || name == "title" || name == "toolbar") {
+      if (name == "info" || name == "status" || name == "stereo") {
+        item.decoration = YES;
+        unsigned rgb = 0xffffff;
+        sscanf(node.attribute("color").value(), "#%6x", &rgb);
+        NSColor *color = [NSColor colorWithSRGBRed:(rgb >> 16) / 255.
+          green:((rgb >> 8) & 255) / 255. blue:(rgb & 255) / 255. alpha:1];
+        int size = std::clamp(node.attribute("font_size").as_int(12), 6, 64);
+        NSFont *font = [NSFont fontWithName:@(node.attribute("font").value()) size:size]
+          ?: [NSFont systemFontOfSize:size];
+        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+        style.alignment = align == "right" ? NSTextAlignmentRight :
+          align == "center" ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+        style.lineBreakMode = NSLineBreakByTruncatingTail;
+        item.attributes = @{NSFontAttributeName:font, NSForegroundColorAttributeName:color,
+                            NSParagraphStyleAttributeName:style};
+      } else if (name == "led") {
+        NSData *data = read("image");
+        NSMutableArray *digits = [NSMutableArray new];
+        for (int i = 0; i < 12; ++i) {
+          NSImage *digit = bitmap(data, key, 12, i);
+          if (!digit) break;
+          [digits addObject:digit];
+        }
+        if (digits.count != 12) continue;
+        item.images = digits;
+        item.led = YES;
+        item.anchor = rect;
+        item.left = align == "left";
+      } else if (name == "icon" || name == "title" || name == "toolbar") {
         NSData *ico = name == "icon" ? read("icon") : nil;
         NSImage *image = name == "icon"
           ? (ico ? [[NSImage alloc] initWithData:ico] : NSApp.applicationIconImage)
@@ -315,7 +364,7 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
         if (std::string_view(node.attribute("hit_test").value()) == "rect") item.mask = nil;
         rect.size = item.images.firstObject.size;
       }
-      if (!bands) {
+      if (!bands && !item.attributes && !item.led) {
         CGFloat dx = NSWidth(self.bounds) - _background.size.width;
         CGFloat dy = NSHeight(self.bounds) - _background.size.height;
         if (align.find("right") != align.npos) rect.origin.x = NSMaxX(original) - NSWidth(rect) + dx;
@@ -335,6 +384,12 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
       _controls[control] = item;
     }
   }
+  if (_controls[@"pause"]) {
+    SkinControl *pause = _controls[@"pause"];
+    if (!_controls[@"play"]) [_controls removeObjectForKey:@"pause"];
+    else pause.frame = {_controls[@"play"].frame.origin, pause.frame.size};
+  }
+  [self setPlaying:NO];
   [self setPlaybackMode:2];
 }
 
@@ -372,6 +427,29 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
   if (!item.slider || [_pressed isEqual:name] || item.value == value) return;
   item.value = std::clamp<NSInteger>(value, 0, item.maximum);
   [self setNeedsDisplayInRect:item.frame];
+}
+
+- (void)setPlaying:(BOOL)playing {
+  if (!_controls[@"pause"]) return;
+  BOOL usePause = playing;
+  if (_controls[@"play"].hidden == usePause && _controls[@"pause"].hidden == !usePause) return;
+  _controls[@"play"].hidden = usePause;
+  _controls[@"pause"].hidden = !usePause;
+  self.needsDisplay = YES;
+}
+
+- (void)setText:(NSString *)text forControl:(NSString *)name {
+  SkinControl *item = _controls[name];
+  if (!item || [item.text isEqual:text]) return;
+  item.text = text;
+  if (item.led) {
+    NSRect rect = item.anchor;
+    rect.size = item.images.firstObject.size;
+    rect.size.width *= text.length;
+    if (!item.left) rect.origin.x = NSMaxX(item.anchor) - rect.size.width;
+    item.frame = rect;
+  }
+  self.needsDisplay = YES;
 }
 
 - (void)setPlaybackMode:(NSInteger)mode {
@@ -477,6 +555,10 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 }
 
 - (void)keyDown:(NSEvent *)event {
+  if ([event.charactersIgnoringModifiers isEqual:@" "] && !_pressed) {
+    [_delegate panel:self activate:@"toggle"];
+    return;
+  }
   if (event.keyCode == 53 && _pressed) return [self cancelOperation:nil];
   SkinControl *item = _focused ? _controls[_focused] : nil;
   if (item.slider && !item.disabled && !_pressed) {

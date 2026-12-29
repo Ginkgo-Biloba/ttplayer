@@ -16,6 +16,8 @@
 - (NSInteger)stateForControl:(NSString *)name;
 - (void)setControl:(NSString *)name enabled:(BOOL)enabled checked:(BOOL)checked;
 - (void)setControl:(NSString *)name value:(NSInteger)value;
+- (void)setPlaying:(BOOL)playing;
+- (void)setText:(NSString *)text forControl:(NSString *)name;
 - (void)setPlaybackMode:(NSInteger)mode;
 @end
 

@@ -1,5 +1,6 @@
 #include <algorithm>
 #import "SkinController.h"
+#import "Playback.h"
 #import "SkinPanel.h"
 #import "AppearanceSettings.h"
 
@@ -31,6 +32,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 @end
 
 @implementation SkinController {
+  Playback *_playback;
   NSURL *_directory;
   NSURL *_builtin;
   NSURL *_resources;
@@ -45,6 +47,12 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 
 - (instancetype)initWithData:(NSURL *)data resources:(NSURL *)resources
                     settings:(AppearanceSettings *)settings {
+  return [self initWithData:data resources:resources settings:settings
+                   playback:[[Playback alloc] initSilent:NO]];
+}
+
+- (instancetype)initWithData:(NSURL *)data resources:(NSURL *)resources
+                    settings:(AppearanceSettings *)settings playback:(Playback *)playback {
   if (!(self = [super init])) return nil;
   _directory = [data URLByAppendingPathComponent:@"Skin" isDirectory:YES];
   _resources = resources;
@@ -54,8 +62,13 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   _muted = [settings playerValue:@"Mute" fallback:0] != 0;
   _mode = std::clamp<NSInteger>([settings playerValue:@"PlayMode" fallback:2], 0, 4);
   _miniLyric = [settings playerValue:@"LyricVisible2" fallback:0] != 0;
+  _playback = playback;
+  _playback.elapsed = [settings playerValue:@"ShowElapsedTime" fallback:1] != 0;
+  __weak SkinController *weakSelf = self;
+  _playback.refresh = ^{ [weakSelf updatePlayback]; };
   _visible = [NSMutableSet new];
   _window = createWindow(@"千千静听", YES);
+  _playback.window = _window;
   _windows = @{@"playlist":createWindow(@"播放列表", NO),
                @"lyric":createWindow(@"歌词", NO),
                @"equalizer":createWindow(@"均衡器", NO)};
@@ -119,7 +132,14 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   }
 }
 
+- (void)updatePlayback {
+  [_playback update:_panels[_mini ? @"mini" : @"player"]];
+}
+
 - (void)refreshControls {
+  [_playback setVolume:_volume muted:_muted];
+  _playback.mode = _mode;
+  [self updatePlayback];
   for (NSString *role in @[@"player", @"mini"]) {
     SkinPanel *panel = _panels[role];
     [panel setControl:@"mute" enabled:YES checked:_muted];
@@ -137,6 +157,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   [_window setFrame:NSMakeRect(old.origin.x, NSMaxY(old) - size.height, size.width, size.height)
             display:NO];
   _window.contentView = panel;
+  [_window makeFirstResponder:panel];
   [_window invalidateShadow];
   for (NSWindow *child in _window.childWindows) {
     if ([_windows.allValues containsObject:child]) {
@@ -210,10 +231,13 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 - (void)panel:(SkinPanel *)panel changed:(NSString *)control value:(NSInteger)value final:(BOOL)final {
   if ([control isEqual:@"volume"]) {
     _volume = value;
+    [_playback setVolume:_volume muted:_muted];
     if (final) {
       [_settings savePlayerValue:_volume field:@"Volume"];
       [self warnIfNeeded:_settings];
     }
+  } else if ([control isEqual:@"progress"]) {
+    [_playback seek:value final:final];
   }
 }
 
@@ -247,8 +271,14 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     [self refreshControls];
     [_settings savePlayerValue:_muted field:@"Mute"];
     [self warnIfNeeded:_settings];
+  } else if ([control isEqual:@"led"]) {
+    _playback.elapsed = !_playback.elapsed;
+    [_settings savePlayerValue:_playback.elapsed field:@"ShowElapsedTime"];
+    [self updatePlayback];
   } else if ([control hasPrefix:@"mode_"]) {
     [self selectMode:(_mode + 1) % 5];
+  } else {
+    [_playback perform:control];
   }
 }
 
@@ -272,6 +302,8 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     item.state = [role integerValue] == _mode;
   } else if ([role isEqual:@"mute"]) {
     item.state = _muted;
+  } else if ([@[@"open", @"play", @"pause", @"stop", @"prev", @"next"] containsObject:role]) {
+    return [_playback canPerform:role];
   } else if ([role isEqual:@"exit"] || [role isEqual:@"set"]) {
     return YES;
   } else if ([role isEqual:@"minimode"]) {
@@ -302,6 +334,15 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 
 - (NSMenu *)playbackMenu {
   NSMenu *menu = [[NSMenu alloc] initWithTitle:@"播放"];
+  [self addCommand:@"open" title:@"打开文件…" icon:57601 menu:menu];
+  [menu itemAtIndex:0].keyEquivalent = @"o";
+  [menu addItem:NSMenuItem.separatorItem];
+  [self addCommand:@"play" title:@"播放" icon:32000 menu:menu];
+  [self addCommand:@"pause" title:@"暂停" icon:32001 menu:menu];
+  [self addCommand:@"stop" title:@"停止" icon:32002 menu:menu];
+  [self addCommand:@"prev" title:@"上一首" icon:32005 menu:menu];
+  [self addCommand:@"next" title:@"下一首" icon:32006 menu:menu];
+  [menu addItem:NSMenuItem.separatorItem];
   [self addCommand:@"mute" title:@"静音" icon:32007 menu:menu];
   [menu addItem:NSMenuItem.separatorItem];
   NSArray *titles = @[@"单曲播放", @"单曲循环", @"顺序播放", @"循环播放", @"随机播放"];

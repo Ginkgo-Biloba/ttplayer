@@ -59,7 +59,7 @@ TTPlayer/
 
 ### 启动与回退
 
-M3 已实现包选择、记忆和回退。主动换肤时，`TTPlayer.xml` 中 `Skin` 节点的 `PackageName` 属性保存外置文件名或内置标识 `<Default_Skin>`。启动回退不会重写上次选择，外置包恢复后可再次加载。运行中选到坏包会提示并保留当前皮肤。M4 只在用户切换窗口时更新实际皮肤旁的 XML，在 `Player` 节点分别保存 `PlayListVisible`、`EqualizerVisible` 和 `LyricVisible`。全局 `Player` 节点保存 `Volume`、`Mute`、`PlayMode` 和迷你模式的 `LyricVisible2`。颜色、字体和位置留待后续接入。
+M3 已实现包选择、记忆和回退。主动换肤时，`TTPlayer.xml` 中 `Skin` 节点的 `PackageName` 属性保存外置文件名或内置标识 `<Default_Skin>`。启动回退不会重写上次选择，外置包恢复后可再次加载。运行中选到坏包会提示并保留当前皮肤。M4 只在用户切换窗口时更新实际皮肤旁的 XML，在 `Player` 节点分别保存 `PlayListVisible`、`EqualizerVisible` 和 `LyricVisible`。全局 `Player` 节点保存 `Volume`、`Mute`、`PlayMode`、迷你模式的 `LyricVisible2` 和 M5 的时间显示选项 `ShowElapsedTime`。颜色、字体和位置留待后续接入。
 
 1. 用 C++ 默认值构造设置，读取全局 XML 中有效字段。缺字段保留默认值。
 2. 校验所选皮肤包、皮肤 XML 与主窗口区域，确定实际加载的皮肤。

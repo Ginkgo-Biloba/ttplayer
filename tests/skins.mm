@@ -1,4 +1,6 @@
 #import "AppearanceSettings.h"
+#import "Playback.h"
+#include "SilentWav.hpp"
 #import "SkinController.h"
 #import "SkinPanel.h"
 #include <filesystem>
@@ -226,6 +228,60 @@ int main(int argc, char **argv) {
       click(main, {NSMaxX(volume) - 1, NSMidY(volume)});
       CHECK(controller.volume == 100 && controller.muted);
     }
+
+    // 整条链路使用 BASS 无声设备，覆盖按键切换、计时、下一首和定位。
+    const auto first = root / "测试音乐.wav";
+    const auto second = root / "第二首.wav";
+    writeSilentWav(first);
+    writeSilentWav(second);
+    Playback *playback = [[Playback alloc] initSilent:YES];
+    auto settings = [[AppearanceSettings alloc] initWithDirectory:url(root)];
+    SkinController *music = [[SkinController alloc] initWithData:url(root) resources:resources
+      settings:settings playback:playback];
+    CHECK([music selectSkin:@""]);
+    auto fileURL = [](const fs::path &path) {
+      return [NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:NO relativeToURL:nil];
+    };
+    NSArray *tracks = @[fileURL(first), fileURL(second)];
+    CHECK([playback openFiles:tracks]);
+    main = (SkinPanel *)music.window.contentView;
+    CHECK([main stateForControl:@"progress"] != 3 && [main stateForControl:@"stop"] != 3);
+    CHECK([main stateForControl:@"prev"] == 3 && [main stateForControl:@"next"] != 3);
+    NSPoint pause = hitPoint(main, @"pause");
+    CHECK(pause.x > 0);
+    click(main, pause);
+    CHECK([playback canPerform:@"play"] && ![playback canPerform:@"pause"]);
+    NSRect track = [main frameForControl:@"progress"];
+    click(main, {NSMidX(track), NSMidY(track)});
+    click(main, hitPoint(main, @"led"));
+    CHECK(!playback.elapsed);
+    CHECK(render(main, @"暂停与定位"));
+    click(main, hitPoint(main, @"play"));
+    CHECK([playback canPerform:@"pause"]);
+    click(main, hitPoint(main, @"next"));
+    CHECK([main stateForControl:@"prev"] != 3 && [main stateForControl:@"next"] == 3);
+    click(main, hitPoint(main, @"prev"));
+    CHECK([main stateForControl:@"prev"] == 3);
+    click(main, hitPoint(main, @"stop"));
+    CHECK([main stateForControl:@"progress"] == 3 && [main stateForControl:@"stop"] == 3);
+    CHECK([playback canPerform:@"play"]);
+    NSMenu *playMenu = [music playbackMenu];
+    NSMenuItem *startItem = [playMenu itemWithTitle:@"播放"];
+    CHECK([music validateMenuItem:startItem]);
+    CHECK([NSApp sendAction:startItem.action to:music from:startItem]);
+    CHECK(![music validateMenuItem:startItem]);
+    [playback seek:9400 final:YES];
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:2];
+    while ([playback canPerform:@"next"] && limit.timeIntervalSinceNow > 0)
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+    CHECK([playback canPerform:@"prev"] && [playback canPerform:@"pause"]);
+    CHECK([music selectSkin:@""] && [playback canPerform:@"pause"]);
+    [playback seek:9600 final:YES];
+    limit = [NSDate dateWithTimeIntervalSinceNow:2];
+    while ([playback canPerform:@"pause"] && limit.timeIntervalSinceNow > 0)
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+    CHECK(![playback canPerform:@"stop"] && [playback canPerform:@"play"]);
+    [music.window close];
 
     const auto testFile = root / "Skin" / "示例.skn";
     const auto sidecar = root / "Skin" / "示例.skn.xml";

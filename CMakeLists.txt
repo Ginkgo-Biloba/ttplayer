@@ -10,11 +10,12 @@ include(cmake/Dependencies.cmake)
 add_compile_options(-Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 
 find_library(APPKIT AppKit REQUIRED)
+find_library(COREAUDIO CoreAudio REQUIRED)
 find_library(IMAGEIO ImageIO REQUIRED)
 add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm
-  src/macos/SkinPanel.mm src/macos/SkinController.mm)
+  src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm)
 target_include_directories(player_ui PUBLIC src/macos)
-target_link_libraries(player_ui PUBLIC "${APPKIT}" "${IMAGEIO}" player_audio pugixml miniz)
+target_link_libraries(player_ui PUBLIC "${APPKIT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
 target_link_libraries(TTPlayer PRIVATE player_ui)
 include(cmake/Skins.cmake)
@@ -58,6 +59,12 @@ if(BUILD_TESTING)
   target_link_libraries(dependencies_test PRIVATE player_audio miniz pugixml)
   add_dependencies(dependencies_test TTPlayer)
   add_test(NAME dependencies COMMAND dependencies_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
+
+  add_executable(playback_test tests/playback.cpp)
+  target_link_libraries(playback_test PRIVATE player_audio)
+  add_dependencies(playback_test TTPlayer)
+  add_test(NAME playback COMMAND playback_test "${CMAKE_SOURCE_DIR}/workdir"
     "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
 
   add_executable(skins_test tests/skins.mm)
