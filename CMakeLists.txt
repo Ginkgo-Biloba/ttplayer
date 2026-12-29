@@ -13,7 +13,7 @@ find_library(APPKIT AppKit REQUIRED)
 find_library(COREAUDIO CoreAudio REQUIRED)
 find_library(IMAGEIO ImageIO REQUIRED)
 add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/AppearanceSettings.mm
-  src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm)
+  src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm src/macos/PlaylistView.mm)
 target_include_directories(player_ui PUBLIC src/macos)
 target_link_libraries(player_ui PUBLIC "${APPKIT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
@@ -66,6 +66,10 @@ if(BUILD_TESTING)
   add_dependencies(playback_test TTPlayer)
   add_test(NAME playback COMMAND playback_test "${CMAKE_SOURCE_DIR}/workdir"
     "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
+
+  add_executable(playlist_test tests/playlist.cpp)
+  target_link_libraries(playlist_test PRIVATE player_audio)
+  add_test(NAME playlist COMMAND playlist_test "${CMAKE_SOURCE_DIR}/workdir")
 
   add_executable(skins_test tests/skins.mm)
   target_link_libraries(skins_test PRIVATE player_ui)

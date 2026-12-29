@@ -11,6 +11,10 @@
 + (NSDictionary<NSString *, SkinPanel *> *)panelsWithPackage:(NSURL *)url;
 @property(nonatomic, weak) id<SkinPanelDelegate> delegate;
 @property(nonatomic, readonly) NSPoint offset;
+@property(nonatomic, readonly) NSRect listBounds;
+@property(nonatomic, readonly) NSDictionary *listStyle;
+@property(nonatomic, readonly) NSImage *toolbarHot;
+@property(nonatomic, copy) BOOL (^fileDrop)(NSArray<NSURL *> *files);
 - (NSRect)frameForControl:(NSString *)name;
 - (NSString *)controlAt:(NSPoint)point;
 - (NSInteger)stateForControl:(NSString *)name;

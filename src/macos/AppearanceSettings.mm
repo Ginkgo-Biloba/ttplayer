@@ -84,6 +84,34 @@ public:
   [self writeDocument:document];
 }
 
+- (NSString *)history:(NSString *)field {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return nil;
+  return @(document.document_element().child("Histroy").attribute(field.UTF8String).value());
+}
+
+- (BOOL)recursive {
+  return ![[self history:@"CheckSubFolder"] isEqual:@"0"];
+}
+
+- (void)saveHistory:(NSString *)path folder:(BOOL)folder recursive:(BOOL)recursive {
+  pugi::xml_document document;
+  if (![self readDocument:document]) return;
+  auto root = document.document_element();
+  auto node = root.child("Histroy");
+  if (!node) node = root.append_child("Histroy");
+  const char *field = folder ? "Folder" : "SoundPath";
+  auto attr = node.attribute(field);
+  if (!attr) attr = node.append_attribute(field);
+  attr = path.UTF8String;
+  if (folder) {
+    attr = node.attribute("CheckSubFolder");
+    if (!attr) attr = node.append_attribute("CheckSubFolder");
+    attr = int(recursive);
+  }
+  [self writeDocument:document];
+}
+
 - (void)saveMode:(PlayerAppearance)mode {
   _mode = mode;
   _warning = nil;

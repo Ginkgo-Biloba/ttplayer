@@ -69,8 +69,9 @@ add_library(bass SHARED IMPORTED)
 set_target_properties(bass PROPERTIES IMPORTED_LOCATION "${bassDir}/libbass.dylib"
   INTERFACE_INCLUDE_DIRECTORIES "${deps}/universal2/bass/c")
 
-add_library(player_audio STATIC src/audio/AudioSupport.cpp src/audio/Player.cpp)
-target_include_directories(player_audio PUBLIC src/audio)
+add_library(player_audio STATIC src/audio/AudioSupport.cpp src/audio/Player.cpp
+  src/playlist/Playlist.cpp src/playlist/Import.cpp)
+target_include_directories(player_audio PUBLIC src/audio src/playlist)
 target_include_directories(player_audio SYSTEM PUBLIC
   "${taglib}/taglib" "${taglib}/taglib/toolkit" "${CMAKE_BINARY_DIR}/taglib")
-target_link_libraries(player_audio PUBLIC tag bass)
+target_link_libraries(player_audio PUBLIC tag bass pugixml miniz "-framework CoreFoundation")

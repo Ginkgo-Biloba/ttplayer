@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include "Playlist.hpp"
 
 namespace audio {
 enum class State { stopped, playing, paused };
@@ -14,6 +15,7 @@ public:
   ~Player();
 
   bool open(const std::filesystem::path &file);
+  bool open(const playlist::Track &track);
   bool play();
   bool pause();
   void stop();
@@ -32,7 +34,7 @@ private:
   bool initialized_{};
   unsigned stream_{};
   State state_{State::stopped};
-  double duration_{};
+  double duration_{}, start_{};
   float gain_{1};
   int channels_{};
   std::string title_;

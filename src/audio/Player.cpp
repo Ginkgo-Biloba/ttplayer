@@ -11,14 +11,24 @@ Player::~Player() {
 }
 
 bool Player::open(const std::filesystem::path &file) {
+  playlist::Track track;
+  track.path = file;
+  return open(track);
+}
+
+bool Player::open(const playlist::Track &track) {
+  auto source = playlist::resolve(track);
+  const auto &file = source.file;
   std::error_code error;
-  if (!file.is_absolute() || !std::filesystem::is_regular_file(file, error)) return false;
+  if (source.bytes.empty() && (!file.is_absolute() || !std::filesystem::is_regular_file(file, error))) return false;
   if (!initialized_) {
     if (!silent_) BASS_SetConfig(BASS_CONFIG_DEV_DEFAULT, 1);
     if (!BASS_Init(silent_ ? 0 : -1, 44100, 0, nullptr, nullptr)) return false;
     initialized_ = true;
   }
-  auto candidate = BASS_StreamCreateFile(BASS_FILE_NAME, file.c_str(), 0, 0, BASS_SAMPLE_FLOAT);
+  auto candidate = source.bytes.empty()
+    ? BASS_StreamCreateFile(BASS_FILE_NAME, file.c_str(), 0, 0, BASS_SAMPLE_FLOAT)
+    : BASS_StreamCreateFile(BASS_FILE_MEMCOPY, source.bytes.data(), 0, source.bytes.size(), BASS_SAMPLE_FLOAT);
   if (!candidate) return false;
   const auto length = BASS_ChannelGetLength(candidate, BASS_POS_BYTE);
   const double duration = BASS_ChannelBytes2Seconds(candidate, length);
@@ -29,8 +39,17 @@ bool Player::open(const std::filesystem::path &file) {
     BASS_StreamFree(candidate);
     return false;
   }
-  auto title = readTitle(file);
-  if (title.empty()) title = file.stem().string();
+  const double end = source.end > 0 ? std::min(duration, source.end) : duration;
+  if (source.start >= end ||
+      (source.start && !BASS_ChannelSetPosition(candidate, BASS_ChannelSeconds2Bytes(candidate, source.start), BASS_POS_BYTE)) ||
+      (end < duration && !BASS_ChannelSetPosition(candidate, BASS_ChannelSeconds2Bytes(candidate, end),
+                                                   BASS_POS_BYTE | BASS_POS_END))) {
+    BASS_StreamFree(candidate);
+    return false;
+  }
+  auto title = track.title;
+  if (title.empty() && !file.empty()) title = readTitle(file);
+  if (title.empty()) title = track.label();
   // 确认新文件能播放后再释放原有通道，打开坏文件时保留当前曲目。
   if (state_ == State::playing) BASS_ChannelPause(stream_);
   if (!BASS_ChannelPlay(candidate, false)) {
@@ -41,14 +60,18 @@ bool Player::open(const std::filesystem::path &file) {
   if (stream_) BASS_StreamFree(stream_);
   stream_ = candidate;
   title_ = std::move(title);
-  duration_ = duration;
+  start_ = source.start;
+  duration_ = end - start_;
   channels_ = int(info.chans);
   state_ = State::playing;
   return true;
 }
 
 bool Player::play() {
-  if (!stream_ || !BASS_ChannelPlay(stream_, state_ == State::stopped)) return false;
+  if (!stream_) return false;
+  if (state_ == State::stopped &&
+      !BASS_ChannelSetPosition(stream_, BASS_ChannelSeconds2Bytes(stream_, start_), BASS_POS_BYTE)) return false;
+  if (!BASS_ChannelPlay(stream_, false)) return false;
   state_ = State::playing;
   return true;
 }
@@ -66,7 +89,7 @@ void Player::stop() {
 
 bool Player::seek(double seconds) {
   if (state_ == State::stopped || !std::isfinite(seconds)) return false;
-  const auto offset = BASS_ChannelSeconds2Bytes(stream_, std::clamp(seconds, 0., duration_));
+  const auto offset = BASS_ChannelSeconds2Bytes(stream_, start_ + std::clamp(seconds, 0., duration_));
   return offset != QWORD(-1) && BASS_ChannelSetPosition(stream_, offset, BASS_POS_BYTE);
 }
 
@@ -74,7 +97,7 @@ double Player::position() const {
   if (state_ == State::stopped) return 0;
   const auto bytes = BASS_ChannelGetPosition(stream_, BASS_POS_BYTE);
   if (bytes == QWORD(-1)) return 0;
-  return std::clamp(BASS_ChannelBytes2Seconds(stream_, bytes), 0., duration_);
+  return std::clamp(BASS_ChannelBytes2Seconds(stream_, bytes) - start_, 0., duration_);
 }
 
 bool Player::pollEnd() {

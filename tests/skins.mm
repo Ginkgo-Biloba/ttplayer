@@ -1,3 +1,4 @@
+#import "PlaylistView.h"
 #import "AppearanceSettings.h"
 #import "Playback.h"
 #include "SilentWav.hpp"
@@ -26,10 +27,10 @@ static NSPoint hitPoint(SkinPanel *panel, NSString *name) {
   return NSMakePoint(-1, -1);
 }
 
-static void mouse(SkinPanel *panel, NSEventType type, NSPoint point) {
+static void mouse(NSView *panel, NSEventType type, NSPoint point, NSInteger clicks = 1) {
   NSEvent *event = [NSEvent mouseEventWithType:type location:[panel convertPoint:point toView:nil]
     modifierFlags:0 timestamp:0 windowNumber:panel.window.windowNumber context:nil
-    eventNumber:1 clickCount:1 pressure:1];
+    eventNumber:1 clickCount:clicks pressure:1];
   switch (type) {
     case NSEventTypeMouseMoved: [panel mouseMoved:event]; break;
     case NSEventTypeLeftMouseDown: [panel mouseDown:event]; break;
@@ -281,6 +282,70 @@ int main(int argc, char **argv) {
     while ([playback canPerform:@"pause"] && limit.timeIntervalSinceNow > 0)
       [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
     CHECK(![playback canPerform:@"stop"] && [playback canPerform:@"play"]);
+    auto playlistPanel = [&] { return (SkinPanel *)[music windowForRole:@"playlist"].contentView; };
+    auto view = [&] { return (PlaylistView *)playlistPanel().subviews.firstObject; };
+    CHECK([view() isKindOfClass:PlaylistView.class] && view().commands.numberOfItems == 7);
+    mouse(view(), NSEventTypeLeftMouseDown, {126, 18}, 2);
+    mouse(view(), NSEventTypeLeftMouseUp, {126, 18}, 2);
+    CHECK([playback marked:1]);
+    CHECK([view() drop:tracks point:NSMakePoint(120, 1)]);
+    CHECK(playback.library.active().rows.size() == 4 && [playback marked:3]);
+    CHECK(render(playlistPanel(), @"列表插入"));
+    NSMenuItem *reverse = [[view().commands itemWithTitle:@"排序"].submenu itemWithTitle:@"反转顺序"];
+    CHECK(reverse && [NSApp sendAction:reverse.action to:reverse.target from:reverse]);
+    CHECK([playback marked:0]);
+    mouse(view(), NSEventTypeLeftMouseDown, {123, 1});
+    mouse(view(), NSEventTypeLeftMouseDragged, {123, 35});
+    mouse(view(), NSEventTypeLeftMouseUp, {123, 35});
+    CHECK([playback marked:1]);
+    CHECK([view() drop:tracks point:NSMakePoint(5, 36)]);
+    CHECK(playback.library.lists().size() == 2 && playback.library.index() == 1);
+    CHECK(![playback marked:0] && [playback canPerform:@"pause"]);
+    CHECK([view() drop:tracks point:NSMakePoint(5, 4)]);
+    CHECK(playback.library.lists()[0].rows.size() == 6 && playback.library.active().rows.size() == 2);
+    [playback selectList:0];
+    CHECK([playback marked:1]);
+    CHECK([playback playRow:5]);
+    playback.autoSwitch = YES;
+    [playback seek:9600 final:YES];
+    limit = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (playback.library.index() == 0 && limit.timeIntervalSinceNow > 0)
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+    CHECK(playback.library.index() == 1 && [playback marked:0]);
+    [playback perform:@"stop"];
+    CHECK(![playback marked:0]);
+    CHECK([view() drop:tracks point:NSMakePoint(130, 18)]);
+    CHECK(![playback canPerform:@"pause"]);
+    CHECK([playback createList:@"后台测试"]);
+    NSArray *bulk = @[tracks[0], tracks[1], tracks[0], tracks[1], tracks[0], tracks[1]];
+    CHECK([playback openFiles:bulk]);
+    CHECK([playback openFiles:@[tracks[0]]]);
+    [playback perform:@"stop"];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    CHECK(playback.library.active().rows.size() == 1 && playback.library.active().rows[0].id == 7);
+    [playback removeList];
+    CHECK([playback createList:@"本地音乐"]);
+    [settings saveHistory:@"测试记录" folder:YES recursive:NO];
+    CHECK(!settings.recursive && [[settings history:@"Folder"] isEqual:@"测试记录"]);
+    NSString *samplePath = NSProcessInfo.processInfo.environment[@"TT_TEST_MUSIC"];
+    if (samplePath.length) {
+      NSURL *samples = [NSURL fileURLWithPath:samplePath isDirectory:YES];
+      CHECK([view() drop:@[samples] point:NSMakePoint(128, 1)]);
+      limit = [NSDate dateWithTimeIntervalSinceNow:4];
+      while (!playback.library.active().rows.front().duration && limit.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+      const auto &rows = playback.library.active().rows;
+      CHECK(rows.size() == 6);
+      for (const auto &track : rows) CHECK(track.duration > 0 && track.path.is_absolute());
+      CHECK([playback playRow:1]);
+      [view() selectRange:NSMakeRange(2, 1)];
+      CHECK(render(playlistPanel(), @"本地音乐"));
+      if (fs::exists(root / "Skin/Classic.skn")) {
+        CHECK([music selectSkin:@"Classic.skn"]);
+        CHECK(render(playlistPanel(), @"Classic本地音乐"));
+      }
+      [playback perform:@"stop"];
+    }
     [music.window close];
 
     const auto testFile = root / "Skin" / "示例.skn";

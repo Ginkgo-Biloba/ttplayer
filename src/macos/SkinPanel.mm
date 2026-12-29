@@ -288,6 +288,22 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
     panel->_order = [NSMutableArray new];
     panel->_controls = [NSMutableDictionary new];
     [panel loadControls:node package:package key:key];
+    if ([role isEqual:@"playlist"]) {
+      NSRect list = position(node.child("playlist"));
+      list.size.width += size.width - background.size.width;
+      list.size.height += size.height - background.size.height;
+      panel->_listBounds = NSIntersectionRect(list, panel.bounds);
+      auto toolbar = node.child("toolbar");
+      panel->_toolbarHot = bitmap(package.read(toolbar.attribute("hot_image").value()), key);
+      NSString *style = skinXML(package.read("Playlist.xml"));
+      pugi::xml_document colors;
+      NSMutableDictionary *values = [NSMutableDictionary new];
+      if (style && colors.load_string(style.UTF8String)) {
+        for (auto a : colors.document_element().child("PlayList").attributes())
+          values[@(a.name())] = @(a.value());
+      }
+      panel->_listStyle = values;
+    }
     [panel addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
       options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
               NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -394,6 +410,16 @@ static NSArray<NSImage *> *frames(NSData *data, unsigned key, SkinControl *contr
 }
 
 - (BOOL)isFlipped { return YES; }
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+  return self.fileDrop ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+  NSArray *files = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+    options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+  return files.count && self.fileDrop && self.fileDrop(files);
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }

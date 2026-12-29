@@ -1,6 +1,7 @@
 #include <algorithm>
 #import "SkinController.h"
 #import "Playback.h"
+#import "PlaylistView.h"
 #import "SkinPanel.h"
 #import "AppearanceSettings.h"
 
@@ -63,6 +64,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   _mode = std::clamp<NSInteger>([settings playerValue:@"PlayMode" fallback:2], 0, 4);
   _miniLyric = [settings playerValue:@"LyricVisible2" fallback:0] != 0;
   _playback = playback;
+  [_playback configure:data settings:settings];
   _playback.elapsed = [settings playerValue:@"ShowElapsedTime" fallback:1] != 0;
   __weak SkinController *weakSelf = self;
   _playback.refresh = ^{ [weakSelf updatePlayback]; };
@@ -190,6 +192,20 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     SkinPanel *panel = _panels[role];
     panel.delegate = self;
     panel.menu = [self contextMenu];
+    if ([role isEqual:@"playlist"]) {
+      (void)[[PlaylistView alloc] initWithPanel:panel playback:_playback
+                                  layout:[_directory URLByAppendingPathComponent:file]];
+    }
+    if ([role isEqual:@"player"] || [role isEqual:@"mini"] || [role isEqual:@"playlist"]) {
+      [panel registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+      __weak Playback *weakPlayer = _playback;
+      BOOL replace = ![role isEqual:@"playlist"];
+      panel.fileDrop = ^BOOL(NSArray<NSURL *> *files) {
+        Playback *player = weakPlayer;
+        if (!player) return NO;
+        return [player importFiles:files list:player.library.index() at:NSNotFound replace:replace];
+      };
+    }
     if (_windows[role]) {
       [_windows[role] setContentSize:panel.frame.size];
       _windows[role].contentView = panel;
@@ -302,7 +318,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     item.state = [role integerValue] == _mode;
   } else if ([role isEqual:@"mute"]) {
     item.state = _muted;
-  } else if ([@[@"open", @"play", @"pause", @"stop", @"prev", @"next"] containsObject:role]) {
+  } else if ([@[@"open", @"folder", @"add", @"play", @"pause", @"stop", @"prev", @"next"] containsObject:role]) {
     return [_playback canPerform:role];
   } else if ([role isEqual:@"exit"] || [role isEqual:@"set"]) {
     return YES;
@@ -336,6 +352,8 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   NSMenu *menu = [[NSMenu alloc] initWithTitle:@"播放"];
   [self addCommand:@"open" title:@"打开文件…" icon:57601 menu:menu];
   [menu itemAtIndex:0].keyEquivalent = @"o";
+  [self addCommand:@"folder" title:@"打开文件夹…" icon:0 menu:menu];
+  [self addCommand:@"add" title:@"添加文件…" icon:0x7f09 menu:menu];
   [menu addItem:NSMenuItem.separatorItem];
   [self addCommand:@"play" title:@"播放" icon:32000 menu:menu];
   [self addCommand:@"pause" title:@"暂停" icon:32001 menu:menu];

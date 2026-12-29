@@ -18,4 +18,7 @@ typedef NS_ENUM(NSInteger, PlayerAppearance) {
 - (instancetype)initWithFile:(NSURL *)file;
 - (NSInteger)playerValue:(NSString *)field fallback:(NSInteger)fallback;
 - (void)savePlayerValue:(NSInteger)value field:(NSString *)field;
+- (NSString *)history:(NSString *)field;
+- (BOOL)recursive;
+- (void)saveHistory:(NSString *)path folder:(BOOL)folder recursive:(BOOL)recursive;
 @end

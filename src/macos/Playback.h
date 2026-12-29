@@ -1,13 +1,28 @@
 #pragma once
 #import <AppKit/AppKit.h>
 
-@class SkinPanel;
+#include "Playlist.hpp"
+@class SkinPanel, AppearanceSettings;
 @interface Playback : NSObject
 @property(nonatomic, copy) void (^refresh)(void);
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic) NSInteger mode;
 @property(nonatomic) BOOL elapsed;
 - (instancetype)initSilent:(BOOL)silent;
+@property(nonatomic, copy) void (^changed)(void);
+@property(nonatomic, copy) void (^selected)(NSRange);
+@property(nonatomic) BOOL autoSwitch;
+- (void)configure:(NSURL *)data settings:(AppearanceSettings *)settings;
+- (const playlist::Library &)library;
+- (BOOL)marked:(NSUInteger)row;
+- (BOOL)playRow:(NSUInteger)row;
+- (void)selectList:(NSUInteger)index;
+- (BOOL)createList:(NSString *)name;
+- (void)renameList:(NSString *)name;
+- (void)removeList;
+- (BOOL)saveList:(playlist::List)list;
+- (BOOL)importFiles:(NSArray<NSURL *> *)files list:(NSUInteger)index
+                 at:(NSUInteger)row replace:(BOOL)replace;
 - (BOOL)openFiles:(NSArray<NSURL *> *)files;
 - (void)setVolume:(NSInteger)volume muted:(BOOL)muted;
 - (void)update:(SkinPanel *)panel;

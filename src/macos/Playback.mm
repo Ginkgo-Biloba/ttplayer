@@ -1,9 +1,11 @@
 #import "Playback.h"
+#import "AppearanceSettings.h"
 #import "SkinPanel.h"
 #import <CoreAudio/CoreAudio.h>
 #include "Player.hpp"
 #include <algorithm>
 #include <memory>
+#include <unordered_map>
 
 namespace {
 using audio::State;
@@ -29,10 +31,13 @@ bool alive(AudioObjectID id) {
 
 @implementation Playback {
   std::unique_ptr<audio::Player> _player;
-  NSArray<NSURL *> *_files;
-  NSInteger _index;
+  std::unique_ptr<playlist::Library> _library;
+  AppearanceSettings *_settings;
+  playlist::Shuffle _shuffle;
+  dispatch_queue_t _tags;
+  std::string _sourceList;
+  playlist::Id _sourceRow;
   NSUInteger _session;
-  NSMutableArray<NSNumber *> *_order;
   NSTimer *_timer;
   AudioObjectPropertyListenerBlock _listener;
   AudioObjectID _output;
@@ -43,6 +48,7 @@ bool alive(AudioObjectID id) {
 - (instancetype)initSilent:(BOOL)silent {
   if (!(self = [super init])) return nil;
   _silent = silent;
+  _tags = dispatch_queue_create("TTPlayer.tags", DISPATCH_QUEUE_SERIAL);
   _elapsed = YES;
   _preview = -1;
   _player = std::make_unique<audio::Player>(silent);
@@ -102,14 +108,45 @@ bool alive(AudioObjectID id) {
   if (_refresh) _refresh();
 }
 
+- (void)configure:(NSURL *)data settings:(AppearanceSettings *)settings {
+  _settings = settings;
+  _library = std::make_unique<playlist::Library>(data.fileSystemRepresentation);
+  _autoSwitch = [settings playerValue:@"AutoSwitchList" fallback:0] != 0;
+  [self rebuildOrder];
+}
+
+- (const playlist::Library &)library { return *_library; }
+
+- (BOOL)marked:(NSUInteger)row {
+  auto &list = _library->active();
+  return _player->state() != State::stopped && _sourceList == list.id &&
+         row < list.rows.size() && list.rows[row].id == _sourceRow;
+}
+
+- (void)setAutoSwitch:(BOOL)enabled {
+  _autoSwitch = enabled;
+  [_settings savePlayerValue:enabled field:@"AutoSwitchList"];
+}
+
 - (void)tick {
   if (_player->pollEnd()) {
     _preview = -1;
+    const auto &list = _library->active();
+    auto count = list.rows.size();
+    bool last = _mode == 4 ? _shuffle.last() :
+      list.current && list.find(list.current) + 1 == count;
     if (_mode == 1) _player->play();
-    else if (_mode != 0 && [self canPerform:@"next"]) {
+    else if (_mode >= 2 && _autoSwitch && (!count || last)) {
+      size_t next = _library->index() + 1;
+      if (next < _library->lists().size() || _mode != 2) {
+        [self selectList:next % _library->lists().size()];
+        if (!_library->active().rows.empty()) [self playRow:0];
+      }
+    } else if (_mode >= 2 && [self canPerform:@"next"]) {
       [self perform:@"next"];
       return;
     }
+    if (_changed) _changed();
   }
   [self notify];
 }
@@ -126,13 +163,9 @@ bool alive(AudioObjectID id) {
 }
 
 - (void)rebuildOrder {
-  _order = [NSMutableArray new];
-  for (NSUInteger i = 0; i < _files.count; ++i) [_order addObject:@(i)];
-  if (_mode != 4 || _order.count < 2) return;
-  [_order exchangeObjectAtIndex:0 withObjectAtIndex:_index];
-  for (NSUInteger i = 1; i < _order.count; ++i) {
-    [_order exchangeObjectAtIndex:i withObjectAtIndex:1 + arc4random_uniform(uint32_t(i))];
-  }
+  if (!_library || _mode != 4) return;
+  const auto &list = _library->active();
+  _shuffle.reset(list.rows.size(), list.find(list.current));
 }
 
 - (void)error:(NSString *)text {
@@ -142,42 +175,192 @@ bool alive(AudioObjectID id) {
   [alert beginSheetModalForWindow:_window completionHandler:nil];
 }
 
-- (BOOL)openFiles:(NSArray<NSURL *> *)files {
-  if (!files.count) return NO;
-  for (NSURL *file in files) if (!file.isFileURL) return NO;
+- (BOOL)persisted:(BOOL)ok {
+  if (!ok) [self error:@"无法保存播放列表，请检查写入权限或列表文件格式。"];
+  return ok;
+}
+
+- (void)reload {
+  [self rebuildOrder];
+  if (_changed) _changed();
+  [self notify];
+}
+
+- (void)selectList:(NSUInteger)index {
+  if (index == _library->index()) return;
+  [self persisted:_library->select(index)];
+  [self reload];
+}
+
+- (BOOL)createList:(NSString *)name {
+  BOOL ok = [self persisted:_library->create(name.UTF8String)];
+  [self reload];
+  return ok;
+}
+
+- (void)renameList:(NSString *)name {
+  [self persisted:_library->rename(name.UTF8String)];
+  [self reload];
+}
+
+- (void)removeList {
+  [self persisted:_library->remove()];
+  [self reload];
+}
+
+- (BOOL)saveList:(playlist::List)list {
+  BOOL ok = [self persisted:_library->save(_library->index(), std::move(list))];
+  [self reload];
+  return ok;
+}
+
+- (BOOL)startList:(NSUInteger)index row:(NSUInteger)row resetOrder:(BOOL)reset {
+  if (index >= _library->lists().size()) return NO;
+  const auto &list = _library->lists()[index];
+  if (row >= list.rows.size()) return NO;
+  const auto &track = list.rows[row];
   [self observeOutput];
-  if (!_player->open(files.firstObject.fileSystemRepresentation)) {
-    [self error:[NSString stringWithFormat:@"无法播放「%@」，请检查文件格式和音频输出设备。",
-                 files.firstObject.lastPathComponent]];
+  if (!_player->open(track)) {
+    [self error:[NSString stringWithFormat:@"无法播放「%@」，请检查文件和音频输出设备。",
+                 @(track.label().c_str())]];
+    [self notify];
     return NO;
   }
+  _sourceRow = track.id;
+  _sourceList = list.id;
   ++_session;
-  _files = [files copy];
-  _index = 0;
   _preview = -1;
-  [self rebuildOrder];
+  [self persisted:_library->mark(index, track.id)];
+  if (reset) [self rebuildOrder];
+  if (_changed) _changed();
   [self notify];
   return YES;
 }
 
-- (void)chooseFiles {
+- (BOOL)playRow:(NSUInteger)row {
+  return [self startList:_library->index() row:row resetOrder:YES];
+}
+
+- (BOOL)openFiles:(NSArray<NSURL *> *)files {
+  return [self importFiles:files list:_library->index() at:0 replace:YES];
+}
+
+// 标签回到主线程时，用户可能已排序、删行、改标签或切换列表。
+- (void)readBatch:(NSUInteger)index start:(size_t)start count:(size_t)count {
+  if (count <= 5) return;
+  const auto &list = _library->lists()[index];
+  auto listID = list.id;
+  auto batch = std::make_shared<std::vector<playlist::Track>>(
+    list.rows.begin() + start, list.rows.begin() + start + count);
+  __weak Playback *weakSelf = self;
+  dispatch_async(_tags, ^{
+    for (auto &track : *batch) playlist::readTags(track);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      Playback *host = weakSelf;
+      if (!host) return;
+      const auto &lists = host->_library->lists();
+      auto it = std::find_if(lists.begin(), lists.end(), [&](const auto &l) { return l.id == listID; });
+      if (it == lists.end()) return;
+      std::unordered_map<playlist::Id, const playlist::Track *> tags;
+      for (const auto &track : *batch) tags.emplace(track.id, &track);
+      auto updated = *it;
+      bool changed = false;
+      for (auto &row : updated.rows) {
+        auto result = tags.find(row.id);
+        if (result == tags.end() || row.path != result->second->path || row.duration ||
+            !row.artist.empty() || !row.album.empty() || !row.title.empty()) continue;
+        row = *result->second;
+        changed = true;
+      }
+      if (!changed) return;
+      [host persisted:host->_library->save(it - lists.begin(), std::move(updated))];
+      if (host.changed) host.changed();
+    });
+  });
+}
+
+- (BOOL)importFiles:(NSArray<NSURL *> *)files list:(NSUInteger)index
+                 at:(NSUInteger)row replace:(BOOL)replace {
+  std::vector<playlist::fs::path> paths;
+  NSString *newName = @"新建列表";
+  for (NSURL *file in files) {
+    if (!file.isFileURL || !file.path.isAbsolutePath) return NO;
+    paths.emplace_back(file.fileSystemRepresentation);
+    BOOL directory = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:file.path isDirectory:&directory] && directory)
+      newName = file.lastPathComponent;
+  }
+  auto rows = playlist::collect(paths, _settings.recursive, true);
+  if (rows.empty()) return NO;
+  if (index == NSNotFound) {
+    size_t count = rows.size();
+    BOOL ok = [self persisted:_library->create(newName.UTF8String, std::move(rows))];
+    if (ok) [self readBatch:_library->index() start:0 count:count];
+    [self reload];
+    return ok;
+  }
+  if (index >= _library->lists().size()) return NO;
+  auto list = _library->lists()[index];
+  bool play = replace || (!list.current && _player->state() == State::stopped);
+  if (replace) {
+    list.rows.clear();
+    list.current = 0;
+  }
+  auto at = std::min<size_t>(row, list.rows.size());
+  auto count = rows.size();
+  list.insert(at, std::move(rows));
+  if (![self persisted:_library->save(index, std::move(list))]) return NO;
+  [self readBatch:index start:at count:count];
+  if (replace) {
+    _player->stop();
+    _sourceList.clear();
+    _sourceRow = 0;
+  }
+  [self reload];
+  if (index == _library->index() && _selected) _selected(NSMakeRange(at, replace ? 1 : count));
+  if (play) return [self startList:index row:at resetOrder:YES];
+  return YES;
+}
+
+- (void)chooseFiles:(NSString *)command {
+  BOOL folders = [command isEqual:@"folder"];
   NSOpenPanel *picker = [NSOpenPanel openPanel];
-  picker.allowsMultipleSelection = YES;
-  picker.canChooseDirectories = NO;
-  // OGG 等扩展名在没有第三方文件关联时可能不属于系统的音频类型。
-  picker.message = @"选择一个或多个本地音频文件";
-  if ([picker runModal] == NSModalResponseOK) [self openFiles:picker.URLs];
+  picker.allowsMultipleSelection = !folders;
+  picker.canChooseDirectories = folders;
+  picker.canChooseFiles = !folders;
+  picker.message = folders ? @"选择要添加到播放列表的文件夹" : @"选择一个或多个本地音频文件";
+  NSString *last = [_settings history:folders ? @"Folder" : @"SoundPath"];
+  if (last.isAbsolutePath) {
+    NSURL *url = [NSURL fileURLWithPath:last];
+    picker.directoryURL = url.hasDirectoryPath ? url : url.URLByDeletingLastPathComponent;
+  }
+  NSButton *check = [NSButton checkboxWithTitle:@"包括子目录" target:nil action:nil];
+  if (folders) {
+    check.state = _settings.recursive;
+    [check sizeToFit];
+    picker.accessoryView = check;
+    picker.accessoryViewDisclosed = YES;
+  }
+  if ([picker runModal] != NSModalResponseOK) return;
+  NSURL *first = picker.URLs.firstObject;
+  NSString *path = picker.URLs.count > 1 ? first.URLByDeletingLastPathComponent.path : first.path;
+  [_settings saveHistory:path folder:folders recursive:check.state == NSControlStateValueOn];
+  BOOL replace = [command isEqual:@"open"];
+  [self importFiles:picker.URLs list:_library->index() at:replace ? 0 : NSNotFound replace:replace];
 }
 
 - (BOOL)canPerform:(NSString *)command {
-  if ([command isEqual:@"open"]) return YES;
-  if (!_files.count) return NO;
-  if ([command isEqual:@"play"]) return _player->state() != State::playing;
+  if ([@[@"open", @"add", @"folder"] containsObject:command]) return YES;
+  if (!_library) return NO;
+  const auto &list = _library->active();
+  auto count = list.rows.size();
+  if ([command isEqual:@"play"]) return (count || _player->state() == State::paused) && _player->state() != State::playing;
   if ([command isEqual:@"pause"]) return _player->state() == State::playing;
   if ([command isEqual:@"stop"] || [command isEqual:@"progress"]) return _player->state() != State::stopped;
-  if ([command isEqual:@"prev"] || [command isEqual:@"next"]) {
+  if (count && ([command isEqual:@"prev"] || [command isEqual:@"next"])) {
     if (_mode == 1 || _mode == 3 || _mode == 4) return YES;
-    return [command isEqual:@"next"] ? _index + 1 < NSInteger(_files.count) : _index > 0;
+    auto pos = list.find(list.current);
+    return [command isEqual:@"next"] ? !list.current || pos + 1 < count : list.current && pos > 0;
   }
   return NO;
 }
@@ -185,27 +368,33 @@ bool alive(AudioObjectID id) {
 - (void)perform:(NSString *)command {
   if ([command isEqual:@"toggle"]) command = _player->state() == State::playing ? @"pause" : @"play";
   if (![self canPerform:command]) return;
-  if ([command isEqual:@"open"]) {
-    [self chooseFiles];
+  if ([@[@"open", @"add", @"folder"] containsObject:command]) {
+    [self chooseFiles:command];
     return;
   }
   ++_session;
   _preview = -1;
+  const auto &list = _library->active();
   if ([command isEqual:@"play"]) {
+    if (_player->state() == State::stopped) {
+      [self playRow:list.current ? list.find(list.current) : 0];
+      return;
+    }
     if (!_player->play()) [self error:@"无法恢复播放，请检查音频输出设备。"];
   } else if ([command isEqual:@"pause"]) {
     if (!_player->pause()) _player->stop();
   } else if ([command isEqual:@"stop"]) {
     _player->stop();
   } else if ([command isEqual:@"prev"] || [command isEqual:@"next"]) {
-    NSInteger pos = [_order indexOfObject:@(_index)];
-    NSInteger count = _files.count;
-    NSInteger step = [command isEqual:@"next"] ? 1 : -1;
-    NSInteger next = _order[(pos + step + count) % count].integerValue;
-    NSURL *file = _files[next];
-    if (_player->open(file.fileSystemRepresentation)) _index = next;
-    else [self error:[NSString stringWithFormat:@"无法播放「%@」。", file.lastPathComponent]];
+    int step = [command isEqual:@"next"] ? 1 : -1;
+    auto count = list.rows.size();
+    auto pos = list.current ? list.find(list.current) : (step > 0 ? count - 1 : 0);
+    auto next = _mode == 4 ? _shuffle.move(step) : (pos + count + step) % count;
+    if (![self startList:_library->index() row:next resetOrder:NO] && _mode == 4)
+      _shuffle.move(-step);
+    return;
   }
+  if (_changed) _changed();
   [self notify];
 }
 
@@ -225,14 +414,17 @@ bool alive(AudioObjectID id) {
     [panel setControl:name enabled:[self canPerform:name] checked:NO];
   BOOL playing = _player->state() == State::playing;
   [panel setPlaying:playing];
-  double duration = _player->duration();
+  double duration = _sourceRow ? _player->duration() : 0;
   double position = _preview < 0 ? _player->position() : _preview;
   [panel setControl:@"progress" value:duration ? lround(position * 10000. / duration) : 0];
   NSInteger seconds = _elapsed ? position : MAX(0., duration - position);
   NSString *clock = [NSString stringWithFormat:@"%@%02ld:%02ld", _elapsed ? @"" : @"-",
                      seconds / 60, seconds % 60];
   [panel setText:clock forControl:@"led"];
-  if (!_files.count) return;
+  if (!_sourceRow) {
+    for (NSString *field in @[@"status", @"info", @"stereo"]) [panel setText:@"" forControl:field];
+    return;
+  }
   [panel setText:@(_player->title().c_str()) forControl:@"info"];
   [panel setText:playing ? @"播放" : _player->state() == State::paused ? @"暂停" : @"停止"
       forControl:@"status"];
