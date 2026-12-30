@@ -340,26 +340,66 @@ void SkinRenderer::drawSkinWindow(
     design_sz = state.override_design_size;
   tt::core::RectI const dst_full{0, 0, design_sz.width, design_sz.height};
 
+  if (state.hide_skin_chrome && win.kind == tt::skin::SkinWindowKind::Lyric) {
+    if (state.custom_lyric_draw)
+      state.custom_lyric_draw(rt, dwrite, dst_full);
+    return;
+  }
+
+  tt::core::SizeI const bg_design_sz = bitmaps.getImageSize(win.image);
+
+  // If lyric area background transparency is active, carve out the LyricArea rect when drawing the skin background
+  tt::core::RectI lyric_hole{};
+  if (state.clear_lyric_bg && win.kind == tt::skin::SkinWindowKind::Lyric) {
+    for (auto const& raw_ctrl : win.controls) {
+      if (raw_ctrl.type == tt::skin::SkinControlType::LyricArea) {
+        lyric_hole = detail::anchorControlBounds(raw_ctrl, bg_design_sz, design_sz);
+        break;
+      }
+    }
+  }
+
   // 1. Background image (or 9-patch if resize_rect is defined)
   if (ID2D1Bitmap* bg = bitmaps.getBitmap(rt, win.image)) {
     D2D1_SIZE_F const bg_sz = bg->GetSize();
     tt::core::RectI const src_full{0, 0, static_cast<int>(bg_sz.width), static_cast<int>(bg_sz.height)};
-    if (win.has_resize_rect && !win.resize_rect.empty()) {
-      tt::core::InsetsI const insets{
-        win.resize_rect.left(),
-        win.resize_rect.top(),
-        std::max(0, src_full.width - win.resize_rect.right()),
-        std::max(0, src_full.height - win.resize_rect.bottom())
+    auto drawBg = [&]() {
+      if (win.has_resize_rect && !win.resize_rect.empty()) {
+        tt::core::InsetsI const insets{
+          win.resize_rect.left(),
+          win.resize_rect.top(),
+          std::max(0, src_full.width - win.resize_rect.right()),
+          std::max(0, src_full.height - win.resize_rect.bottom())
+        };
+        auto const slices = tt::core::computeNinePatch(src_full, dst_full, insets);
+        for (auto const& slice : slices) {
+          if (slice.src.empty() || slice.dst.empty())
+            continue;
+          D2D1_RECT_F const sr = detail::toD2DRect(slice.src);
+          rt->DrawBitmap(bg, detail::toD2DRect(slice.dst), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &sr);
+        }
+      } else {
+        rt->DrawBitmap(bg, detail::toD2DRect(dst_full), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      }
+    };
+
+    if (!lyric_hole.empty()) {
+      // Draw background in 4 non-overlapping strips around lyric_hole so the hole stays alpha=0
+      tt::core::RectI const strips[4] = {
+        {dst_full.left(), dst_full.top(), dst_full.width, std::max(0, lyric_hole.top() - dst_full.top())},
+        {dst_full.left(), lyric_hole.bottom(), dst_full.width, std::max(0, dst_full.bottom() - lyric_hole.bottom())},
+        {dst_full.left(), lyric_hole.top(), std::max(0, lyric_hole.left() - dst_full.left()), lyric_hole.height},
+        {lyric_hole.right(), lyric_hole.top(), std::max(0, dst_full.right() - lyric_hole.right()), lyric_hole.height}
       };
-      auto const slices = tt::core::computeNinePatch(src_full, dst_full, insets);
-      for (auto const& slice : slices) {
-        if (slice.src.empty() || slice.dst.empty())
+      for (auto const& st_rc : strips) {
+        if (st_rc.empty())
           continue;
-        D2D1_RECT_F const sr = detail::toD2DRect(slice.src);
-        rt->DrawBitmap(bg, detail::toD2DRect(slice.dst), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &sr);
+        rt->PushAxisAlignedClip(detail::toD2DRect(st_rc), D2D1_ANTIALIAS_MODE_ALIASED);
+        drawBg();
+        rt->PopAxisAlignedClip();
       }
     } else {
-      rt->DrawBitmap(bg, detail::toD2DRect(dst_full), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      drawBg();
     }
   }
 
@@ -370,8 +410,6 @@ void SkinRenderer::drawSkinWindow(
       break;
     }
   }
-
-  tt::core::SizeI const bg_design_sz = bitmaps.getImageSize(win.image);
 
   // 2. Controls
   for (auto const& raw_ctrl : win.controls) {
@@ -744,37 +782,41 @@ void SkinRenderer::drawSkinWindow(
         }
       }
     } else if (ctrl.type == tt::skin::SkinControlType::LyricArea) {
-      tt::win::ComPtr<ID2D1SolidColorBrush> bg_brush;
-      tt::win::ComPtr<ID2D1SolidColorBrush> text_brush;
-      tt::win::ComPtr<ID2D1SolidColorBrush> hi_brush;
-      rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.bkgnd, 1.0f), &bg_brush);
-      rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.text, 1.0f), &text_brush);
-      rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.hilight, 1.0f), &hi_brush);
+      if (state.custom_lyric_draw) {
+        state.custom_lyric_draw(rt, dwrite, ctrl.bounds);
+      } else {
+        tt::win::ComPtr<ID2D1SolidColorBrush> bg_brush;
+        tt::win::ComPtr<ID2D1SolidColorBrush> text_brush;
+        tt::win::ComPtr<ID2D1SolidColorBrush> hi_brush;
+        rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.bkgnd, 1.0f), &bg_brush);
+        rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.text, 1.0f), &text_brush);
+        rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.hilight, 1.0f), &hi_brush);
 
-      if (bg_brush)
-        rt->FillRectangle(detail::toD2DRect(ctrl.bounds), bg_brush.Get());
+        if (bg_brush)
+          rt->FillRectangle(detail::toD2DRect(ctrl.bounds), bg_brush.Get());
 
-      if (dwrite && text_brush) {
-        tt::win::ComPtr<IDWriteTextFormat> fmt;
-        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &fmt))) {
-          fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-          fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-          fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-          wchar_t const* lines[] = {
-            L"千千静听 歌词预览",
-            detail::sampleTextForTag(L"info", state.text_mode),
-            L"音乐随心听"
-          };
-          float const line_h = 22.0f;
-          float const cy = static_cast<float>(ctrl.bounds.top()) + (static_cast<float>(ctrl.bounds.height) - line_h * 3.0f) * 0.5f;
-          for (int i = 0; i < 3; ++i) {
-            D2D1_RECT_F const lrc = D2D1::RectF(
-                static_cast<float>(ctrl.bounds.left() + 4),
-                cy + line_h * static_cast<float>(i),
-                static_cast<float>(ctrl.bounds.right() - 4),
-                cy + line_h * static_cast<float>(i + 1));
-            ID2D1SolidColorBrush* br = (i == 1 && hi_brush) ? hi_brush.Get() : text_brush.Get();
-            rt->DrawText(lines[i], static_cast<UINT32>(wcslen(lines[i])), fmt.Get(), lrc, br);
+        if (dwrite && text_brush) {
+          tt::win::ComPtr<IDWriteTextFormat> fmt;
+          if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &fmt))) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            wchar_t const* lines[] = {
+              L"千千静听 歌词预览",
+              detail::sampleTextForTag(L"info", state.text_mode),
+              L"音乐随心听"
+            };
+            float const line_h = 22.0f;
+            float const cy = static_cast<float>(ctrl.bounds.top()) + (static_cast<float>(ctrl.bounds.height) - line_h * 3.0f) * 0.5f;
+            for (int i = 0; i < 3; ++i) {
+              D2D1_RECT_F const lrc = D2D1::RectF(
+                  static_cast<float>(ctrl.bounds.left() + 4),
+                  cy + line_h * static_cast<float>(i),
+                  static_cast<float>(ctrl.bounds.right() - 4),
+                  cy + line_h * static_cast<float>(i + 1));
+              ID2D1SolidColorBrush* br = (i == 1 && hi_brush) ? hi_brush.Get() : text_brush.Get();
+              rt->DrawText(lines[i], static_cast<UINT32>(wcslen(lines[i])), fmt.Get(), lrc, br);
+            }
           }
         }
       }

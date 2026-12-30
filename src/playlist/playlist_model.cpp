@@ -388,13 +388,13 @@ bool PlaylistManager::renamePlaylist(std::uint64_t playlist_id, std::wstring new
   return false;
 }
 
-void PlaylistManager::sortPlaylistsByName()
+void PlaylistManager::sortPlaylistsByName(bool ascending)
 {
   if (lists.size() <= 2)
     return;
   // Keep index 0 (default playlist) pinned at top, sort the rest by name
-  std::sort(lists.begin() + 1, lists.end(), [](Playlist const& a, Playlist const& b) {
-    return a.name < b.name;
+  std::sort(lists.begin() + 1, lists.end(), [ascending](Playlist const& a, Playlist const& b) {
+    return ascending ? (a.name < b.name) : (b.name < a.name);
   });
 }
 
@@ -1203,19 +1203,6 @@ void writeTrackXmlNode(pugi::xml_node pl_node, TrackItem const& tr, bool save_ta
   if (tr.bitrate_kbps > 0)
     t_node.append_attribute("bitrate_kbps") = tr.bitrate_kbps;
   t_node.append_attribute("info_loaded") = true;
-
-  if (!tr.extra_tags.empty())
-  {
-    auto tag_node = t_node.append_child("tag");
-    for (auto const& kv : tr.extra_tags)
-    {
-      if (kv.first.empty() || kv.second.empty())
-        continue;
-      auto f_node = tag_node.append_child("f");
-      f_node.append_attribute("name") = tt::core::wideToUtf8(kv.first).c_str();
-      f_node.append_attribute("val") = tt::core::wideToUtf8(kv.second).c_str();
-    }
-  }
 }
 
 TrackItem readTrackXmlNode(pugi::xml_node t_node, std::uint64_t id, std::error_code& ec)

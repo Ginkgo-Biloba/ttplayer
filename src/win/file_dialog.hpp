@@ -15,6 +15,7 @@ struct FolderDialogResult {
 
 std::optional<std::filesystem::path> openSkinFileDialog(HWND owner);
 std::vector<std::filesystem::path> openAudioFilesDialog(HWND owner, bool allow_multi);
+std::vector<std::filesystem::path> openPlaylistFilesDialog(HWND owner, bool allow_multi);
 std::optional<std::filesystem::path> openFolderDialog(HWND owner, wchar_t const* title);
 std::optional<FolderDialogResult> openFolderDialogWithSubfolders(
     HWND owner,

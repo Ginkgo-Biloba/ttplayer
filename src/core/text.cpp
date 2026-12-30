@@ -35,6 +35,29 @@ static bool tryMultiByteToWide(UINT codepage, DWORD flags, std::string_view byte
   return true;
 }
 
+static bool looksLikeGbkBytes(std::string_view raw) {
+  bool has_gb2312_pair = false;
+  size_t i = 0;
+  while (i < raw.size()) {
+    unsigned char const b0 = static_cast<unsigned char>(raw[i]);
+    if (b0 < 0x80) {
+      ++i;
+      continue;
+    }
+    if (i + 1 >= raw.size())
+      return false;
+    unsigned char const b1 = static_cast<unsigned char>(raw[i + 1]);
+    if (b0 >= 0x81 && b0 <= 0xFE && ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFE))) {
+      if (b0 >= 0xA1 && b0 <= 0xF7 && b1 >= 0xA1 && b1 <= 0xFE)
+        has_gb2312_pair = true;
+      i += 2;
+    } else {
+      return false;
+    }
+  }
+  return has_gb2312_pair;
+}
+
 static std::wstring decodeUtf16Le(std::string_view bytes) {
   size_t const count = bytes.size() / 2;
   std::wstring result(count, L'\0');
@@ -129,6 +152,15 @@ DecodedText decodeBytes(std::string_view bytes, TextEncoding hint) {
       result.detected = TextEncoding::Utf8;
       return result;
     }
+    if (detail::looksLikeGbkBytes(bytes) &&
+        detail::tryMultiByteToWide(936, MB_ERR_INVALID_CHARS, bytes, result.text)) {
+      result.detected = TextEncoding::Gbk;
+      return result;
+    }
+    if (detail::tryMultiByteToWide(1252, MB_ERR_INVALID_CHARS, bytes, result.text)) {
+      result.detected = TextEncoding::Latin1;
+      return result;
+    }
     if (detail::tryMultiByteToWide(936, MB_ERR_INVALID_CHARS, bytes, result.text)) {
       result.detected = TextEncoding::Gbk;
       return result;
@@ -178,6 +210,12 @@ DecodedText decodeBytes(std::string_view bytes, TextEncoding hint) {
       if (!detail::tryMultiByteToWide(932, MB_ERR_INVALID_CHARS, bytes, result.text)) {
         result.lossy = true;
         detail::tryMultiByteToWide(932, 0, bytes, result.text);
+      }
+      break;
+    case TextEncoding::Latin1:
+      if (!detail::tryMultiByteToWide(1252, MB_ERR_INVALID_CHARS, bytes, result.text)) {
+        result.lossy = true;
+        detail::tryMultiByteToWide(1252, 0, bytes, result.text);
       }
       break;
     case TextEncoding::Auto:

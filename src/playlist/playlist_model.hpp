@@ -86,7 +86,7 @@ public:
   std::uint64_t createPlaylist(std::wstring name);
   bool removePlaylist(std::uint64_t playlist_id);
   bool renamePlaylist(std::uint64_t playlist_id, std::wstring new_name);
-  void sortPlaylistsByName();
+  void sortPlaylistsByName(bool ascending = true);
 
   Playlist* findPlaylist(std::uint64_t playlist_id);
   Playlist const* findPlaylist(std::uint64_t playlist_id) const;

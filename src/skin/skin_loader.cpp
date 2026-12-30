@@ -126,7 +126,13 @@ static void classifyControl(std::wstring_view tag, SkinControlType& type_out, tt
   } else if (tag.rfind(L"mode_", 0) == 0) {
     type_out = SkinControlType::Button;
     cmd_out = CommandId::CyclePlayMode;
-  } else if (tag == L"ontop" || tag == L"desklrc" || tag == L"title" ||
+  } else if (tag == L"ontop") {
+    type_out = SkinControlType::Button;
+    cmd_out = CommandId::ToggleAlwaysOnTop;
+  } else if (tag == L"desklrc") {
+    type_out = SkinControlType::Button;
+    cmd_out = CommandId::ToggleDesktopLyrics;
+  } else if (tag == L"title" ||
              tag == L"toolbar" || tag == L"list" || tag == L"settings" ||
              tag == L"kalaok" || tag == L"lines" || tag == L"lock" ||
              tag == L"return" || tag == L"zoomin" || tag == L"zoomout") {

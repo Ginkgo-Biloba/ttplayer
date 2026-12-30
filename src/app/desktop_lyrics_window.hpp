@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/lyric_menu.hpp"
 #include "lyrics/lrc_parser.hpp"
 #include "render/d2d_context.hpp"
 #include "render/skin_renderer.hpp"
@@ -55,6 +56,8 @@ struct DesktopLyricsCallbacks {
   std::function<void(int delta_pt)> on_zoom_font;
   std::function<void(int index)> on_select_profile;
   std::function<void(std::int64_t delta_us)> on_adjust_offset;
+  std::function<void(LyricAdjustScope scope, std::int64_t delta_us)> on_adjust_lyrics;
+  std::function<void()> on_adjust_all_custom;
   std::function<void()> on_reset_offset;
   std::function<void()> on_close_mode;
   std::function<void()> on_open_options;

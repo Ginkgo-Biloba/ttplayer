@@ -8,6 +8,10 @@
 
 namespace tt::audio {
 
+// 0 = APEv2 > ID3v2, 1 = ID3v2 > APEv2
+void setMp3TagReadPriority(int priority);
+int mp3TagReadPriority();
+
 bool readTrackMetadata(
     std::filesystem::path const& path,
     TrackMetadata& out_meta,

@@ -78,12 +78,13 @@ constexpr std::array<IntOption, 3> kThemeOptions = {{
     {2, L"深色"},
 }};
 
-constexpr std::array<IntOption, 8> kUiScaleOptions = {{
+constexpr std::array<IntOption, 9> kUiScaleOptions = {{
     {0, L"跟随系统"},
     {100, L"100%"},
     {125, L"125%"},
     {150, L"150%"},
     {200, L"200%"},
+    {225, L"225%"},
     {250, L"250%"},
     {300, L"300%"},
     {400, L"400%"},
@@ -91,9 +92,9 @@ constexpr std::array<IntOption, 8> kUiScaleOptions = {{
 
 constexpr std::array<FloatOption, 6> kSpeedPresets = {{
     {0.5f, L"0.5"},
-    {0.75f, L"0.75"},
+    {0.8f, L"0.8"},
     {1.0f, L"1.0"},
-    {1.25f, L"1.25"},
+    {1.2f, L"1.2"},
     {1.5f, L"1.5"},
     {2.0f, L"2.0"},
 }};
@@ -130,7 +131,7 @@ constexpr std::array<wchar_t const*, 3> kFsAlignLabels = {
     L"左对齐", L"居中", L"右对齐",
 };
 constexpr std::array<wchar_t const*, 4> kFsFadeLabels = {
-    L"无", L"1/16 高度(宽度)", L"1/8 高度(宽度)", L"1/4 高度(宽度)",
+    L"无", L"1/16 高度", L"1/8 高度", L"1/4 高度",
 };
 
 // Color picker buttons (IDs 500..514)
@@ -227,6 +228,7 @@ struct OptDialogState {
   PlayerConfig draft;
   tt::skin::PlaylistColors draft_pl_colors;
   tt::skin::VisualColors draft_vis_colors;
+  tt::skin::LyricColors draft_lrc_colors;
   HWND dlg = nullptr;
   HWND cat_list = nullptr;
   HWND page_header = nullptr;
@@ -297,12 +299,12 @@ struct OptDialogState {
   HWND ed_tag_format = nullptr;
   HWND ed_default_format = nullptr;
   HWND ed_pl_font = nullptr;
+  HWND ed_pl_font_size = nullptr;
 
   // Page 6: 歌词秀
   HWND lrc_sub_tab = nullptr;
   std::vector<HWND> lrc_sub_ctrls[2];
   // SubTab 0: 窗口模式
-  HWND combo_lrc_scroll = nullptr;
   HWND combo_lrc_align = nullptr;
   HWND combo_lrc_fade = nullptr;
   HWND ed_lrc_space = nullptr;
@@ -311,6 +313,7 @@ struct OptDialogState {
   HWND chk_lrc_fade_cur = nullptr;
   HWND chk_lrc_karaoke = nullptr;
   HWND chk_lrc_trans = nullptr;
+  HWND chk_lrc_trans_skin = nullptr;
   HWND chk_lrc_auto_width = nullptr;
   // SubTab 1: 桌面模式
   HWND combo_desk_lines = nullptr;
@@ -368,7 +371,7 @@ struct OptDialogState {
   HWND combo_fs_pos = nullptr;
   HWND combo_fs_pct = nullptr;
   int fs_active_slot = 0;
-  HWND combo_fs_scroll = nullptr;
+  HWND ed_fs_font_size = nullptr;
   HWND combo_fs_align = nullptr;
   HWND combo_fs_fade = nullptr;
   HWND ed_fs_space = nullptr;
@@ -751,7 +754,7 @@ void collectDraftFromControls(OptDialogState& st)
       st.draft.visual_mode = static_cast<tt::visual::VisualMode>(vsel);
   }
   if (st.slider_vis_fps)
-    st.draft.visual_fps = std::clamp(static_cast<int>(SendMessageW(st.slider_vis_fps, TBM_GETPOS, 0, 0)), 10, 120);
+    st.draft.visual_fps = std::clamp(static_cast<int>(SendMessageW(st.slider_vis_fps, TBM_GETPOS, 0, 0)), 10, 60);
   if (st.combo_vis_dream_pixels)
   {
     size_t const dsel = static_cast<size_t>(SendMessageW(st.combo_vis_dream_pixels, CB_GETCURSEL, 0, 0));
@@ -795,18 +798,35 @@ void collectDraftFromControls(OptDialogState& st)
   st.draft.default_title_format = getOptEditStr(st.ed_default_format);
   if (st.draft.default_title_format.empty())
     st.draft.default_title_format = L"%F";
-  st.draft.playlist_font_family = getOptEditStr(st.ed_pl_font);
+  st.draft.playlist_font_family = tt::core::normalizeFontFamilyList(getOptEditStr(st.ed_pl_font));
+  if (st.ed_pl_font) SetWindowTextW(st.ed_pl_font, st.draft.playlist_font_family.c_str());
+  if (st.ed_pl_font_size) st.draft.playlist_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_pl_font_size).c_str()), 8, 36);
 
   // Page 6: 歌词秀
   if (st.chk_lrc_karaoke) st.draft.lyric_karaoke = isChk(st.chk_lrc_karaoke);
   if (st.combo_lrc_align) st.draft.lyric_align = std::clamp(static_cast<int>(SendMessageW(st.combo_lrc_align, CB_GETCURSEL, 0, 0)), 0, 2);
+  if (st.combo_lrc_fade) st.draft.lyric_fade_mode = std::clamp(static_cast<int>(SendMessageW(st.combo_lrc_fade, CB_GETCURSEL, 0, 0)), 0, 3);
   if (st.ed_lrc_space) st.draft.lyric_line_space = std::clamp(_wtoi(getOptEditStr(st.ed_lrc_space).c_str()), 0, 32);
-  if (st.ed_win_lrc_font) st.draft.lyric_font_family = getOptEditStr(st.ed_win_lrc_font);
+  if (st.chk_lrc_fade_cur) st.draft.lyric_fade_current = isChk(st.chk_lrc_fade_cur);
+  if (st.chk_lrc_karaoke) st.draft.lyric_karaoke = isChk(st.chk_lrc_karaoke);
+  if (st.chk_lrc_trans) st.draft.lyric_transparent = isChk(st.chk_lrc_trans);
+  if (st.chk_lrc_trans_skin) st.draft.lyric_trans_skin = isChk(st.chk_lrc_trans_skin);
+  if (st.chk_lrc_auto_width) st.draft.lyric_auto_width = isChk(st.chk_lrc_auto_width);
+  if (st.chk_lrc_drag_seek) st.draft.lyric_drag_seek = isChk(st.chk_lrc_drag_seek);
+  if (st.ed_win_lrc_font)
+  {
+    st.draft.lyric_font_family = tt::core::normalizeFontFamilyList(getOptEditStr(st.ed_win_lrc_font));
+    SetWindowTextW(st.ed_win_lrc_font, st.draft.lyric_font_family.c_str());
+  }
   if (st.ed_win_lrc_size) st.draft.lyric_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_win_lrc_size).c_str()), 8, 48);
 
   if (st.combo_desk_lines) st.draft.desklrc_two_lines = (SendMessageW(st.combo_desk_lines, CB_GETCURSEL, 0, 0) == 1);
   if (st.combo_desk_align) st.draft.desklrc_align = std::clamp(static_cast<int>(SendMessageW(st.combo_desk_align, CB_GETCURSEL, 0, 0)), 0, 3);
-  if (st.ed_desk_lrc_font) st.draft.desklrc_font_family = getOptEditStr(st.ed_desk_lrc_font);
+  if (st.ed_desk_lrc_font)
+  {
+    st.draft.desklrc_font_family = tt::core::normalizeFontFamilyList(getOptEditStr(st.ed_desk_lrc_font));
+    SetWindowTextW(st.ed_desk_lrc_font, st.draft.desklrc_font_family.c_str());
+  }
   if (st.ed_desk_lrc_size) st.draft.desklrc_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_desk_lrc_size).c_str()), 12, 72);
   if (st.chk_desk_karaoke) st.draft.desklrc_karaoke = isChk(st.chk_desk_karaoke);
   if (st.chk_desk_auto_width) st.draft.desklrc_auto_width = isChk(st.chk_desk_auto_width);
@@ -816,7 +836,6 @@ void collectDraftFromControls(OptDialogState& st)
   if (st.chk_desk_show_bg) st.draft.desklrc_show_bg = isChk(st.chk_desk_show_bg);
   if (st.chk_lrc_auto_load) st.draft.lyric_auto_load = isChk(st.chk_lrc_auto_load);
   if (st.chk_lrc_trim_spaces) st.draft.lyric_trim_spaces = isChk(st.chk_lrc_trim_spaces);
-  if (st.chk_lrc_dont_load_tag) st.draft.lyric_dont_load_tag = isChk(st.chk_lrc_dont_load_tag);
   if (st.chk_lrc_auto_show) st.draft.lyric_auto_visible = isChk(st.chk_lrc_auto_show);
   if (st.slider_desk_text_alpha)
     st.draft.desklrc_text_alpha = std::clamp(255 - static_cast<int>(SendMessageW(st.slider_desk_text_alpha, TBM_GETPOS, 0, 0)), 0, 255);
@@ -871,12 +890,9 @@ void collectDraftFromControls(OptDialogState& st)
         st.draft.fs_lyric_percent[static_cast<size_t>(slot)] = kFsLyricPctOptions[csel];
     }
   }
-  if (st.combo_fs_scroll)
-  {
-    size_t const ssel = static_cast<size_t>(SendMessageW(st.combo_fs_scroll, CB_GETCURSEL, 0, 0));
-    if (ssel < kFsScrollLabels.size())
-      st.draft.fs_lyric_scroll_mode = static_cast<int>(ssel);
-  }
+  if (st.ed_fs_font_size)
+    st.draft.fs_lyric_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_fs_font_size).c_str()), 12, 96);
+  st.draft.fs_lyric_scroll_mode = 0;
   if (st.combo_fs_align)
   {
     size_t const asel = static_cast<size_t>(SendMessageW(st.combo_fs_align, CB_GETCURSEL, 0, 0));
@@ -894,16 +910,17 @@ void collectDraftFromControls(OptDialogState& st)
   st.draft.fs_lyric_karaoke = isChk(st.chk_fs_karaoke);
   st.draft.fs_lyric_transparent = isChk(st.chk_fs_trans);
   st.draft.fs_lyric_auto_font = isChk(st.chk_fs_autofont);
-  st.draft.fs_lyric_font_family = getOptEditStr(st.ed_fs_font);
+  st.draft.fs_lyric_font_family = tt::core::normalizeFontFamilyList(getOptEditStr(st.ed_fs_font));
+  if (st.ed_fs_font) SetWindowTextW(st.ed_fs_font, st.draft.fs_lyric_font_family.c_str());
   st.draft.fs_render_scale_percent = std::clamp(_wtoi(getOptEditStr(st.ed_fs_render_scale).c_str()), 5, 100);
   st.draft.fs_display_mode = std::clamp(static_cast<int>(SendMessageW(st.combo_fs_display_mode, CB_GETCURSEL, 0, 0)), 0, 1);
 
   // Color buttons sync
   for (auto const& cb : st.color_btns)
   {
-    if (cb.id == kIdColorBtnBase + 0) st.draft.lyric_color_text = cb.color;
-    else if (cb.id == kIdColorBtnBase + 1) st.draft.lyric_color_hilight = cb.color;
-    else if (cb.id == kIdColorBtnBase + 2) st.draft.lyric_color_bg = cb.color;
+    if (cb.id == kIdColorBtnBase + 0) st.draft_lrc_colors.text = cb.color;
+    else if (cb.id == kIdColorBtnBase + 1) st.draft_lrc_colors.hilight = cb.color;
+    else if (cb.id == kIdColorBtnBase + 2) st.draft_lrc_colors.bkgnd = cb.color;
     else if (cb.id == kIdColorBtnBase + 3) st.draft.desklrc_color_text = cb.color;
     else if (cb.id == kIdColorBtnBase + 4) st.draft.desklrc_color_hilight = cb.color;
     else if (cb.id == kIdDeskColorOutline) st.draft.desklrc_color_outline = cb.color;
@@ -943,7 +960,6 @@ void pushLiveDeskLrc(OptDialogState& st)
   if (st.chk_desk_show_bg) st.draft.desklrc_show_bg = isChk(st.chk_desk_show_bg);
   if (st.chk_lrc_auto_load) st.draft.lyric_auto_load = isChk(st.chk_lrc_auto_load);
   if (st.chk_lrc_trim_spaces) st.draft.lyric_trim_spaces = isChk(st.chk_lrc_trim_spaces);
-  if (st.chk_lrc_dont_load_tag) st.draft.lyric_dont_load_tag = isChk(st.chk_lrc_dont_load_tag);
   if (st.chk_lrc_auto_show) st.draft.lyric_auto_visible = isChk(st.chk_lrc_auto_show);
   if (st.slider_desk_text_alpha)
     st.draft.desklrc_text_alpha = std::clamp(255 - static_cast<int>(SendMessageW(st.slider_desk_text_alpha, TBM_GETPOS, 0, 0)), 0, 255);
@@ -957,6 +973,107 @@ void pushLiveDeskLrc(OptDialogState& st)
     else if (cb.id == kIdDeskColorBg) st.draft.desklrc_color_bg = cb.color;
   }
   st.params.on_live_desklrc(st.draft);
+}
+
+void pushLiveWinLrc(OptDialogState& st)
+{
+  if (!st.params.on_live_winlrc)
+    return;
+  auto isChk = [](HWND h) { return h && SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; };
+  if (st.combo_lrc_align)
+    st.draft.lyric_align = std::clamp(static_cast<int>(SendMessageW(st.combo_lrc_align, CB_GETCURSEL, 0, 0)), 0, 2);
+  if (st.combo_lrc_fade)
+    st.draft.lyric_fade_mode = std::clamp(static_cast<int>(SendMessageW(st.combo_lrc_fade, CB_GETCURSEL, 0, 0)), 0, 3);
+  if (st.ed_lrc_space)
+    st.draft.lyric_line_space = std::clamp(_wtoi(getOptEditStr(st.ed_lrc_space).c_str()), 0, 32);
+  if (st.ed_win_lrc_size)
+    st.draft.lyric_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_win_lrc_size).c_str()), 8, 48);
+  if (st.chk_lrc_fade_cur) st.draft.lyric_fade_current = isChk(st.chk_lrc_fade_cur);
+  if (st.chk_lrc_karaoke) st.draft.lyric_karaoke = isChk(st.chk_lrc_karaoke);
+  if (st.chk_lrc_trans) st.draft.lyric_transparent = isChk(st.chk_lrc_trans);
+  if (st.chk_lrc_trans_skin) st.draft.lyric_trans_skin = isChk(st.chk_lrc_trans_skin);
+  if (st.chk_lrc_auto_width) st.draft.lyric_auto_width = isChk(st.chk_lrc_auto_width);
+  if (st.chk_lrc_drag_seek) st.draft.lyric_drag_seek = isChk(st.chk_lrc_drag_seek);
+  for (auto const& cb : st.color_btns)
+  {
+    if (cb.id == kIdColorBtnBase + 0) st.draft_lrc_colors.text = cb.color;
+    else if (cb.id == kIdColorBtnBase + 1) st.draft_lrc_colors.hilight = cb.color;
+    else if (cb.id == kIdColorBtnBase + 2) st.draft_lrc_colors.bkgnd = cb.color;
+  }
+  st.params.on_live_winlrc(st.draft, st.draft_lrc_colors);
+}
+
+void pushLiveFullscreen(OptDialogState& st)
+{
+  if (!st.params.on_live_fullscreen)
+    return;
+  auto isChk = [](HWND h) { return h && SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; };
+  st.draft.fs_unified = isChk(st.chk_fs_unified);
+  int const slot = std::clamp(st.fs_active_slot, 0, 4);
+  if (st.combo_fs_pos)
+  {
+    size_t const psel = static_cast<size_t>(SendMessageW(st.combo_fs_pos, CB_GETCURSEL, 0, 0));
+    if (psel < kFsPosLabels.size())
+      st.draft.fs_pos_relation[static_cast<size_t>(slot)] = static_cast<int>(psel);
+  }
+  if (st.combo_fs_pct)
+  {
+    size_t const csel = static_cast<size_t>(SendMessageW(st.combo_fs_pct, CB_GETCURSEL, 0, 0));
+    if (csel < kFsLyricPctOptions.size())
+      st.draft.fs_lyric_percent[static_cast<size_t>(slot)] = kFsLyricPctOptions[csel];
+  }
+  // Skip ed_fs_font intentionally (applied on 全部保存).
+  if (st.ed_fs_font_size)
+    st.draft.fs_lyric_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_fs_font_size).c_str()), 12, 96);
+  if (st.combo_fs_align)
+  {
+    size_t const asel = static_cast<size_t>(SendMessageW(st.combo_fs_align, CB_GETCURSEL, 0, 0));
+    if (asel < kFsAlignLabels.size())
+      st.draft.fs_lyric_align = static_cast<int>(asel);
+  }
+  if (st.combo_fs_fade)
+  {
+    size_t const fsel = static_cast<size_t>(SendMessageW(st.combo_fs_fade, CB_GETCURSEL, 0, 0));
+    if (fsel < kFsFadeLabels.size())
+      st.draft.fs_lyric_fade_mode = static_cast<int>(fsel);
+  }
+  if (st.ed_fs_space)
+    st.draft.fs_lyric_line_space = std::clamp(_wtoi(getOptEditStr(st.ed_fs_space).c_str()), 0, 64);
+  if (st.chk_fs_fade_cur) st.draft.fs_lyric_fade_current = isChk(st.chk_fs_fade_cur);
+  if (st.chk_fs_karaoke) st.draft.fs_lyric_karaoke = isChk(st.chk_fs_karaoke);
+  if (st.chk_fs_trans) st.draft.fs_lyric_transparent = isChk(st.chk_fs_trans);
+  if (st.chk_fs_autofont) st.draft.fs_lyric_auto_font = isChk(st.chk_fs_autofont);
+  if (st.ed_fs_render_scale)
+    st.draft.fs_render_scale_percent = std::clamp(_wtoi(getOptEditStr(st.ed_fs_render_scale).c_str()), 5, 100);
+  if (st.combo_fs_display_mode)
+    st.draft.fs_display_mode = std::clamp(static_cast<int>(SendMessageW(st.combo_fs_display_mode, CB_GETCURSEL, 0, 0)), 0, 1);
+  for (auto const& cb : st.color_btns)
+  {
+    if (cb.id == kIdFsColorText) st.draft.fs_lyric_color_text = cb.color;
+    else if (cb.id == kIdFsColorHilight) st.draft.fs_lyric_color_hilight = cb.color;
+    else if (cb.id == kIdFsColorBg) st.draft.fs_lyric_color_bg = cb.color;
+  }
+  st.params.on_live_fullscreen(st.draft);
+}
+
+void pushLivePlaylist(OptDialogState& st)
+{
+  if (!st.params.on_live_playlist)
+    return;
+  if (st.ed_pl_font_size)
+    st.draft.playlist_font_size = std::clamp(_wtoi(getOptEditStr(st.ed_pl_font_size).c_str()), 8, 36);
+  if (st.chk_show_num)
+    st.draft.title_number = (SendMessageW(st.chk_show_num, BM_GETCHECK, 0, 0) == BST_CHECKED);
+  for (auto const& cb : st.color_btns)
+  {
+    if (cb.id == kIdPlColorText) st.draft_pl_colors.text = cb.color;
+    else if (cb.id == kIdPlColorHilight) st.draft_pl_colors.hilight = cb.color;
+    else if (cb.id == kIdPlColorDuration) st.draft_pl_colors.duration = cb.color;
+    else if (cb.id == kIdPlColorSelect) st.draft_pl_colors.select_bg = cb.color;
+    else if (cb.id == kIdPlColorBg) st.draft_pl_colors.bkgnd = cb.color;
+    else if (cb.id == kIdPlColorBg2) st.draft_pl_colors.bkgnd2 = cb.color;
+  }
+  st.params.on_live_playlist(st.draft, st.draft_pl_colors);
 }
 
 LRESULT CALLBACK darkButtonSubclassProc(
@@ -1232,7 +1349,17 @@ LRESULT CALLBACK darkEditSubclassProc(
       {
         int const delta = GET_WHEEL_DELTA_WPARAM(wparam);
         if (delta != 0)
+        {
           stepNumSpin(nb, delta > 0 ? 1 : -1);
+          if (nb.edit == st->ed_desk_lrc_size)
+            pushLiveDeskLrc(*st);
+          else if (nb.edit == st->ed_win_lrc_size || nb.edit == st->ed_lrc_space)
+            pushLiveWinLrc(*st);
+          else if (nb.edit == st->ed_fs_font_size || nb.edit == st->ed_fs_space || nb.edit == st->ed_fs_render_scale)
+            pushLiveFullscreen(*st);
+          else if (nb.edit == st->ed_pl_font_size)
+            pushLivePlaylist(*st);
+        }
         return 0;
       }
     }
@@ -1806,6 +1933,12 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
               stepNumSpin(nb, nmud->iDelta);
               if (nb.edit == st->ed_desk_lrc_size)
                 pushLiveDeskLrc(*st);
+              else if (nb.edit == st->ed_win_lrc_size || nb.edit == st->ed_lrc_space)
+                pushLiveWinLrc(*st);
+              else if (nb.edit == st->ed_fs_font_size || nb.edit == st->ed_fs_space || nb.edit == st->ed_fs_render_scale)
+                pushLiveFullscreen(*st);
+              else if (nb.edit == st->ed_pl_font_size)
+                pushLivePlaylist(*st);
               SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 1);
               return TRUE;
             }
@@ -1820,6 +1953,62 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         {
           showLyricSubTab(*st, TabCtrl_GetCurSel(st->lrc_sub_tab));
           return 0;
+        }
+        if (nm && st->is_dark && nm->code == NM_CUSTOMDRAW &&
+            (nm->hwndFrom == st->slider_vis_fps || nm->hwndFrom == st->slider_desk_text_alpha || nm->hwndFrom == st->slider_desk_bg_alpha))
+        {
+          auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lparam);
+          if (cd->dwDrawStage == CDDS_PREPAINT)
+            return CDRF_NOTIFYITEMDRAW;
+          if (cd->dwDrawStage == CDDS_ITEMPREPAINT)
+          {
+            if (cd->dwItemSpec == TBCD_TICS)
+              return CDRF_SKIPDEFAULT;
+            if (cd->dwItemSpec == TBCD_CHANNEL)
+            {
+              RECT trc = cd->rc;
+              int const cy = (trc.top + trc.bottom) / 2;
+              int const half_h = std::max(1, MulDiv(2, st->dpi, 96));
+              RECT bar{trc.left, cy - half_h, trc.right, cy + half_h};
+              HBRUSH bg_br = CreateSolidBrush(RGB(78, 78, 78));
+              FillRect(cd->hdc, &bar, bg_br);
+              DeleteObject(bg_br);
+
+              int const rmin = static_cast<int>(SendMessageW(nm->hwndFrom, TBM_GETRANGEMIN, 0, 0));
+              int const rmax = static_cast<int>(SendMessageW(nm->hwndFrom, TBM_GETRANGEMAX, 0, 0));
+              int const pos = static_cast<int>(SendMessageW(nm->hwndFrom, TBM_GETPOS, 0, 0));
+              if (rmax > rmin)
+              {
+                double const ratio = std::clamp(static_cast<double>(pos - rmin) / static_cast<double>(rmax - rmin), 0.0, 1.0);
+                RECT fill_rc = bar;
+                fill_rc.right = bar.left + static_cast<LONG>(std::lround(ratio * static_cast<double>(bar.right - bar.left)));
+                if (fill_rc.right > fill_rc.left)
+                {
+                  HBRUSH acc_br = CreateSolidBrush(RGB(0, 120, 212));
+                  FillRect(cd->hdc, &fill_rc, acc_br);
+                  DeleteObject(acc_br);
+                }
+              }
+              return CDRF_SKIPDEFAULT;
+            }
+            if (cd->dwItemSpec == TBCD_THUMB)
+            {
+              bool const pressed = (cd->uItemState & CDIS_SELECTED) != 0;
+              bool const hot = (cd->uItemState & CDIS_HOT) != 0;
+              COLORREF const fill_c = pressed ? RGB(0, 100, 190) : (hot ? RGB(0, 145, 240) : RGB(210, 210, 210));
+              COLORREF const border_c = pressed ? RGB(0, 120, 212) : (hot ? RGB(80, 185, 255) : RGB(150, 150, 150));
+              HBRUSH fbr = CreateSolidBrush(fill_c);
+              HPEN pen = CreatePen(PS_SOLID, 1, border_c);
+              HGDIOBJ old_br = SelectObject(cd->hdc, fbr);
+              HGDIOBJ old_pen = SelectObject(cd->hdc, pen);
+              Rectangle(cd->hdc, cd->rc.left, cd->rc.top, cd->rc.right, cd->rc.bottom);
+              SelectObject(cd->hdc, old_br);
+              SelectObject(cd->hdc, old_pen);
+              DeleteObject(fbr);
+              DeleteObject(pen);
+              return CDRF_SKIPDEFAULT;
+            }
+          }
         }
         if (nm && st->is_dark && nm->code == NM_CUSTOMDRAW &&
             (nm->hwndFrom == st->lv_dev_info || nm->hwndFrom == st->lv_hotkeys || nm->hwndFrom == st->lv_lrc_dirs))
@@ -1927,6 +2116,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           }
           SendMessageW(st->combo_fs_pct, CB_SETCURSEL, pct_sel, 0);
         }
+        pushLiveFullscreen(*st);
         return 0;
       }
       if (LOWORD(wparam) == kIdChkTagFormat && HIWORD(wparam) == BN_CLICKED)
@@ -1939,7 +2129,11 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
       {
         int const sel = static_cast<int>(SendMessageW(st->combo_downmix, CB_GETCURSEL, 0, 0));
         if (st->chk_norm_matrix)
+        {
           EnableWindow(st->chk_norm_matrix, sel > 0);
+          InvalidateRect(st->chk_norm_matrix, nullptr, TRUE);
+          UpdateWindow(st->chk_norm_matrix);
+        }
         populateOptDeviceProps(*st);
         return 0;
       }
@@ -1947,7 +2141,11 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
       {
         int const sel = static_cast<int>(SendMessageW(st->combo_resample, CB_GETCURSEL, 0, 0));
         if (st->combo_resample_q)
+        {
           EnableWindow(st->combo_resample_q, sel > 0);
+          InvalidateRect(st->combo_resample_q, nullptr, TRUE);
+          UpdateWindow(st->combo_resample_q);
+        }
         populateOptDeviceProps(*st);
         return 0;
       }
@@ -2054,6 +2252,60 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           pushLiveDeskLrc(*st);
           return 0;
         }
+        if ((HIWORD(wparam) == CBN_SELCHANGE &&
+             (src == st->combo_fs_pos || src == st->combo_fs_pct ||
+              src == st->combo_fs_align || src == st->combo_fs_fade ||
+              src == st->combo_fs_display_mode)) ||
+            (HIWORD(wparam) == BN_CLICKED &&
+             (src == st->chk_fs_fade_cur || src == st->chk_fs_karaoke ||
+              src == st->chk_fs_trans || src == st->chk_fs_autofont)))
+        {
+          pushLiveFullscreen(*st);
+          return 0;
+        }
+        if ((HIWORD(wparam) == CBN_SELCHANGE && (src == st->combo_lrc_align || src == st->combo_lrc_fade)) ||
+            (HIWORD(wparam) == BN_CLICKED &&
+             (src == st->chk_lrc_fade_cur || src == st->chk_lrc_karaoke ||
+              src == st->chk_lrc_trans || src == st->chk_lrc_trans_skin ||
+              src == st->chk_lrc_auto_width || src == st->chk_lrc_drag_seek)))
+        {
+          if (src == st->chk_lrc_trans && st->chk_lrc_trans_skin)
+          {
+            bool const tr_on = (SendMessageW(st->chk_lrc_trans, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            EnableWindow(st->chk_lrc_trans_skin, tr_on ? TRUE : FALSE);
+            InvalidateRect(st->chk_lrc_trans_skin, nullptr, TRUE);
+          }
+          pushLiveWinLrc(*st);
+          return 0;
+        }
+        if (HIWORD(wparam) == BN_CLICKED && src == st->chk_show_num)
+        {
+          pushLivePlaylist(*st);
+          return 0;
+        }
+        if (HIWORD(wparam) == EN_CHANGE && IsWindowVisible(src))
+        {
+          if (src == st->ed_pl_font_size)
+          {
+            pushLivePlaylist(*st);
+            return 0;
+          }
+          if (src == st->ed_desk_lrc_size)
+          {
+            pushLiveDeskLrc(*st);
+            return 0;
+          }
+          if (src == st->ed_win_lrc_size || src == st->ed_lrc_space)
+          {
+            pushLiveWinLrc(*st);
+            return 0;
+          }
+          if (src == st->ed_fs_font_size || src == st->ed_fs_space || src == st->ed_fs_render_scale)
+          {
+            pushLiveFullscreen(*st);
+            return 0;
+          }
+        }
       }
       if (LOWORD(wparam) == kIdDeskChkOutline)
       {
@@ -2080,7 +2332,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         bool& italic = is_desk ? st->draft.desklrc_font_italic : st->draft.lyric_font_italic;
         HWND ed_fam = is_desk ? st->ed_desk_lrc_font : st->ed_win_lrc_font;
         if (ed_fam)
-          fam = getOptEditStr(ed_fam);
+          fam = tt::core::normalizeFontFamilyList(getOptEditStr(ed_fam));
         auto const cur_list = tt::core::parseFontFamilyList(fam);
         std::wstring const init_face = cur_list.empty() ? L"Microsoft YaHei UI" : cur_list.front();
 
@@ -2184,10 +2436,22 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                   (static_cast<std::uint32_t>(GetGValue(cc.rgbResult)) << 8) |
                   static_cast<std::uint32_t>(GetBValue(cc.rgbResult));
               InvalidateRect(GetDlgItem(hwnd, static_cast<int>(cb.id)), nullptr, FALSE);
-              if (cb.id == kIdColorBtnBase + 3 || cb.id == kIdColorBtnBase + 4 ||
+              if (cb.id == kIdColorBtnBase + 0 || cb.id == kIdColorBtnBase + 1 || cb.id == kIdColorBtnBase + 2)
+              {
+                pushLiveWinLrc(*st);
+              }
+              else if (cb.id == kIdColorBtnBase + 3 || cb.id == kIdColorBtnBase + 4 ||
                   cb.id == kIdDeskColorOutline || cb.id == kIdDeskColorBg)
               {
                 pushLiveDeskLrc(*st);
+              }
+              else if (cb.id == kIdFsColorText || cb.id == kIdFsColorHilight || cb.id == kIdFsColorBg)
+              {
+                pushLiveFullscreen(*st);
+              }
+              else if (cb.id >= kIdPlColorText && cb.id <= kIdPlColorBg2)
+              {
+                pushLivePlaylist(*st);
               }
             }
             break;
@@ -2213,6 +2477,8 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           *st->params.playlist_colors = st->draft_pl_colors;
         if (st->params.visual_colors)
           *st->params.visual_colors = st->draft_vis_colors;
+        if (st->params.lyric_colors)
+          *st->params.lyric_colors = st->draft_lrc_colors;
         st->accepted = true;
         bool const new_dark = tt::win::resolveDarkMode(st->draft.ui_theme);
         tt::win::applyAppTheme(st->draft.ui_theme);
@@ -2325,6 +2591,8 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     st.draft_pl_colors = *params.playlist_colors;
   if (params.visual_colors)
     st.draft_vis_colors = *params.visual_colors;
+  if (params.lyric_colors)
+    st.draft_lrc_colors = *params.lyric_colors;
   st.dlg = dlg;
   st.dpi = dpi;
   st.is_dark = tt::win::resolveDarkMode(st.draft.ui_theme);
@@ -2427,18 +2695,6 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     }
     SendMessageW(st.combo_ui_theme, CB_SETCURSEL, tsel, 0);
   }
-  mkLbl(1, 132, 19, 68, 13, L"界面缩放(仅皮肤)", SS_CENTERIMAGE);
-  st.combo_ui_scale = addP(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(198), oy(19), ow(56), oh(120), dlg, nullptr, params.instance, nullptr));
-  {
-    int ssel = 0;
-    for (size_t i = 0; i < detail::kUiScaleOptions.size(); ++i)
-    {
-      SendMessageW(st.combo_ui_scale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(detail::kUiScaleOptions[i].label));
-      if (detail::kUiScaleOptions[i].value == st.draft.ui_scale_percent)
-        ssel = static_cast<int>(i);
-    }
-    SendMessageW(st.combo_ui_scale, CB_SETCURSEL, ssel, 0);
-  }
   st.chk_start_min = mkChk(1, 13, 37, 114, 11, L"启动播放器后最小化", st.draft.start_minimized);
   st.chk_min_tray = mkChk(1, 132, 37, 118, 11, L"在系统栏显示程序图标", st.draft.minimize_to_tray);
   st.chk_hotkey_tips = mkChk(1, 13, 51, 114, 11, L"在工具提示中显示快捷键", st.draft.show_hotkey_in_tips);
@@ -2453,6 +2709,18 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   mkLbl(1, 200, 107, 16, 12, L"秒");
   mkLbl(1, 13, 123, 36, 13, L"界面字体", SS_CENTERIMAGE);
   addP(1, CreateWindowExW(0, L"BUTTON", L"选择...", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, ox(50), oy(122), ow(42), oh(14), dlg, reinterpret_cast<HMENU>(detail::kIdBtnUiFont), params.instance, nullptr));
+  mkLbl(1, 132, 123, 68, 13, L"皮肤界面缩放", SS_CENTERIMAGE);
+  st.combo_ui_scale = addP(1, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(182), oy(123), ow(56), oh(120), dlg, nullptr, params.instance, nullptr));
+  {
+    int ssel = 0;
+    for (size_t i = 0; i < detail::kUiScaleOptions.size(); ++i)
+    {
+      SendMessageW(st.combo_ui_scale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(detail::kUiScaleOptions[i].label));
+      if (detail::kUiScaleOptions[i].value == st.draft.ui_scale_percent)
+        ssel = static_cast<int>(i);
+    }
+    SendMessageW(st.combo_ui_scale, CB_SETCURSEL, ssel, 0);
+  }
 
   mkGrp(1, 7, 148, 266, 52, L"命令行方式(从外部开启或增加文件)");
   st.chk_cmd_clear = mkChk(1, 13, 162, 190, 11, L"从命令行方式打开文件时先清除当前播放列表", st.draft.cmdline_clear_playlist);
@@ -2473,7 +2741,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     SendMessageW(st.combo_priority, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(pr));
   SendMessageW(st.combo_priority, CB_SETCURSEL, std::clamp(st.draft.thread_priority, 0, 5), 0);
   mkLbl(2, 146, 47, 36, 13, L"播放速度");
-  st.combo_speed = addP(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(183), oy(47), ow(32), oh(110), dlg, reinterpret_cast<HMENU>(detail::kIdComboSpeed), params.instance, nullptr));
+  st.combo_speed = addP(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(183), oy(47), ow(36), oh(110), dlg, reinterpret_cast<HMENU>(detail::kIdComboSpeed), params.instance, nullptr));
   {
     int ssel = static_cast<int>(detail::kSpeedPresets.size());
     for (size_t i = 0; i < detail::kSpeedPresets.size(); ++i)
@@ -2484,7 +2752,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     }
     SendMessageW(st.combo_speed, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自定义"));
     SendMessageW(st.combo_speed, CB_SETCURSEL, ssel, 0);
-    st.ed_speed = addP(2, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", tt::core::formatString(L"%.2f", st.draft.playback_speed).c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, ox(220), oy(47), ow(34), oh(13), dlg, reinterpret_cast<HMENU>(detail::kIdEditSpeed), params.instance, nullptr));
+    st.ed_speed = addP(2, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", tt::core::formatString(L"%.2f", st.draft.playback_speed).c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, ox(226), oy(47), ow(30), oh(13), dlg, reinterpret_cast<HMENU>(detail::kIdEditSpeed), params.instance, nullptr));
     EnableWindow(st.ed_speed, ssel == static_cast<int>(detail::kSpeedPresets.size()));
   }
 
@@ -2568,12 +2836,12 @@ bool showOptionsDialog(OptionsDialogParams const& params)
 
   mkLbl(4, 13, 37, 53, 13, L"分析显示速度");
   st.slider_vis_fps = addP(4, CreateWindowExW(0, TRACKBAR_CLASSW, L"", WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_NOTICKS, ox(67), oy(37), ow(98), oh(13), dlg, reinterpret_cast<HMENU>(detail::kIdVisSpeedSlider), params.instance, nullptr));
-  SendMessageW(st.slider_vis_fps, TBM_SETRANGE, TRUE, MAKELPARAM(10, 120));
-  SendMessageW(st.slider_vis_fps, TBM_SETPOS, TRUE, std::clamp(st.draft.visual_fps, 10, 120));
-  std::wstring fps_txt = std::to_wstring(std::clamp(st.draft.visual_fps, 10, 120)) + L" 帧/秒";
+  SendMessageW(st.slider_vis_fps, TBM_SETRANGE, TRUE, MAKELPARAM(10, 60));
+  SendMessageW(st.slider_vis_fps, TBM_SETPOS, TRUE, std::clamp(st.draft.visual_fps, 10, 60));
+  std::wstring fps_txt = std::to_wstring(std::clamp(st.draft.visual_fps, 10, 60)) + L" 帧/秒";
   st.lbl_vis_fps = mkLbl(4, 168, 37, 48, 13, fps_txt.c_str());
   mkLbl(4, 70, 51, 14, 9, L"10");
-  mkLbl(4, 152, 51, 18, 9, L"120");
+  mkLbl(4, 152, 51, 18, 9, L"60");
 
   st.vis_sub_tab = addP(4, CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_TABSTOP, ox(7), oy(72), ow(266), oh(66), dlg, reinterpret_cast<HMENU>(detail::kIdVisSubTab), params.instance, nullptr));
   {
@@ -2685,7 +2953,9 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   mkPlColorBtn(detail::kIdPlColorBg, 194, 85, 36, 14, L"背景", skc.bkgnd);
   mkPlColorBtn(detail::kIdPlColorBg2, 231, 85, 36, 14, L"背景2", skc.bkgnd2);
   mkLbl(5, 13, 102, 22, 13, L"字体");
-  st.ed_pl_font = mkEd(5, 36, 102, 231, 13, st.draft.playlist_font_family);
+  st.ed_pl_font = mkEd(5, 36, 102, 158, 13, st.draft.playlist_font_family);
+  mkLbl(5, 198, 102, 22, 13, L"字号");
+  st.ed_pl_font_size = mkSpinEd(5, 222, 102, 40, 13, std::to_wstring(st.draft.playlist_font_size), 8, 36, 1);
 
   mkGrp(5, 7, 125, 266, 75, L"标题格式");
   st.chk_show_num = mkChk(5, 13, 136, 110, 11, L"在歌曲标题前显示序号", st.draft.title_number);
@@ -2723,64 +2993,57 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   };
 
   // SubTab 0: 窗口模式
-  addLrcLbl(0, 16, 22, 42, 13, L"滚动模式");
-  st.combo_lrc_scroll = addLrcSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(60), oy(22), ow(78), oh(68), dlg, nullptr, params.instance, nullptr));
-  for (wchar_t const* sm : {L"垂直滚动", L"水平滚动", L"双行显示", L"单行居中"})
-    SendMessageW(st.combo_lrc_scroll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sm));
-  SendMessageW(st.combo_lrc_scroll, CB_SETCURSEL, 0, 0);
+  addLrcLbl(0, 16, 22, 42, 13, L"淡入淡出");
+  st.combo_lrc_fade = addLrcSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(22), ow(60), oh(68), dlg, nullptr, params.instance, nullptr));
+  for (wchar_t const* fm : {L"无", L"1/16 高度", L"1/8 高度", L"1/4 高度"})
+    SendMessageW(st.combo_lrc_fade, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(fm));
+  SendMessageW(st.combo_lrc_fade, CB_SETCURSEL, std::clamp(st.draft.lyric_fade_mode, 0, 3), 0);
 
   addLrcLbl(0, 148, 22, 42, 13, L"对齐方式");
-  st.combo_lrc_align = addLrcSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(192), oy(22), ow(72), oh(60), dlg, nullptr, params.instance, nullptr));
+  st.combo_lrc_align = addLrcSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(192), oy(22), ow(64), oh(60), dlg, nullptr, params.instance, nullptr));
   for (wchar_t const* al : {L"左对齐", L"居中", L"右对齐"})
     SendMessageW(st.combo_lrc_align, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(al));
   SendMessageW(st.combo_lrc_align, CB_SETCURSEL, std::clamp(st.draft.lyric_align, 0, 2), 0);
 
-  addLrcLbl(0, 16, 39, 42, 13, L"淡入淡出");
-  st.combo_lrc_fade = addLrcSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(60), oy(39), ow(78), oh(68), dlg, nullptr, params.instance, nullptr));
-  for (wchar_t const* fm : {L"无", L"1/10 高度(宽度)", L"1/8 高度(宽度)", L"1/4 高度(宽度)"})
-    SendMessageW(st.combo_lrc_fade, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(fm));
-  SendMessageW(st.combo_lrc_fade, CB_SETCURSEL, 1, 0);
-
-  addLrcLbl(0, 148, 39, 42, 13, L"竖直行距");
-  st.ed_lrc_space = addLrcSub(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", std::to_wstring(st.draft.lyric_line_space).c_str(), WS_CHILD | WS_TABSTOP | ES_NUMBER, ox(192), oy(39), ow(28), oh(13), dlg, nullptr, params.instance, nullptr));
+  addLrcLbl(0, 16, 40, 42, 13, L"竖直行距");
+  st.ed_lrc_space = addLrcSub(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", std::to_wstring(st.draft.lyric_line_space).c_str(), WS_CHILD | WS_TABSTOP | ES_NUMBER, ox(52), oy(40), ow(24), oh(13), dlg, nullptr, params.instance, nullptr));
   {
-    HWND sp = addLrcSub(0, CreateWindowExW(0, UPDOWN_CLASSW, L"", WS_CHILD | UDS_ARROWKEYS, ox(192 + 28), oy(39), ow(10), oh(13), dlg, nullptr, params.instance, nullptr));
+    HWND sp = addLrcSub(0, CreateWindowExW(0, UPDOWN_CLASSW, L"", WS_CHILD | UDS_ARROWKEYS, ox(52 + 20), oy(40), ow(10), oh(13), dlg, nullptr, params.instance, nullptr));
     SendMessageW(sp, UDM_SETRANGE32, static_cast<WPARAM>(-100000), 100000);
     SendMessageW(sp, UDM_SETBUDDY, reinterpret_cast<WPARAM>(st.ed_lrc_space), 0);
     st.num_spins.push_back({st.ed_lrc_space, sp, 0.0, 32.0, 1.0, false});
   }
-  addLrcLbl(0, 234, 39, 26, 13, L"像素");
+  addLrcLbl(0, 92, 40, 26, 13, L"像素");
 
-  st.chk_lrc_fade_cur = addLrcChk(0, 16, 56, 118, 11, L"淡入淡出当前行的歌词", true);
+  st.chk_lrc_auto_width = addLrcChk(0, 148, 40, 120, 11, L"自动调整窗口以适应歌词宽度", st.draft.lyric_auto_width);
+  st.chk_lrc_fade_cur = addLrcChk(0, 16, 56, 118, 11, L"淡入淡出当前行的歌词", st.draft.lyric_fade_current);
   st.chk_lrc_karaoke = addLrcChk(0, 148, 56, 118, 11, L"卡拉OK方式显示当前行歌词", st.draft.lyric_karaoke);
-  st.chk_lrc_trans = addLrcChk(0, 16, 70, 118, 11, L"使用背景色来透明", false);
-  addLrcChk(0, 148, 70, 118, 11, L"连皮肤也作为背景一起透明", false, 0, false);
-  st.chk_lrc_auto_width = addLrcChk(0, 16, 84, 124, 11, L"自动调整窗口以适应歌词宽度", false);
-  addLrcChk(0, 148, 84, 118, 11, L"仅调整垂直滚动模式", false, 0, false);
+  st.chk_lrc_trans = addLrcChk(0, 16, 70, 118, 11, L"使用背景色来透明", st.draft.lyric_transparent);
+  st.chk_lrc_trans_skin = addLrcChk(0, 148, 70, 118, 11, L"连皮肤也作为背景一起透明", st.draft.lyric_trans_skin, 0, st.draft.lyric_transparent);
 
-  addLrcLbl(0, 16, 94, 22, 13, L"颜色");
+  addLrcLbl(0, 16, 86, 22, 13, L"颜色");
   {
     UINT_PTR c0 = detail::kIdColorBtnBase + 0;
     UINT_PTR c1 = detail::kIdColorBtnBase + 1;
     UINT_PTR c2 = detail::kIdColorBtnBase + 2;
     next_color_id = std::max(next_color_id, c2 + 1);
-    st.color_btns.push_back({c0, st.draft.lyric_color_text, L"普通"});
-    st.color_btns.push_back({c1, st.draft.lyric_color_hilight, L"加亮"});
-    st.color_btns.push_back({c2, st.draft.lyric_color_bg, L"背景"});
-    addLrcSub(0, CreateWindowExW(0, L"BUTTON", L"普通", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(40), oy(93), ow(38), oh(14), dlg, reinterpret_cast<HMENU>(c0), params.instance, nullptr));
-    addLrcSub(0, CreateWindowExW(0, L"BUTTON", L"加亮", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(82), oy(93), ow(38), oh(14), dlg, reinterpret_cast<HMENU>(c1), params.instance, nullptr));
-    addLrcSub(0, CreateWindowExW(0, L"BUTTON", L"背景", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(124), oy(93), ow(38), oh(14), dlg, reinterpret_cast<HMENU>(c2), params.instance, nullptr));
+    st.color_btns.push_back({c0, st.draft_lrc_colors.text, L"普通"});
+    st.color_btns.push_back({c1, st.draft_lrc_colors.hilight, L"加亮"});
+    st.color_btns.push_back({c2, st.draft_lrc_colors.bkgnd, L"背景"});
+    addLrcSub(0, CreateWindowExW(0, L"BUTTON", L"普通", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(40), oy(86), ow(38), oh(14), dlg, reinterpret_cast<HMENU>(c0), params.instance, nullptr));
+    addLrcSub(0, CreateWindowExW(0, L"BUTTON", L"加亮", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(82), oy(86), ow(38), oh(14), dlg, reinterpret_cast<HMENU>(c1), params.instance, nullptr));
+    addLrcSub(0, CreateWindowExW(0, L"BUTTON", L"背景", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, ox(124), oy(86), ow(38), oh(14), dlg, reinterpret_cast<HMENU>(c2), params.instance, nullptr));
   }
-  addLrcLbl(0, 198, 94, 22, 13, L"字号");
-  st.ed_win_lrc_size = addLrcSub(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", std::to_wstring(st.draft.lyric_font_size).c_str(), WS_CHILD | WS_TABSTOP | ES_NUMBER, ox(222), oy(94), ow(28), oh(13), dlg, nullptr, params.instance, nullptr));
+  addLrcLbl(0, 16, 102, 20, 13, L"字体");
+  st.ed_win_lrc_font = addLrcSub(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st.draft.lyric_font_family.c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, ox(38), oy(102), ow(156), oh(13), dlg, nullptr, params.instance, nullptr));
+  addLrcLbl(0, 202, 102, 22, 13, L"字号");
+  st.ed_win_lrc_size = addLrcSub(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", std::to_wstring(st.draft.lyric_font_size).c_str(), WS_CHILD | WS_TABSTOP | ES_NUMBER, ox(222), oy(102), ow(28), oh(13), dlg, nullptr, params.instance, nullptr));
   {
-    HWND sp = addLrcSub(0, CreateWindowExW(0, UPDOWN_CLASSW, L"", WS_CHILD | UDS_ARROWKEYS, ox(222 + 28), oy(94), ow(12), oh(13), dlg, nullptr, params.instance, nullptr));
+    HWND sp = addLrcSub(0, CreateWindowExW(0, UPDOWN_CLASSW, L"", WS_CHILD | UDS_ARROWKEYS, ox(222 + 28), oy(102), ow(12), oh(13), dlg, nullptr, params.instance, nullptr));
     SendMessageW(sp, UDM_SETRANGE32, static_cast<WPARAM>(-100000), 100000);
     SendMessageW(sp, UDM_SETBUDDY, reinterpret_cast<WPARAM>(st.ed_win_lrc_size), 0);
     st.num_spins.push_back({st.ed_win_lrc_size, sp, 8.0, 48.0, 1.0, false});
   }
-  addLrcLbl(0, 16, 111, 20, 13, L"字体");
-  st.ed_win_lrc_font = addLrcSub(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st.draft.lyric_font_family.c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, ox(40), oy(111), ow(222), oh(13), dlg, nullptr, params.instance, nullptr));
 
   // SubTab 1: 桌面模式
   addLrcLbl(1, 16, 22, 42, 13, L"歌词行数");
@@ -2802,7 +3065,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
 
   addLrcLbl(1, 16, 54, 20, 13, L"字体");
   st.ed_desk_lrc_font = addLrcSub(1, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st.draft.desklrc_font_family.c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, ox(38), oy(54), ow(156), oh(13), dlg, nullptr, params.instance, nullptr));
-  addLrcLbl(1, 198, 54, 22, 13, L"字号");
+  addLrcLbl(1, 202, 54, 22, 13, L"字号");
   st.ed_desk_lrc_size = addLrcSub(1, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", std::to_wstring(st.draft.desklrc_font_size).c_str(), WS_CHILD | WS_TABSTOP | ES_NUMBER, ox(222), oy(54), ow(28), oh(13), dlg, nullptr, params.instance, nullptr));
   {
     HWND sp = addLrcSub(1, CreateWindowExW(0, UPDOWN_CLASSW, L"", WS_CHILD | UDS_ARROWKEYS, ox(222 + 28), oy(54), ow(12), oh(13), dlg, nullptr, params.instance, nullptr));
@@ -2852,19 +3115,17 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   SendMessageW(st.slider_desk_bg_alpha, TBM_SETPOS, TRUE, std::clamp(255 - st.draft.desklrc_bg_alpha, 0, 255));
   addLrcLbl(1, 247, 104, 20, 13, L"透明");
 
-  mkGrp(6, 7, 132, 266, 80, L"选项");
+  mkGrp(6, 7, 132, 266, 68, L"选项");
   st.chk_lrc_auto_load = mkChk(6, 13, 145, 124, 10, L"播放音频文件时自动加载歌词", st.draft.lyric_auto_load);
   st.chk_lrc_trim_spaces = mkChk(6, 146, 145, 120, 10, L"加载时剪裁行首和行尾的空格", st.draft.lyric_trim_spaces);
-  mkChk(6, 13, 158, 124, 10, L"自动嵌入歌词到音频文件 TODO", false);
-  st.chk_lrc_dont_load_tag = mkChk(6, 146, 158, 120, 10, L"不从音频文件中加载内嵌歌词", st.draft.lyric_dont_load_tag);
-  st.chk_lrc_auto_show = mkChk(6, 13, 171, 180, 10, L"有歌词时自动显示歌词秀，否则自动隐藏", st.draft.lyric_auto_visible);
-  st.chk_lrc_drag_seek = mkChk(6, 13, 184, 248, 10, L"左键拖动歌词来定位播放 (用方向键可以实现单句歌词跳跃) TODO", true);
-  mkChk(6, 13, 196, 124, 10, L"用行压缩方式保存以减小大小 TODO", false);
-  HWND c_save_mod = addP(6, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(146), oy(196), ow(52), oh(52), dlg, nullptr, params.instance, nullptr));
+  st.chk_lrc_auto_show = mkChk(6, 13, 158, 180, 10, L"有歌词时自动显示歌词秀，否则自动隐藏", st.draft.lyric_auto_visible);
+  st.chk_lrc_drag_seek = mkChk(6, 13, 171, 248, 10, L"左键拖动歌词来定位播放", st.draft.lyric_drag_seek);
+  mkChk(6, 13, 184, 138, 10, L"用行压缩方式保存以减小大小 TODO", false);
+  HWND c_save_mod = addP(6, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(154), oy(183), ow(46), oh(52), dlg, nullptr, params.instance, nullptr));
   for (wchar_t const* sm : {L"提示", L"总是", L"从不"})
     SendMessageW(c_save_mod, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sm));
   SendMessageW(c_save_mod, CB_SETCURSEL, 0, 0);
-  mkLbl(6, 202, 196, 66, 12, L"保存修改过的歌词");
+  mkLbl(6, 204, 184, 66, 12, L"保存修改过的歌词");
 
   // ==================== Page 7: 歌词搜索 (DLG 257) ====================
   mkGrp(7, 7, 7, 266, 73, L"本地搜索(选中表示同时搜索子文件夹，上下移动来设置搜索顺序)");
@@ -2874,23 +3135,23 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   mkBtn(7, 251, 46, 15, 14, L"↑");
   mkBtn(7, 251, 60, 15, 14, L"↓");
 
-  mkGrp(7, 7, 83, 266, 125, L"在线搜索");
-  mkLbl(7, 14, 94, 45, 13, L"歌词服务器");
-  HWND c_srv = addP(7, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(60), oy(94), ow(170), oh(57), dlg, nullptr, params.instance, nullptr));
+  mkGrp(7, 7, 83, 266, 102, L"在线搜索");
+  mkLbl(7, 14, 95, 45, 13, L"歌词服务器");
+  HWND c_srv = addP(7, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(60), oy(95), ow(170), oh(57), dlg, nullptr, params.instance, nullptr));
   SendMessageW(c_srv, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"未启用网络模块 (预留 WinHTTP)"));
   SendMessageW(c_srv, CB_SETCURSEL, 0, 0);
-  st.chk_lrc_auto = mkChk(7, 13, 111, 120, 10, L"播放音频文件时自动在线搜索", st.draft.lyric_search_auto);
+  st.chk_lrc_auto = mkChk(7, 13, 113, 126, 10, L"播放音频文件时自动在线搜索", st.draft.lyric_search_auto);
   EnableWindow(st.chk_lrc_auto, FALSE);
-  mkChk(7, 146, 111, 120, 10, L"当歌曲信息完整时才自动搜索", true);
-  mkChk(7, 13, 124, 130, 10, L"有多个可选下载时自动选择最佳", true);
-  mkChk(7, 13, 137, 120, 10, L"下载后与音频文件进行关联", true);
-  mkChk(7, 13, 150, 120, 10, L"自动覆盖已存在的歌词文件", false);
-  mkChk(7, 13, 163, 128, 10, L"保存成与歌曲文件相同的文件名", true);
-  st.chk_lrc_save_song = mkChk(7, 13, 176, 120, 10, L"保存到歌曲所在的文件夹", st.draft.lyric_search_save_to_song_dir);
-  mkLbl(7, 18, 188, 74, 13, L"保存到其它文件夹");
-  st.ed_lrc_dirs = mkEd(7, 94, 188, 152, 13, st.draft.lyric_search_dirs);
-  mkBtn(7, 250, 188, 16, 13, L"...");
-  mkLbl(7, 7, 205, 266, 10, L"歌词搜索顺序: 歌曲内嵌歌词 -> 歌词关联 -> 本地搜索 -> 在线搜索");
+  mkChk(7, 146, 113, 122, 10, L"当歌曲信息完整时才自动搜索", true);
+  mkChk(7, 13, 127, 130, 10, L"有多个可选下载时自动选择最佳", true);
+  mkChk(7, 146, 127, 122, 10, L"下载后与音频文件进行关联", true);
+  mkChk(7, 13, 141, 130, 10, L"自动覆盖已存在的歌词文件", false);
+  mkChk(7, 13, 155, 130, 10, L"保存成与歌曲文件相同的文件名", true);
+  st.chk_lrc_save_song = mkChk(7, 146, 155, 122, 10, L"保存到歌曲所在的文件夹", st.draft.lyric_search_save_to_song_dir);
+  mkLbl(7, 18, 169, 74, 13, L"保存到其它文件夹");
+  st.ed_lrc_dirs = mkEd(7, 94, 169, 152, 13, st.draft.lyric_search_dirs);
+  mkBtn(7, 250, 169, 16, 13, L"...");
+  mkLbl(7, 7, 193, 266, 12, L"歌词搜索顺序: 歌词关联 → 本地搜索 → 在线搜索");
 
   // ==================== Page 8: 音频设备 (DLG 260) ====================
   mkLbl(8, 7, 7, 38, 13, L"输出方式");
@@ -3007,17 +3268,10 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   SendMessageW(st.combo_fs_pct, CB_SETCURSEL, pct_sel, 0);
 
   mkGrp(10, 7, 65, 266, 102, L"歌词全屏显示");
-  mkLbl(10, 13, 77, 36, 13, L"滚动模式");
-  st.combo_fs_scroll = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(77), ow(84), oh(80), dlg, nullptr, params.instance, nullptr));
-  for (wchar_t const* sl : detail::kFsScrollLabels)
-    SendMessageW(st.combo_fs_scroll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sl));
-  SendMessageW(st.combo_fs_scroll, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_lyric_scroll_mode, 0, 3)), 0);
-
-  mkLbl(10, 146, 77, 36, 13, L"对齐方式");
-  st.combo_fs_align = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(185), oy(77), ow(40), oh(72), dlg, nullptr, params.instance, nullptr));
-  for (wchar_t const* al : detail::kFsAlignLabels)
-    SendMessageW(st.combo_fs_align, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(al));
-  SendMessageW(st.combo_fs_align, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_lyric_align, 0, 2)), 0);
+  mkLbl(10, 13, 77, 22, 13, L"字体", SS_CENTERIMAGE);
+  st.ed_fs_font = mkEd(10, 36, 77, 168, 13, st.draft.fs_lyric_font_family);
+  mkLbl(10, 212, 77, 22, 13, L"字号", SS_CENTERIMAGE);
+  st.ed_fs_font_size = mkSpinEd(10, 232, 77, 28, 13, std::to_wstring(st.draft.fs_lyric_font_size), 12, 96, 1);
 
   mkLbl(10, 13, 95, 36, 13, L"淡入淡出");
   st.combo_fs_fade = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(95), ow(84), oh(80), dlg, nullptr, params.instance, nullptr));
@@ -3025,9 +3279,9 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     SendMessageW(st.combo_fs_fade, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(fl));
   SendMessageW(st.combo_fs_fade, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_lyric_fade_mode, 0, 3)), 0);
 
-  mkLbl(10, 146, 95, 36, 13, L"垂直行距");
-  st.ed_fs_space = mkSpinEd(10, 185, 95, 32, 13, std::to_wstring(st.draft.fs_lyric_line_space), 0, 64, 1);
-  mkLbl(10, 220, 95, 24, 13, L"像素");
+  mkLbl(10, 146, 95, 38, 13, L"垂直行距");
+  st.ed_fs_space = mkSpinEd(10, 180, 95, 28, 13, std::to_wstring(st.draft.fs_lyric_line_space), 0, 64, 1);
+  mkLbl(10, 212, 95, 24, 13, L"像素");
 
   st.chk_fs_fade_cur = mkChk(10, 13, 113, 120, 11, L"淡入淡出当前行的歌词", st.draft.fs_lyric_fade_current);
   st.chk_fs_karaoke = mkChk(10, 146, 113, 120, 11, L"卡拉OK方式显示当前行歌词", st.draft.fs_lyric_karaoke);
@@ -3042,8 +3296,11 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   mkFsColorBtn(detail::kIdFsColorText, 36, 146, 32, 14, L"普通", st.draft.fs_lyric_color_text);
   mkFsColorBtn(detail::kIdFsColorHilight, 70, 146, 32, 14, L"加亮", st.draft.fs_lyric_color_hilight);
   mkFsColorBtn(detail::kIdFsColorBg, 104, 146, 32, 14, L"背景", st.draft.fs_lyric_color_bg);
-  mkLbl(10, 146, 146, 22, 13, L"字体");
-  st.ed_fs_font = mkEd(10, 170, 146, 97, 13, st.draft.fs_lyric_font_family);
+  mkLbl(10, 146, 146, 36, 13, L"对齐方式", SS_CENTERIMAGE);
+  st.combo_fs_align = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(185), oy(146), ow(40), oh(72), dlg, nullptr, params.instance, nullptr));
+  for (wchar_t const* al : detail::kFsAlignLabels)
+    SendMessageW(st.combo_fs_align, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(al));
+  SendMessageW(st.combo_fs_align, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_lyric_align, 0, 2)), 0);
 
   mkGrp(10, 7, 171, 266, 36, L"渲染选项");
   mkLbl(10, 13, 185, 50, 13, L"最大渲染尺寸");
@@ -3090,6 +3347,8 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     BOOL const gm = GetMessageW(&msg, nullptr, 0, 0);
     if (gm <= 0)
       break;
+    if (params.on_app_message && params.on_app_message(msg))
+      continue;
     if (IsWindow(dlg))
     {
       RECT cur_rc{};

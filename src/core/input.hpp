@@ -42,6 +42,8 @@ enum class CommandId {
   TogglePlaylist,
   ToggleEqualizer,
   ToggleLyrics,
+  ToggleAlwaysOnTop,
+  ToggleDesktopLyrics,
   ToggleMiniMode,
   CyclePlayMode,
   Minimize,

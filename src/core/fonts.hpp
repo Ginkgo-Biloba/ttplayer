@@ -45,4 +45,16 @@ inline std::vector<std::wstring> parseFontFamilyList(std::wstring_view csv) {
   return out;
 }
 
+inline std::wstring normalizeFontFamilyList(std::wstring_view csv) {
+  std::vector<std::wstring> const parts = parseFontFamilyList(csv);
+  if (parts.empty())
+    return {};
+  std::wstring out = parts[0];
+  for (std::size_t i = 1; i < parts.size(); ++i) {
+    out.append(L", ");
+    out.append(parts[i]);
+  }
+  return out;
+}
+
 } // namespace tt::core

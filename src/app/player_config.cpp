@@ -1,4 +1,5 @@
 #include "app/player_config.hpp"
+#include "core/fonts.hpp"
 #include "core/text.hpp"
 
 #include <pugixml.hpp>
@@ -124,7 +125,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     playlist_left_width = std::max(42, ui.attribute("playlist_left_width").as_int(72));
     last_playlist_id = ui.attribute("last_playlist_id").as_ullong(0);
     last_track_index = ui.attribute("last_track_index").as_int(-1);
-    font_family = tt::core::utf8ToWide(ui.attribute("font_family").as_string());
+    font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(ui.attribute("font_family").as_string()));
     start_minimized = ui.attribute("start_minimized").as_bool(false);
     minimize_to_tray = ui.attribute("minimize_to_tray").as_bool(false);
     close_to_tray = ui.attribute("close_to_tray").as_bool(false);
@@ -154,7 +155,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
       tag_title_format = tt::core::utf8ToWide(a.as_string("%A - %T"));
     if (auto a = ui.attribute("default_title_format"))
       default_title_format = tt::core::utf8ToWide(a.as_string("%F"));
-    playlist_font_family = tt::core::utf8ToWide(ui.attribute("playlist_font_family").as_string());
+    playlist_font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(ui.attribute("playlist_font_family").as_string()));
+    playlist_font_size = std::clamp(ui.attribute("playlist_font_size").as_int(12), 8, 36);
     active_playlist_index = std::max(0, ui.attribute("active_playlist_index").as_int(0));
     play_mode = std::clamp(ui.attribute("play_mode").as_int(3), 0, 4);
     global_hotkeys_enabled = ui.attribute("global_hotkeys_enabled").as_bool(false);
@@ -176,6 +178,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     mix_opts.resample_rate = std::max(0, audio.attribute("resample_rate").as_int(0));
     mix_opts.resample_quality = std::clamp(audio.attribute("resample_quality").as_int(2), 0, 4);
     output_device_id = audio.attribute("output_device_id").as_int(-1);
+    mp3_read_priority = std::clamp(audio.attribute("mp3_read_priority").as_int(0), 0, 1);
     auto_play_on_start = audio.attribute("auto_play_on_start").as_bool(false);
     resume_playback = audio.attribute("resume_playback").as_bool(false);
     stop_on_error = audio.attribute("stop_on_error").as_bool(false);
@@ -191,7 +194,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
   if (auto vis = root.child("visual"))
   {
     visual_mode = static_cast<tt::visual::VisualMode>(std::clamp(vis.attribute("visual_mode").as_int(2), 0, 4));
-    visual_fps = std::clamp(vis.attribute("visual_fps").as_int(30), 10, 120);
+    visual_fps = std::clamp(vis.attribute("visual_fps").as_int(30), 10, 60);
     spectrum_bars = std::clamp(vis.attribute("spectrum_bars").as_int(256), 128, 512);
     spectrum_peak_hold = vis.attribute("spectrum_peak_hold").as_bool(true);
     scope_samples = std::clamp(vis.attribute("scope_samples").as_int(512), 384, 1024);
@@ -212,7 +215,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
       fs_pos_relation[i] = std::clamp(fs.attribute(kRelAttrs[i]).as_int(0), 0, 4);
       fs_lyric_percent[i] = std::clamp(fs.attribute(kPctAttrs[i]).as_int(100), 10, 100);
     }
-    fs_lyric_scroll_mode = std::clamp(fs.attribute("lyric_scroll_mode").as_int(0), 0, 3);
+    fs_lyric_scroll_mode = 0;
+    fs_lyric_font_size = std::clamp(fs.attribute("lyric_font_size").as_int(28), 12, 96);
     fs_lyric_align = std::clamp(fs.attribute("lyric_align").as_int(1), 0, 2);
     fs_lyric_fade_mode = std::clamp(fs.attribute("lyric_fade_mode").as_int(1), 0, 3);
     fs_lyric_line_space = std::clamp(fs.attribute("lyric_line_space").as_int(6), 0, 64);
@@ -223,14 +227,14 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     fs_lyric_color_text = static_cast<std::uint32_t>(fs.attribute("lyric_color_text").as_uint(0xFF80A6D5U));
     fs_lyric_color_hilight = static_cast<std::uint32_t>(fs.attribute("lyric_color_hilight").as_uint(0xFFFFFFFFU));
     fs_lyric_color_bg = static_cast<std::uint32_t>(fs.attribute("lyric_color_bg").as_uint(0xFF000000U));
-    fs_lyric_font_family = tt::core::utf8ToWide(fs.attribute("lyric_font_family").as_string());
+    fs_lyric_font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(fs.attribute("lyric_font_family").as_string()));
     fs_render_scale_percent = std::clamp(fs.attribute("render_scale_percent").as_int(100), 5, 100);
     fs_display_mode = std::clamp(fs.attribute("display_mode").as_int(0), 0, 1);
   }
 
   if (auto lrc = root.child("lyrics"))
   {
-    lyric_font_family = tt::core::utf8ToWide(lrc.attribute("font_family").as_string());
+    lyric_font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(lrc.attribute("font_family").as_string()));
     lyric_font_size = std::clamp(lrc.attribute("font_size").as_int(14), 8, 48);
     lyric_font_weight = std::clamp(lrc.attribute("font_weight").as_int(400), 100, 900);
     lyric_font_italic = lrc.attribute("font_italic").as_bool(false);
@@ -239,7 +243,16 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     lyric_color_bg = lrc.attribute("color_bg").as_uint(0xFF1F314B);
     lyric_line_space = std::clamp(lrc.attribute("line_space").as_int(6), 0, 32);
     lyric_align = std::clamp(lrc.attribute("align").as_int(1), 0, 2);
+    lyric_fade_mode = std::clamp(lrc.attribute("fade_mode").as_int(1), 0, 3);
+    lyric_fade_current = lrc.attribute("fade_current").as_bool(true);
     lyric_karaoke = lrc.attribute("karaoke").as_bool(true);
+    lyric_transparent = lrc.attribute("transparent").as_bool(false);
+    lyric_trans_skin = lrc.attribute("trans_skin").as_bool(false);
+    lyric_auto_width = lrc.attribute("auto_width").as_bool(false);
+    lyric_drag_seek = lrc.attribute("drag_seek").as_bool(true);
+    show_lyrics = lrc.attribute("show_lyrics").as_bool(true);
+    lyric_topmost = lrc.attribute("topmost").as_bool(false);
+    detail::loadWindowPos(lrc, "win_pos", lyric_pos);
     lyric_search_dirs = tt::core::utf8ToWide(lrc.attribute("search_dirs").as_string());
     lyric_encoding = std::clamp(lrc.attribute("encoding").as_int(0), 0, 5);
     lyric_auto_load = lrc.attribute("auto_load").as_bool(true);
@@ -247,7 +260,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     lyric_dont_load_tag = lrc.attribute("dont_load_tag").as_bool(false);
     lyric_auto_visible = lrc.attribute("auto_visible").as_bool(false);
 
-    desklrc_font_family = tt::core::utf8ToWide(lrc.attribute("desk_font_family").as_string());
+    desklrc_font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(lrc.attribute("desk_font_family").as_string()));
     desklrc_font_size = std::clamp(lrc.attribute("desk_font_size").as_int(28), 12, 72);
     desklrc_font_weight = std::clamp(lrc.attribute("desk_font_weight").as_int(700), 100, 900);
     desklrc_font_italic = lrc.attribute("desk_font_italic").as_bool(false);
@@ -364,6 +377,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   ui.append_attribute("default_title_format") = tt::core::wideToUtf8(default_title_format).c_str();
   if (!playlist_font_family.empty())
     ui.append_attribute("playlist_font_family") = tt::core::wideToUtf8(playlist_font_family).c_str();
+  ui.append_attribute("playlist_font_size") = playlist_font_size;
   ui.append_attribute("active_playlist_index") = active_playlist_index;
   ui.append_attribute("play_mode") = play_mode;
   ui.append_attribute("global_hotkeys_enabled") = global_hotkeys_enabled;
@@ -381,6 +395,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   audio.append_attribute("resample_rate") = mix_opts.resample_rate;
   audio.append_attribute("resample_quality") = mix_opts.resample_quality;
   audio.append_attribute("output_device_id") = output_device_id;
+  audio.append_attribute("mp3_read_priority") = mp3_read_priority;
   audio.append_attribute("auto_play_on_start") = auto_play_on_start;
   audio.append_attribute("resume_playback") = resume_playback;
   audio.append_attribute("stop_on_error") = stop_on_error;
@@ -412,6 +427,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
     fs.append_attribute(kPctAttrs[i]) = fs_lyric_percent[i];
   }
   fs.append_attribute("lyric_scroll_mode") = fs_lyric_scroll_mode;
+  fs.append_attribute("lyric_font_size") = fs_lyric_font_size;
   fs.append_attribute("lyric_align") = fs_lyric_align;
   fs.append_attribute("lyric_fade_mode") = fs_lyric_fade_mode;
   fs.append_attribute("lyric_line_space") = fs_lyric_line_space;
@@ -438,7 +454,16 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   lrc.append_attribute("color_bg") = lyric_color_bg;
   lrc.append_attribute("line_space") = lyric_line_space;
   lrc.append_attribute("align") = lyric_align;
+  lrc.append_attribute("fade_mode") = lyric_fade_mode;
+  lrc.append_attribute("fade_current") = lyric_fade_current;
   lrc.append_attribute("karaoke") = lyric_karaoke;
+  lrc.append_attribute("transparent") = lyric_transparent;
+  lrc.append_attribute("trans_skin") = lyric_trans_skin;
+  lrc.append_attribute("auto_width") = lyric_auto_width;
+  lrc.append_attribute("drag_seek") = lyric_drag_seek;
+  lrc.append_attribute("show_lyrics") = show_lyrics;
+  lrc.append_attribute("topmost") = lyric_topmost;
+  detail::saveWindowPos(lrc, "win_pos", lyric_pos);
   if (!lyric_search_dirs.empty())
     lrc.append_attribute("search_dirs") = tt::core::wideToUtf8(lyric_search_dirs).c_str();
   lrc.append_attribute("encoding") = lyric_encoding;

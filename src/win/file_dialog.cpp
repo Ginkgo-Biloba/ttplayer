@@ -179,6 +179,56 @@ std::optional<FolderDialogResult> openFolderDialogWithSubfolders(
   return out;
 }
 
+std::vector<std::filesystem::path> openPlaylistFilesDialog(HWND owner, bool allow_multi) {
+  std::vector<std::filesystem::path> result;
+  ComPtr<IFileOpenDialog> dialog;
+  HRESULT hr = CoCreateInstance(
+      CLSID_FileOpenDialog,
+      nullptr,
+      CLSCTX_INPROC_SERVER,
+      IID_PPV_ARGS(&dialog));
+  if (FAILED(hr))
+    return result;
+
+  DWORD opts = 0;
+  if (SUCCEEDED(dialog->GetOptions(&opts))) {
+    opts |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+    if (allow_multi)
+      opts |= FOS_ALLOWMULTISELECT;
+    dialog->SetOptions(opts);
+  }
+
+  COMDLG_FILTERSPEC const filters[] = {
+    {L"播放列表文件 (*.m3u;*.m3u8)", L"*.m3u;*.m3u8"},
+    {L"所有文件 (*.*)", L"*.*"}
+  };
+  dialog->SetFileTypes(2, filters);
+  dialog->SetTitle(L"添加播放列表");
+
+  hr = dialog->Show(owner);
+  if (FAILED(hr))
+    return result;
+
+  ComPtr<IShellItemArray> items;
+  hr = dialog->GetResults(&items);
+  if (FAILED(hr) || !items)
+    return result;
+
+  DWORD count = 0;
+  items->GetCount(&count);
+  for (DWORD i = 0; i < count; ++i) {
+    ComPtr<IShellItem> item;
+    if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
+      PWSTR psz = nullptr;
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+        result.emplace_back(psz);
+        CoTaskMemFree(psz);
+      }
+    }
+  }
+  return result;
+}
+
 std::optional<std::filesystem::path> savePlaylistFileDialog(HWND owner, std::wstring const& default_name) {
   ComPtr<IFileSaveDialog> dialog;
   HRESULT hr = CoCreateInstance(

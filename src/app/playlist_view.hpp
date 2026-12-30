@@ -21,6 +21,7 @@ public:
 
   void invalidateLayoutCache();
   void setFontFamily(std::wstring_view font_family_in);
+  void setFontSize(int size_px);
   void setTitleFormatOptions(tt::playlist::TitleFormatOptions const& opts);
   void setScrollOffset(int offset_y, int total_tracks, int view_height);
   void scrollBy(int delta_y, int total_tracks, int view_height);
@@ -89,6 +90,7 @@ private:
       float dur_w);
 
   int scroll_offset_y = 0;
+  int font_size_px = 12;
   int row_height = 20;
   int left_pane_width = kDefaultLeftPaneWidth;
   int cached_list_width = 0;

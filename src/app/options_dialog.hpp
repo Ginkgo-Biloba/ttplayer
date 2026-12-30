@@ -23,10 +23,15 @@ struct OptionsDialogParams {
   std::vector<std::filesystem::path> skin_files;
   tt::skin::PlaylistColors* playlist_colors = nullptr;
   tt::skin::VisualColors* visual_colors = nullptr;
+  tt::skin::LyricColors* lyric_colors = nullptr;
   std::function<void(std::wstring const& skin_path)> on_apply_skin;
   std::function<void(tt::audio::ChannelMixOptions const& opts)> on_live_mix_opts;
   std::function<void(double rate)> on_live_playback_rate;
   std::function<void(PlayerConfig const& cfg)> on_live_desklrc;
+  std::function<void(PlayerConfig const& cfg, tt::skin::LyricColors const& lrc_colors)> on_live_winlrc;
+  std::function<void(PlayerConfig const& cfg)> on_live_fullscreen;
+  std::function<void(PlayerConfig const& cfg, tt::skin::PlaylistColors const& pl_colors)> on_live_playlist;
+  std::function<bool(MSG const& msg)> on_app_message;
   std::function<void()> on_save;
   int initial_page = 1; // Default to "常规"
 };

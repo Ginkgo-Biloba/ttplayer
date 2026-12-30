@@ -70,6 +70,13 @@ struct WindowRenderState {
       tt::core::RectI const& list_bounds,
       int sb_width)>
       custom_playlist_draw;
+  bool hide_skin_chrome = false;
+  bool clear_lyric_bg = false;
+  std::function<void(
+      ID2D1RenderTarget* rt,
+      IDWriteFactory3* dwrite,
+      tt::core::RectI const& lyric_bounds)>
+      custom_lyric_draw;
 };
 
 class SkinBitmapSet {

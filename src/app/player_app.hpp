@@ -1,7 +1,9 @@
 #pragma once
 
 #include "app/desktop_lyrics_window.hpp"
+#include "app/dialogs.hpp"
 #include "app/fullscreen_window.hpp"
+#include "app/lyric_view.hpp"
 #include "app/menu_icons.hpp"
 #include "app/player_config.hpp"
 #include "app/playlist_view.hpp"
@@ -76,6 +78,10 @@ private:
   void onPlaylistTrackDragDrop(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
   void onPlaylistTypeChar(wchar_t ch, int view_height) override;
   void onPlaylistKeyDown(UINT vk, bool ctrl, bool shift, int view_height) override;
+  bool onLyricDragBegin(int logical_y) override;
+  void onLyricDragMove(int logical_y) override;
+  void onLyricDragEnd() override;
+  void onLyricDragCancel() override;
   bool loadSkin(std::filesystem::path const& path);
   bool loadDefaultSkin();
   void applySkinModel(tt::skin::SkinModel model_in, std::wstring const& skin_label);
@@ -99,6 +105,7 @@ private:
       bool is_preview,
       SkinHost* sender);
 
+  bool dispatchAppMessage(MSG const& msg);
   void updateLiveState();
   void enterFullscreen(tt::visual::FullscreenMode mode);
   void exitFullscreen();
@@ -109,6 +116,7 @@ private:
   void onFullscreenPaintRequest() override { renderFullscreen(); }
   void onFullscreenCycleVisual() override { cycleVisualMode(); }
   void onFullscreenTimerTick() override { updateLiveState(); }
+  void onFullscreenLyricSeek(std::int64_t target_pos_us) override;
   void cycleVisualMode();
   void showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_override = nullptr);
   void startProbeWorker();
@@ -131,6 +139,14 @@ private:
   void deleteSelectedFilesPhysically(HWND owner);
   void openOptionsDialog(HWND owner, int initial_page = 1);
   void applyDesktopLyricsConfig();
+  void applyWindowLyricsState();
+  void reloadCurrentLyrics();
+  void showLyricContextMenu(POINT screen_pt);
+  void adjustLyricsTiming(LyricAdjustScope scope, std::int64_t delta_us);
+  bool executePlaylistFind(PlaylistFindQuery const& q, bool select_all);
+  void executePlaylistSort(UINT sort_cmd);
+  void importPlaylistFiles(HWND owner);
+  void promptAdjustAllLyrics(HWND owner);
   void raiseVisibleSiblings();
   void syncPlaylistScrollState();
   void switchActivePlaylist(std::uint64_t new_id);
@@ -155,7 +171,9 @@ private:
   SkinHost mini_win;
   SkinHost playlist_win;
   SkinHost eq_win;
+  SkinHost lyric_win;
   std::vector<SkinHost*> all_windows;
+  LyricView lyric_view;
 
   std::uint64_t active_audio_gen = 0;
   std::optional<std::chrono::steady_clock::time_point> pending_next_at;
@@ -187,8 +205,14 @@ private:
   bool fs_saved_player_vis = false;
   bool fs_saved_playlist_vis = false;
   bool fs_saved_eq_vis = false;
+  bool fs_saved_lyric_vis = false;
+  bool fs_saved_desklrc_vis = false;
   std::wstring type_ahead_buf;
   ULONGLONG type_ahead_tick = 0;
+  PlaylistFindQuery playlist_find_query;
+  UINT playlist_last_sort_cmd = 0;
+  bool playlist_sort_ascending = true;
+  bool playlist_list_sort_ascending = true;
   int taskbar_scroll_ticks = 0;
   size_t taskbar_scroll_offset = 0;
   std::wstring last_taskbar_title;

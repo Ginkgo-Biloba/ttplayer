@@ -122,6 +122,14 @@ public:
     (void)shift;
     (void)view_height;
   }
+  virtual bool onLyricDragBegin(int logical_y)
+  {
+    (void)logical_y;
+    return false;
+  }
+  virtual void onLyricDragMove(int logical_y) { (void)logical_y; }
+  virtual void onLyricDragEnd() {}
+  virtual void onLyricDragCancel() {}
 };
 
 class SkinHost {
@@ -159,6 +167,7 @@ public:
   bool isScreenPointInLeftPlaylistPane(POINT screen_pt) const;
   tt::core::PointI screenToDesignPoint(POINT screen_pt) const;
   tt::core::RectI playlistListBoundsPublic() const { return playlistListBounds(); }
+  tt::core::RectI lyricAreaBoundsPublic() const;
   bool hitTestVisualAtScreenPoint(POINT screen_pt) const;
   RECT controlScreenRect(std::wstring_view tag) const;
   void beginPlaylistInlineEdit(
@@ -230,6 +239,7 @@ private:
   std::vector<std::wstring> toggled_buttons;
   bool tracking_mouse = false;
   bool dragging_window = false;
+  bool dragging_lyric = false;
   bool dragging_splitter = false;
   bool dragging_scrollbar = false;
   bool pending_track_drag = false;

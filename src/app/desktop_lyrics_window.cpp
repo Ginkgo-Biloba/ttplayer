@@ -46,13 +46,17 @@ enum MenuCmd {
   CmdTwoLines = 5,
   CmdKaraoke = 6,
   CmdTopmost = 7,
-  CmdOffsetAdvance = 8,
-  CmdOffsetDelay = 9,
-  CmdOffsetReset = 10,
-  CmdBgPassthrough = 11,
-  CmdLock = 12,
-  CmdReturn = 13,
-  CmdOptions = 14,
+  CmdAdjustCurAdv = 8,
+  CmdAdjustCurDel = 9,
+  CmdAdjustAfterAdv = 10,
+  CmdAdjustAfterDel = 11,
+  CmdAdjustAllAdv = 12,
+  CmdAdjustAllDel = 13,
+  CmdAdjustAllCustom = 14,
+  CmdBgPassthrough = 15,
+  CmdLock = 16,
+  CmdReturn = 17,
+  CmdOptions = 18,
   CmdProfile0 = 20,
   CmdProfile1 = 21,
   CmdProfile2 = 22
@@ -607,8 +611,8 @@ void DesktopLyricsWindow::updateLayerPosAndStyle()
   int const w = win_rect.right - win_rect.left;
   int const h = win_rect.bottom - win_rect.top;
   HWND const z_after = style.topmost ? HWND_TOPMOST : HWND_NOTOPMOST;
-  SetWindowPos(paint_hwnd, z_after, win_rect.left, win_rect.top, w, h, SWP_NOACTIVATE);
-  SetWindowPos(control_hwnd, z_after, win_rect.left, win_rect.top, w, h, SWP_NOACTIVATE);
+  // Strictly order from top to bottom: bar_hwnd > paint_hwnd (lyrics text) > control_hwnd (background + hit-test).
+  HWND paint_after = z_after;
   if (bar_hwnd)
   {
     int const bw = std::max(1, static_cast<int>(skin_bar_rect.right - skin_bar_rect.left));
@@ -617,7 +621,10 @@ void DesktopLyricsWindow::updateLayerPosAndStyle()
     int const by = win_rect.top - bh;
     bar_win_rect = {bx, by, bx + bw, by + bh};
     SetWindowPos(bar_hwnd, z_after, bx, by, bw, bh, SWP_NOACTIVATE);
+    paint_after = bar_hwnd;
   }
+  SetWindowPos(paint_hwnd, paint_after, win_rect.left, win_rect.top, w, h, SWP_NOACTIVATE);
+  SetWindowPos(control_hwnd, paint_hwnd, win_rect.left, win_rect.top, w, h, SWP_NOACTIVATE);
 }
 
 void DesktopLyricsWindow::rebuildTextFormat()
@@ -873,9 +880,9 @@ void DesktopLyricsWindow::renderLyricsLayer()
     if (!cur_idx.has_value())
     {
       // Before first lyric timestamp: show first lyric line(s) in unplayed color without karaoke sweep.
-      row_text[0] = lyrics->lines[0].text.empty() ? L"Music..." : lyrics->lines[0].text;
+      row_text[0] = lyrics->lines[0].text;
       if (rows == 2 && lyrics->lines.size() > 1)
-        row_text[1] = lyrics->lines[1].text.empty() ? L"Music..." : lyrics->lines[1].text;
+        row_text[1] = lyrics->lines[1].text;
       active_slot = -1;
       active_progress = 0.0;
     }
@@ -885,16 +892,16 @@ void DesktopLyricsWindow::renderLyricsLayer()
       active_progress = style.karaoke_sweep ? lyrics->lineProgress(idx, last_pos_us, style.lyric_advance_us) : 1.0;
       if (rows == 1)
       {
-        row_text[0] = lyrics->lines[idx].text.empty() ? L"Music..." : lyrics->lines[idx].text;
+        row_text[0] = lyrics->lines[idx].text;
         active_slot = 0;
       }
       else
       {
         // Classic TTPlayer alternating slot layout: even line on top, odd line on bottom.
         active_slot = static_cast<int>(idx % 2);
-        row_text[active_slot] = lyrics->lines[idx].text.empty() ? L"Music..." : lyrics->lines[idx].text;
+        row_text[active_slot] = lyrics->lines[idx].text;
         if (idx + 1 < lyrics->lines.size())
-          row_text[1 - active_slot] = lyrics->lines[idx + 1].text.empty() ? L"Music..." : lyrics->lines[idx + 1].text;
+          row_text[1 - active_slot] = lyrics->lines[idx + 1].text;
       }
     }
   }
@@ -989,16 +996,16 @@ void DesktopLyricsWindow::renderLyricsLayer()
 
     if (style.shadow && shadow_brush)
     {
-      float const sh_off = std::max(1.0f, 1.8f * dpi_scale);
+      float const off = 2.f;
       rt->DrawTextLayout(
-          D2D1::Point2F(draw_x + sh_off, draw_y + sh_off),
+          D2D1::Point2F(draw_x + off, draw_y + off),
           c.layout.Get(),
           shadow_brush.Get());
     }
 
     if (style.outline && outline_brush)
     {
-      float const off = std::max(1.0f, 1.35f * dpi_scale);
+      float const off = 2.f;
       static float const kOffsets[8][2] = {
           {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
       for (auto const& o : kOffsets)
@@ -1394,11 +1401,10 @@ void DesktopLyricsWindow::showContextMenu(POINT screen_pt)
   AppendMenuW(menu, MF_STRING | (style.topmost ? MF_CHECKED : 0), detail::CmdTopmost, L"总在最前");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
+  bool const has_lyrics = lyrics && !lyrics->empty();
+  bool const has_cur = has_lyrics && lyrics->lineAt(last_pos_us, style.lyric_advance_us).has_value();
   HMENU adjust_sub = CreatePopupMenu();
-  AppendMenuW(adjust_sub, MF_STRING, detail::CmdOffsetAdvance, L"歌词提前 0.5 秒");
-  AppendMenuW(adjust_sub, MF_STRING, detail::CmdOffsetDelay, L"歌词延后 0.5 秒");
-  AppendMenuW(adjust_sub, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(adjust_sub, MF_STRING, detail::CmdOffsetReset, L"重置歌词偏移");
+  populateLyricAdjustMenu(adjust_sub, has_lyrics, has_cur, detail::CmdAdjustCurAdv);
   AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(adjust_sub), L"调整歌词");
 
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1413,6 +1419,15 @@ void DesktopLyricsWindow::showContextMenu(POINT screen_pt)
   SetForegroundWindow(control_hwnd);
   UINT const cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, screen_pt.x, screen_pt.y, 0, control_hwnd, nullptr);
   DestroyMenu(menu);
+
+  if (dispatchLyricAdjustCommand(
+          cmd,
+          detail::CmdAdjustCurAdv,
+          callbacks.on_adjust_lyrics,
+          callbacks.on_adjust_all_custom))
+  {
+    return;
+  }
 
   switch (cmd)
   {
@@ -1438,15 +1453,6 @@ void DesktopLyricsWindow::showContextMenu(POINT screen_pt)
       break;
     case detail::CmdTopmost:
       if (callbacks.on_toggle_topmost) callbacks.on_toggle_topmost();
-      break;
-    case detail::CmdOffsetAdvance:
-      if (callbacks.on_adjust_offset) callbacks.on_adjust_offset(500000LL);
-      break;
-    case detail::CmdOffsetDelay:
-      if (callbacks.on_adjust_offset) callbacks.on_adjust_offset(-500000LL);
-      break;
-    case detail::CmdOffsetReset:
-      if (callbacks.on_reset_offset) callbacks.on_reset_offset();
       break;
     case detail::CmdBgPassthrough:
       if (callbacks.on_toggle_bg_passthrough) callbacks.on_toggle_bg_passthrough();
@@ -1551,13 +1557,7 @@ LRESULT DesktopLyricsWindow::handleControlMsg(UINT msg, WPARAM wparam, LPARAM lp
       }
 
       int const edge = hitTestResizeEdge(pt);
-      int const new_btn = (edge == 0) ? hitTestToolbar(pt) : -1;
-      if (new_btn != hover_btn)
-      {
-        hover_btn = new_btn;
-        renderControlLayer();
-      }
-      SetCursor(LoadCursorW(nullptr, edge != 0 ? IDC_SIZEWE : (hover_btn >= 0 ? IDC_HAND : IDC_SIZEALL)));
+      SetCursor(LoadCursorW(nullptr, edge != 0 ? IDC_SIZEWE : IDC_SIZEALL));
       return 0;
     }
 
@@ -1599,15 +1599,6 @@ LRESULT DesktopLyricsWindow::handleControlMsg(UINT msg, WPARAM wparam, LPARAM lp
         SetCapture(control_hwnd);
         return 0;
       }
-      int const btn = hitTestToolbar(pt);
-      if (btn >= 0)
-      {
-        pressed_btn = btn;
-        SetCapture(control_hwnd);
-        renderControlLayer();
-        return 0;
-      }
-
       dragging = true;
       GetCursorPos(&drag_anchor_cursor);
       drag_anchor_origin = {win_rect.left, win_rect.top};
@@ -1617,53 +1608,6 @@ LRESULT DesktopLyricsWindow::handleControlMsg(UINT msg, WPARAM wparam, LPARAM lp
 
     case WM_LBUTTONUP:
     {
-      if (pressed_btn >= 0)
-      {
-        int const released_on = hitTestToolbar(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
-        int const fired = (released_on == pressed_btn) ? pressed_btn : -1;
-        pressed_btn = -1;
-        ReleaseCapture();
-        renderControlLayer();
-
-        switch (fired)
-        {
-          case detail::BtnPrev:
-            if (callbacks.on_prev) callbacks.on_prev();
-            break;
-          case detail::BtnPlayPause:
-            if (callbacks.on_play_pause) callbacks.on_play_pause();
-            break;
-          case detail::BtnNext:
-            if (callbacks.on_next) callbacks.on_next();
-            break;
-          case detail::BtnTwoLines:
-            if (callbacks.on_toggle_two_lines) callbacks.on_toggle_two_lines();
-            break;
-          case detail::BtnKaraoke:
-            if (callbacks.on_toggle_karaoke) callbacks.on_toggle_karaoke();
-            break;
-          case detail::BtnZoomIn:
-            if (callbacks.on_zoom_font) callbacks.on_zoom_font(2);
-            break;
-          case detail::BtnZoomOut:
-            if (callbacks.on_zoom_font) callbacks.on_zoom_font(-2);
-            break;
-          case detail::BtnLock:
-            if (callbacks.on_toggle_lock) callbacks.on_toggle_lock();
-            break;
-          case detail::BtnTopmost:
-            if (callbacks.on_toggle_topmost) callbacks.on_toggle_topmost();
-            break;
-          case detail::BtnReturn:
-          case detail::BtnClose:
-            if (callbacks.on_close_mode) callbacks.on_close_mode();
-            break;
-          default:
-            break;
-        }
-        return 0;
-      }
-
       if (resize_mode != 0)
       {
         resize_mode = 0;
@@ -1692,7 +1636,11 @@ LRESULT DesktopLyricsWindow::handleControlMsg(UINT msg, WPARAM wparam, LPARAM lp
     case WM_SETCURSOR:
       if (!style.locked && LOWORD(lparam) == HTCLIENT)
       {
-        SetCursor(LoadCursorW(nullptr, hover_btn >= 0 ? IDC_HAND : IDC_SIZEALL));
+        POINT cur{};
+        GetCursorPos(&cur);
+        ScreenToClient(control_hwnd, &cur);
+        int const edge = hitTestResizeEdge(cur);
+        SetCursor(LoadCursorW(nullptr, edge != 0 ? IDC_SIZEWE : IDC_SIZEALL));
         return TRUE;
       }
       break;

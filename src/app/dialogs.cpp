@@ -4,15 +4,18 @@
 #include "core/logger.hpp"
 #include "core/text.hpp"
 #include "skin_viewer/resource_ids.hpp"
+#include "win/dark_dialog.hpp"
 #include "win/dpi.hpp"
 #include "win/theme.hpp"
 #include "win/wic_decoder.hpp"
 
 #include <commctrl.h>
+#include <commdlg.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cwctype>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -112,98 +115,91 @@ void runModalLoop(HWND dlg, HWND owner, bool const& done_flag)
 }
 
 // -----------------------------------------------------------------------------
-// 1. Find Track Dialog
+// 1. Playlist Find Dialog (Quick Locate + Find Song, Sonic-aligned)
 // -----------------------------------------------------------------------------
-struct FindDlgState {
-  tt::playlist::Playlist const* pl = nullptr;
-  HWND edit = nullptr;
-  HWND list = nullptr;
-  std::vector<int> matched_indices;
-  std::optional<FindTrackResult> result;
+struct PlaylistFindDlgState {
+  PlaylistFindQuery* query = nullptr;
+  std::function<bool(PlaylistFindQuery const&, bool)> on_find;
+  bool quick = true;
+  bool initializing = true;
   bool done = false;
+  tt::win::DarkDialogTheme theme;
+
+  HWND ed_title = nullptr;
+  HWND ed_artist = nullptr;
+  HWND ed_album = nullptr;
+  HWND rad_up = nullptr;
+  HWND rad_down = nullptr;
+  HWND chk_case = nullptr;
+  HWND chk_whole = nullptr;
 };
 
-constexpr UINT_PTR kFindCmdLocateOnly = 103;
+constexpr UINT_PTR kPlFindEditTitle = 201;
+constexpr UINT_PTR kPlFindEditArtist = 202;
+constexpr UINT_PTR kPlFindEditAlbum = 203;
+constexpr UINT_PTR kPlFindRadUp = 204;
+constexpr UINT_PTR kPlFindRadDown = 205;
+constexpr UINT_PTR kPlFindChkCase = 206;
+constexpr UINT_PTR kPlFindChkWhole = 207;
+constexpr UINT_PTR kPlFindBtnNext = 208;
+constexpr UINT_PTR kPlFindBtnAll = 209;
 
-void refreshFindList(FindDlgState& st)
+void syncPlaylistFindQuery(PlaylistFindDlgState& st)
 {
-  if (!st.pl || !st.list)
+  if (!st.query)
     return;
-  int const len = GetWindowTextLengthW(st.edit);
-  std::wstring kw(static_cast<size_t>(len + 1), L'\0');
-  GetWindowTextW(st.edit, kw.data(), len + 1);
-  kw.resize(static_cast<size_t>(len));
-  std::wstring const kw_low = toLowerStr(kw);
-
-  SendMessageW(st.list, LB_RESETCONTENT, 0, 0);
-  st.matched_indices.clear();
-
-  for (size_t i = 0; i < st.pl->tracks.size(); ++i)
+  auto readEd = [](HWND h) -> std::wstring {
+    if (!h)
+      return {};
+    int const len = GetWindowTextLengthW(h);
+    std::wstring s(static_cast<size_t>(len + 1), L'\0');
+    GetWindowTextW(h, s.data(), len + 1);
+    s.resize(static_cast<size_t>(len));
+    return s;
+  };
+  st.query->quick = st.quick;
+  st.query->title = readEd(st.ed_title);
+  if (!st.quick)
   {
-    std::wstring title = st.pl->tracks[i].displayTitle();
-    if (kw_low.empty() || toLowerStr(title).find(kw_low) != std::wstring::npos ||
-        toLowerStr(st.pl->tracks[i].file.filename().wstring()).find(kw_low) != std::wstring::npos)
-    {
-      wchar_t buf[32]{};
-      swprintf_s(buf, L"%zu. ", i + 1);
-      std::wstring line = std::wstring(buf) + title;
-      SendMessageW(st.list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
-      st.matched_indices.push_back(static_cast<int>(i));
-    }
+    st.query->artist = readEd(st.ed_artist);
+    st.query->album = readEd(st.ed_album);
+    st.query->search_down = !(st.rad_up && SendMessageW(st.rad_up, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    st.query->match_case = (st.chk_case && SendMessageW(st.chk_case, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    st.query->whole_word = (st.chk_whole && SendMessageW(st.chk_whole, BM_GETCHECK, 0, 0) == BST_CHECKED);
   }
-  if (!st.matched_indices.empty())
-    SendMessageW(st.list, LB_SETSEL, TRUE, 0);
 }
 
-std::vector<int> collectSelectedFindIndices(FindDlgState const& st)
+LRESULT CALLBACK playlistFindDlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
-  std::vector<int> out;
-  int const sel_count = static_cast<int>(SendMessageW(st.list, LB_GETSELCOUNT, 0, 0));
-  if (sel_count > 0)
+  auto* st = reinterpret_cast<PlaylistFindDlgState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (st)
   {
-    std::vector<int> sel_items(static_cast<size_t>(sel_count));
-    SendMessageW(st.list, LB_GETSELITEMS, static_cast<WPARAM>(sel_count), reinterpret_cast<LPARAM>(sel_items.data()));
-    for (int idx : sel_items)
-    {
-      if (idx >= 0 && idx < static_cast<int>(st.matched_indices.size()))
-        out.push_back(st.matched_indices[static_cast<size_t>(idx)]);
-    }
+    LRESULT dark_res = 0;
+    if (tt::win::handleDarkDialogMessage(st->theme, hwnd, msg, wparam, lparam, dark_res, st->quick ? IDOK : kPlFindBtnNext))
+      return dark_res;
   }
-  else
-  {
-    out = st.matched_indices;
-  }
-  return out;
-}
-
-LRESULT CALLBACK findDlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
-{
-  auto* st = reinterpret_cast<FindDlgState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   switch (msg)
   {
     case WM_COMMAND:
       if (!st) break;
-      if (LOWORD(wparam) == 101 && HIWORD(wparam) == EN_CHANGE)
+      if (st->quick && LOWORD(wparam) == kPlFindEditTitle && HIWORD(wparam) == EN_CHANGE && !st->initializing)
       {
-        refreshFindList(*st);
+        syncPlaylistFindQuery(*st);
+        if (st->on_find && st->query)
+          st->on_find(*st->query, true);
         return 0;
       }
-      if ((LOWORD(wparam) == 102 && HIWORD(wparam) == LBN_DBLCLK) || LOWORD(wparam) == IDOK)
+      if (LOWORD(wparam) == IDOK || LOWORD(wparam) == kPlFindBtnNext || LOWORD(wparam) == kPlFindBtnAll)
       {
-        auto indices = collectSelectedFindIndices(*st);
-        if (!indices.empty())
-          st->result = FindTrackResult{std::move(indices), true};
-        st->done = true;
-        DestroyWindow(hwnd);
-        return 0;
-      }
-      if (LOWORD(wparam) == kFindCmdLocateOnly)
-      {
-        auto indices = collectSelectedFindIndices(*st);
-        if (!indices.empty())
-          st->result = FindTrackResult{std::move(indices), false};
-        st->done = true;
-        DestroyWindow(hwnd);
+        syncPlaylistFindQuery(*st);
+        bool const select_all = st->quick || (LOWORD(wparam) == kPlFindBtnAll);
+        if (st->on_find && st->query)
+          st->on_find(*st->query, select_all);
+        if (st->quick)
+        {
+          st->done = true;
+          DestroyWindow(hwnd);
+        }
         return 0;
       }
       if (LOWORD(wparam) == IDCANCEL)
@@ -244,7 +240,7 @@ struct PropsDlgState {
   HWND ed_artist = nullptr;
   HWND ed_album = nullptr;
   HWND ed_track = nullptr;
-  HWND combo_genre = nullptr;
+  HWND ed_genre = nullptr;
   HWND ed_year = nullptr;
   HWND ed_comment = nullptr;
 
@@ -257,14 +253,14 @@ struct PropsDlgState {
   HWND ed_fmt_gain = nullptr;
 
   HWND combo_mp3_read = nullptr;
-  HWND combo_mp3_write = nullptr;
-  HWND combo_id3v2_enc = nullptr;
-  HWND chk_id3v2_pad = nullptr;
+  int* mp3_read_priority = nullptr;
 
   // Tab 1: Artwork
   HWND cover_box = nullptr;
   HWND lbl_cover_info = nullptr;
+  HWND btn_cover_export = nullptr;
   HBITMAP cover_bmp = nullptr;
+  std::optional<tt::audio::EmbeddedCover> cover_raw;
   int cover_w = 0;
   int cover_h = 0;
 
@@ -272,27 +268,17 @@ struct PropsDlgState {
   HWND btn_prev = nullptr;
   HWND btn_next = nullptr;
   HWND btn_reread = nullptr;
-  HWND btn_save = nullptr;
 
-  bool saved = false;
+  bool refreshed = false;
   bool done = false;
 };
 
 constexpr UINT_PTR kPropCmdTab = 400;
-constexpr UINT_PTR kPropCmdGuess = 401;
-constexpr UINT_PTR kPropCmdAdv = 402;
-constexpr UINT_PTR kPropCmdTradSimp = 403;
-constexpr UINT_PTR kPropCmdCharset = 404;
-constexpr UINT_PTR kPropCmdCase = 405;
-constexpr UINT_PTR kPropCmdClear = 406;
-constexpr UINT_PTR kPropCmdUndo = 407;
-constexpr UINT_PTR kPropCmdCoverAdd = 408;
+constexpr UINT_PTR kPropCmdMp3Read = 401;
 constexpr UINT_PTR kPropCmdCoverExport = 409;
-constexpr UINT_PTR kPropCmdCoverRemove = 410;
 constexpr UINT_PTR kPropCmdPrev = 411;
 constexpr UINT_PTR kPropCmdNext = 412;
 constexpr UINT_PTR kPropCmdReread = 413;
-constexpr UINT_PTR kPropCmdSave = 414;
 constexpr UINT_PTR kPropCoverBox = 420;
 
 HBITMAP createHBitmapFromDecoded(tt::win::DecodedBitmap const& bmp)
@@ -340,25 +326,40 @@ void applyPropsMetaToInputs(PropsDlgState& st)
   SetWindowTextW(st.ed_artist, st.meta.artist.c_str());
   SetWindowTextW(st.ed_album, st.meta.album.c_str());
   SetWindowTextW(st.ed_track, st.meta.track_number > 0 ? std::to_wstring(st.meta.track_number).c_str() : L"");
-  SetWindowTextW(st.combo_genre, st.meta.genre.c_str());
+  SetWindowTextW(st.ed_genre, st.meta.genre.c_str());
   SetWindowTextW(st.ed_year, st.meta.year > 0 ? std::to_wstring(st.meta.year).c_str() : L"");
   SetWindowTextW(st.ed_comment, st.meta.comment.c_str());
 }
 
-void loadPropsCurrentTrack(PropsDlgState& st)
+void loadPropsCurrentTrack(PropsDlgState& st, bool sync_to_playlist = false)
 {
   if (!st.playlist || st.playlist->tracks.empty())
     return;
   int const total = static_cast<int>(st.playlist->tracks.size());
   st.current_index = std::clamp(st.current_index, 0, total - 1);
-  auto const& track = st.playlist->tracks[static_cast<size_t>(st.current_index)];
+  auto& track = st.playlist->tracks[static_cast<size_t>(st.current_index)];
 
   std::wstring title = tt::core::formatString(L"文件属性 (%d/%d)", st.current_index + 1, total);
   SetWindowTextW(st.dlg, title.c_str());
 
   st.meta = {};
-  tt::audio::readTrackMetadata(track.file, st.meta, false);
-  st.original_meta = st.meta;
+  bool const ok = tt::audio::readTrackMetadata(track.file, st.meta, false);
+  if (ok && sync_to_playlist)
+  {
+    track.title = st.meta.title;
+    track.artist = st.meta.artist;
+    track.album = st.meta.album;
+    track.genre = st.meta.genre;
+    track.comment = st.meta.comment;
+    track.year = static_cast<int>(st.meta.year);
+    track.track_number = static_cast<int>(st.meta.track_number);
+    if (st.meta.duration_us > 0) track.duration_us = st.meta.duration_us;
+    if (st.meta.sample_rate > 0) track.sample_rate = st.meta.sample_rate;
+    if (st.meta.channels > 0) track.channels = st.meta.channels;
+    if (st.meta.bitrate_kbps > 0) track.bitrate_kbps = st.meta.bitrate_kbps;
+    track.info_loaded = true;
+    st.refreshed = true;
+  }
 
   SetWindowTextW(st.ed_filename, track.file.c_str());
   SetWindowTextW(st.ed_source, L"本地歌曲");
@@ -391,15 +392,13 @@ void loadPropsCurrentTrack(PropsDlgState& st)
 
   bool const is_mp3 = (ext == L"MP3");
   EnableWindow(st.combo_mp3_read, is_mp3);
-  EnableWindow(st.combo_mp3_write, is_mp3);
-  EnableWindow(st.combo_id3v2_enc, is_mp3);
-  EnableWindow(st.chk_id3v2_pad, is_mp3);
 
   if (st.cover_bmp)
   {
     DeleteObject(st.cover_bmp);
     st.cover_bmp = nullptr;
   }
+  st.cover_raw.reset();
   st.cover_w = 0;
   st.cover_h = 0;
   if (auto cover = tt::audio::readEmbeddedCover(track.file))
@@ -411,6 +410,7 @@ void loadPropsCurrentTrack(PropsDlgState& st)
       st.cover_w = decoded.width;
       st.cover_h = decoded.height;
     }
+    st.cover_raw = std::move(cover);
   }
   if (st.cover_bmp)
   {
@@ -421,6 +421,8 @@ void loadPropsCurrentTrack(PropsDlgState& st)
   {
     SetWindowTextW(st.lbl_cover_info, L"无封面");
   }
+  if (st.btn_cover_export)
+    EnableWindow(st.btn_cover_export, st.cover_raw.has_value() && !st.cover_raw->data.empty());
 
   EnableWindow(st.btn_prev, st.current_index > 0);
   EnableWindow(st.btn_next, st.current_index + 1 < total);
@@ -492,110 +494,91 @@ LRESULT CALLBACK propsDlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
       break;
     case WM_COMMAND:
       if (!st) break;
+      if (LOWORD(wparam) == kPropCmdMp3Read && HIWORD(wparam) == CBN_SELCHANGE)
+      {
+        int const sel = std::clamp(static_cast<int>(SendMessageW(st->combo_mp3_read, CB_GETCURSEL, 0, 0)), 0, 1);
+        if (st->mp3_read_priority)
+          *st->mp3_read_priority = sel;
+        tt::audio::setMp3TagReadPriority(sel);
+        loadPropsCurrentTrack(*st, true);
+        return 0;
+      }
       switch (LOWORD(wparam))
       {
-        case kPropCmdGuess:
-        {
-          auto const& track = st->playlist->tracks[static_cast<size_t>(st->current_index)];
-          std::wstring stem = track.file.stem().wstring();
-          size_t dash = stem.find(L" - ");
-          if (dash != std::wstring::npos)
-          {
-            SetWindowTextW(st->ed_artist, stem.substr(0, dash).c_str());
-            SetWindowTextW(st->ed_title, stem.substr(dash + 3).c_str());
-          }
-          else
-          {
-            SetWindowTextW(st->ed_title, stem.c_str());
-          }
-          return 0;
-        }
-        case kPropCmdCase:
-        {
-          auto titleCase = [](std::wstring s) {
-            bool cap_next = true;
-            for (wchar_t& ch : s)
-            {
-              if (std::iswspace(ch))
-                cap_next = true;
-              else if (cap_next)
-              {
-                ch = static_cast<wchar_t>(std::towupper(ch));
-                cap_next = false;
-              }
-              else
-                ch = static_cast<wchar_t>(std::towlower(ch));
-            }
-            return s;
-          };
-          SetWindowTextW(st->ed_title, titleCase(getEditStr(st->ed_title)).c_str());
-          SetWindowTextW(st->ed_artist, titleCase(getEditStr(st->ed_artist)).c_str());
-          SetWindowTextW(st->ed_album, titleCase(getEditStr(st->ed_album)).c_str());
-          return 0;
-        }
-        case kPropCmdClear:
-          SetWindowTextW(st->ed_title, L"");
-          SetWindowTextW(st->ed_artist, L"");
-          SetWindowTextW(st->ed_album, L"");
-          SetWindowTextW(st->ed_track, L"");
-          SetWindowTextW(st->combo_genre, L"");
-          SetWindowTextW(st->ed_year, L"");
-          SetWindowTextW(st->ed_comment, L"");
-          return 0;
-        case kPropCmdUndo:
-          st->meta = st->original_meta;
-          applyPropsMetaToInputs(*st);
-          return 0;
-        case kPropCmdAdv:
-        case kPropCmdTradSimp:
-        case kPropCmdCharset:
-        case kPropCmdCoverAdd:
         case kPropCmdCoverExport:
-        case kPropCmdCoverRemove:
-          MessageBoxW(hwnd, L"该高级标签/封面编辑功能将在后续版本补全。", L"提示", MB_ICONINFORMATION);
+        {
+          if (!st->cover_raw.has_value() || st->cover_raw->data.empty() || !st->playlist)
+            return 0;
+          std::wstring mime = st->cover_raw->mime_type;
+          for (wchar_t& ch : mime)
+            ch = static_cast<wchar_t>(std::towlower(ch));
+          wchar_t const* def_ext = L"jpg";
+          wchar_t const* filter = L"JPEG 图像 (*.jpg)\0*.jpg\0PNG 图像 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0";
+          DWORD filter_idx = 1;
+          if (mime.find(L"png") != std::wstring::npos)
+          {
+            def_ext = L"png";
+            filter_idx = 2;
+          }
+          else if (mime.find(L"bmp") != std::wstring::npos)
+          {
+            def_ext = L"bmp";
+            filter = L"BMP 图像 (*.bmp)\0*.bmp\0所有文件 (*.*)\0*.*\0";
+            filter_idx = 1;
+          }
+          else if (mime.find(L"webp") != std::wstring::npos)
+          {
+            def_ext = L"webp";
+            filter = L"WebP 图像 (*.webp)\0*.webp\0所有文件 (*.*)\0*.*\0";
+            filter_idx = 1;
+          }
+
+          auto const& track = st->playlist->tracks[static_cast<size_t>(st->current_index)];
+          std::wstring default_name = track.file.stem().wstring() + L"." + def_ext;
+          wchar_t file_buf[MAX_PATH]{};
+          wcsncpy_s(file_buf, default_name.c_str(), _TRUNCATE);
+
+          OPENFILENAMEW ofn{sizeof(ofn)};
+          ofn.hwndOwner = hwnd;
+          ofn.lpstrFilter = filter;
+          ofn.nFilterIndex = filter_idx;
+          ofn.lpstrFile = file_buf;
+          ofn.nMaxFile = MAX_PATH;
+          ofn.lpstrDefExt = def_ext;
+          ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+          if (GetSaveFileNameW(&ofn))
+          {
+            std::ofstream ofs(std::filesystem::path(file_buf), std::ios::binary | std::ios::trunc);
+            if (ofs.is_open())
+            {
+              ofs.write(
+                  reinterpret_cast<char const*>(st->cover_raw->data.data()),
+                  static_cast<std::streamsize>(st->cover_raw->data.size()));
+            }
+            else
+            {
+              MessageBoxW(hwnd, L"导出封面失败，无法写入目标文件。", L"文件属性", MB_OK | MB_ICONERROR);
+            }
+          }
           return 0;
+        }
         case kPropCmdPrev:
           if (st->current_index > 0)
           {
             --st->current_index;
-            loadPropsCurrentTrack(*st);
+            loadPropsCurrentTrack(*st, false);
           }
           return 0;
         case kPropCmdNext:
           if (st->playlist && st->current_index + 1 < static_cast<int>(st->playlist->tracks.size()))
           {
             ++st->current_index;
-            loadPropsCurrentTrack(*st);
+            loadPropsCurrentTrack(*st, false);
           }
           return 0;
         case kPropCmdReread:
-          loadPropsCurrentTrack(*st);
+          loadPropsCurrentTrack(*st, true);
           return 0;
-        case kPropCmdSave:
-        case IDOK:
-        {
-          if (st->playlist && st->current_index >= 0 &&
-              st->current_index < static_cast<int>(st->playlist->tracks.size()))
-          {
-            auto& track = st->playlist->tracks[static_cast<size_t>(st->current_index)];
-            st->meta.title = getEditStr(st->ed_title);
-            st->meta.artist = getEditStr(st->ed_artist);
-            st->meta.album = getEditStr(st->ed_album);
-            st->meta.genre = getEditStr(st->combo_genre);
-            st->meta.comment = getEditStr(st->ed_comment);
-            st->meta.year = static_cast<std::uint32_t>(_wtoi(getEditStr(st->ed_year).c_str()));
-            st->meta.track_number = static_cast<std::uint32_t>(_wtoi(getEditStr(st->ed_track).c_str()));
-            if (tt::audio::writeTrackMetadata(track.file, st->meta))
-            {
-              track.title = st->meta.title;
-              track.artist = st->meta.artist;
-              track.album = st->meta.album;
-              st->original_meta = st->meta;
-              st->saved = true;
-            }
-          }
-          return 0;
-        }
         case IDCANCEL:
           st->done = true;
           DestroyWindow(hwnd);
@@ -613,30 +596,33 @@ LRESULT CALLBACK propsDlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 // -----------------------------------------------------------------------------
 } // namespace detail
 
-std::optional<FindTrackResult> showFindTrackDialog(
+void showPlaylistFindDialog(
     HINSTANCE instance,
     HWND owner,
-    tt::playlist::Playlist const& playlist,
-    std::wstring_view font_family)
+    bool quick,
+    PlaylistFindQuery& query,
+    std::function<bool(PlaylistFindQuery const& q, bool select_all)> on_find,
+    std::wstring_view font_family,
+    bool dark_mode)
 {
   static bool registered = false;
   if (!registered)
   {
     WNDCLASSEXW wc{sizeof(wc)};
-    wc.lpfnWndProc = detail::findDlgProc;
+    wc.lpfnWndProc = detail::playlistFindDlgProc;
     wc.hInstance = instance;
     wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(TT_IDR_APP_ICON));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-    wc.lpszClassName = L"TTPlayerFindTrackDlg";
+    wc.lpszClassName = L"TTPlayerPlaylistFindDlg";
     RegisterClassExW(&wc);
     registered = true;
   }
 
   int const dpi = owner ? tt::win::windowDpi(owner) : 96;
   auto px = [dpi](int d) { return MulDiv(d, dpi, 96); };
-  int const w = px(380);
-  int const h = px(320);
+  int const w = quick ? px(384) : px(390);
+  int const h = quick ? px(108) : px(208);
   RECT orc{};
   if (owner) GetWindowRect(owner, &orc);
   int x = owner ? (orc.left + (orc.right - orc.left - w) / 2) : CW_USEDEFAULT;
@@ -654,29 +640,66 @@ std::optional<FindTrackResult> showFindTrackDialog(
   }
 
   HWND dlg = CreateWindowExW(
-      WS_EX_DLGMODALFRAME, L"TTPlayerFindTrackDlg", L"查找曲目",
-      WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, owner, nullptr, instance, nullptr);
+      WS_EX_DLGMODALFRAME,
+      L"TTPlayerPlaylistFindDlg",
+      quick ? L"快速定位文件" : L"查找歌曲",
+      WS_POPUP | WS_CAPTION | WS_SYSMENU,
+      x, y, w, h,
+      owner, nullptr, instance, nullptr);
   if (!dlg)
-    return std::nullopt;
+    return;
 
-  detail::FindDlgState st;
-  st.pl = &playlist;
+  detail::PlaylistFindDlgState st;
+  st.query = &query;
+  st.on_find = std::move(on_find);
+  st.quick = quick;
+  st.theme.init(dark_mode);
+  tt::win::applyWindowDarkTitleBar(dlg, dark_mode);
   SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
 
-  CreateWindowExW(0, L"STATIC", L"关键字:", WS_CHILD | WS_VISIBLE, px(12), px(14), px(52), px(20), dlg, nullptr, instance, nullptr);
-  st.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, px(68), px(12), px(284), px(20), dlg, reinterpret_cast<HMENU>(101), instance, nullptr);
-  st.list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_EXTENDEDSEL, px(12), px(42), px(340), px(196), dlg, reinterpret_cast<HMENU>(102), instance, nullptr);
-  CreateWindowExW(0, L"BUTTON", L"定位选中", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(76), px(248), px(88), px(26), dlg, reinterpret_cast<HMENU>(detail::kFindCmdLocateOnly), instance, nullptr);
-  CreateWindowExW(0, L"BUTTON", L"定位并播放", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, px(172), px(248), px(94), px(26), dlg, reinterpret_cast<HMENU>(IDOK), instance, nullptr);
-  CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(276), px(248), px(76), px(26), dlg, reinterpret_cast<HMENU>(IDCANCEL), instance, nullptr);
+  DWORD const btn_style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (dark_mode ? BS_OWNERDRAW : BS_PUSHBUTTON);
+  if (quick)
+  {
+    st.ed_title = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", query.title.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, px(12), px(14), px(258), px(22), dlg, reinterpret_cast<HMENU>(detail::kPlFindEditTitle), instance, nullptr);
+    CreateWindowExW(0, L"BUTTON", L"标记全部", btn_style | (dark_mode ? 0 : BS_DEFPUSHBUTTON), px(278), px(13), px(82), px(24), dlg, reinterpret_cast<HMENU>(IDOK), instance, nullptr);
+    CreateWindowExW(0, L"STATIC", L"提示: 输入关键字即可实时定位匹配曲目", WS_CHILD | WS_VISIBLE, px(12), px(46), px(348), px(18), dlg, nullptr, instance, nullptr);
+  }
+  else
+  {
+    CreateWindowExW(0, L"STATIC", L"标题:", WS_CHILD | WS_VISIBLE, px(12), px(16), px(48), px(18), dlg, nullptr, instance, nullptr);
+    st.ed_title = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", query.title.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, px(62), px(13), px(208), px(21), dlg, reinterpret_cast<HMENU>(detail::kPlFindEditTitle), instance, nullptr);
+
+    CreateWindowExW(0, L"STATIC", L"艺术家:", WS_CHILD | WS_VISIBLE, px(12), px(44), px(48), px(18), dlg, nullptr, instance, nullptr);
+    st.ed_artist = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", query.artist.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, px(62), px(41), px(208), px(21), dlg, reinterpret_cast<HMENU>(detail::kPlFindEditArtist), instance, nullptr);
+
+    CreateWindowExW(0, L"STATIC", L"专辑:", WS_CHILD | WS_VISIBLE, px(12), px(72), px(48), px(18), dlg, nullptr, instance, nullptr);
+    st.ed_album = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", query.album.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, px(62), px(69), px(208), px(21), dlg, reinterpret_cast<HMENU>(detail::kPlFindEditAlbum), instance, nullptr);
+
+    st.chk_case = CreateWindowExW(0, L"BUTTON", L"区分大小写", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, px(14), px(104), px(96), px(18), dlg, reinterpret_cast<HMENU>(detail::kPlFindChkCase), instance, nullptr);
+    st.chk_whole = CreateWindowExW(0, L"BUTTON", L"全字匹配", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, px(14), px(128), px(96), px(18), dlg, reinterpret_cast<HMENU>(detail::kPlFindChkWhole), instance, nullptr);
+    SendMessageW(st.chk_case, BM_SETCHECK, query.match_case ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(st.chk_whole, BM_SETCHECK, query.whole_word ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    CreateWindowExW(0, L"BUTTON", L"方向", WS_CHILD | WS_VISIBLE | BS_GROUPBOX, px(126), px(98), px(144), px(52), dlg, nullptr, instance, nullptr);
+    st.rad_up = CreateWindowExW(0, L"BUTTON", L"向上", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON | WS_GROUP, px(140), px(118), px(56), px(18), dlg, reinterpret_cast<HMENU>(detail::kPlFindRadUp), instance, nullptr);
+    st.rad_down = CreateWindowExW(0, L"BUTTON", L"向下", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON, px(204), px(118), px(56), px(18), dlg, reinterpret_cast<HMENU>(detail::kPlFindRadDown), instance, nullptr);
+    SendMessageW(query.search_down ? st.rad_down : st.rad_up, BM_SETCHECK, BST_CHECKED, 0);
+
+    CreateWindowExW(0, L"BUTTON", L"查找下一个", btn_style | (dark_mode ? 0 : BS_DEFPUSHBUTTON), px(282), px(13), px(84), px(24), dlg, reinterpret_cast<HMENU>(detail::kPlFindBtnNext), instance, nullptr);
+    CreateWindowExW(0, L"BUTTON", L"全部查找", btn_style, px(282), px(45), px(84), px(24), dlg, reinterpret_cast<HMENU>(detail::kPlFindBtnAll), instance, nullptr);
+    CreateWindowExW(0, L"BUTTON", L"关闭", btn_style, px(282), px(77), px(84), px(24), dlg, reinterpret_cast<HMENU>(IDCANCEL), instance, nullptr);
+  }
 
   HFONT font = detail::createDialogFont(dpi, font_family);
   detail::setChildrenFont(dlg, font);
-  detail::refreshFindList(st);
-  SetFocus(st.edit);
+  tt::win::applyDarkDialogControls(dlg, st.theme, dpi);
+  st.initializing = false;
+  SendMessageW(st.ed_title, EM_SETSEL, 0, -1);
+  SetFocus(st.ed_title);
+  if (quick && !query.title.empty() && st.on_find)
+    st.on_find(query, true);
   detail::runModalLoop(dlg, owner, st.done);
   if (font) DeleteObject(font);
-  return st.result;
 }
 
 bool showFilePropertiesDialog(
@@ -684,7 +707,8 @@ bool showFilePropertiesDialog(
     HWND owner,
     tt::playlist::Playlist& playlist,
     int initial_index,
-    std::wstring_view font_family)
+    std::wstring_view font_family,
+    int* mp3_read_priority)
 {
   if (playlist.tracks.empty())
     return false;
@@ -706,7 +730,7 @@ bool showFilePropertiesDialog(
   int const dpi = owner ? tt::win::windowDpi(owner) : 96;
   auto px = [dpi](int d) { return MulDiv(d, dpi, 96); };
   int const w = px(636);
-  int const h = px(470);
+  int const h = px(444);
   RECT orc{};
   if (owner) GetWindowRect(owner, &orc);
   int x = owner ? (orc.left + (orc.right - orc.left - w) / 2) : CW_USEDEFAULT;
@@ -733,9 +757,10 @@ bool showFilePropertiesDialog(
   st.dlg = dlg;
   st.playlist = &playlist;
   st.current_index = initial_index;
+  st.mp3_read_priority = mp3_read_priority;
   SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
 
-  st.tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(8), px(6), px(604), px(380), dlg, reinterpret_cast<HMENU>(detail::kPropCmdTab), instance, nullptr);
+  st.tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(8), px(6), px(604), px(354), dlg, reinterpret_cast<HMENU>(detail::kPropCmdTab), instance, nullptr);
   TCITEMW tie{};
   tie.mask = TCIF_TEXT;
   tie.pszText = const_cast<LPWSTR>(L"属性");
@@ -748,43 +773,33 @@ bool showFilePropertiesDialog(
 
   // Tab 0 Top row
   add0(CreateWindowExW(0, L"STATIC", L"文件名:", WS_CHILD, px(18), px(40), px(46), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_filename = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(66), px(37), px(208), px(20), dlg, nullptr, instance, nullptr));
-  st.btn_guess = add0(CreateWindowExW(0, L"BUTTON", L"从文件名猜测标签...", WS_CHILD | WS_TABSTOP, px(280), px(35), px(136), px(24), dlg, reinterpret_cast<HMENU>(detail::kPropCmdGuess), instance, nullptr));
+  st.ed_filename = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(66), px(37), px(350), px(20), dlg, nullptr, instance, nullptr));
   add0(CreateWindowExW(0, L"STATIC", L"歌曲来源:", WS_CHILD, px(424), px(40), px(58), px(18), dlg, nullptr, instance, nullptr));
   st.ed_source = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"本地歌曲", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(484), px(37), px(116), px(20), dlg, nullptr, instance, nullptr));
 
-  // Tab 0 Group: Tags
-  add0(CreateWindowExW(0, L"BUTTON", L"标签", WS_CHILD | BS_GROUPBOX, px(18), px(68), px(352), px(228), dlg, nullptr, instance, nullptr));
+  // Tab 0 Group: Tags (read-only)
+  add0(CreateWindowExW(0, L"BUTTON", L"标签", WS_CHILD | BS_GROUPBOX, px(18), px(68), px(352), px(222), dlg, nullptr, instance, nullptr));
   add0(CreateWindowExW(0, L"STATIC", L"标题:", WS_CHILD, px(28), px(92), px(46), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_title = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, px(76), px(89), px(282), px(20), dlg, nullptr, instance, nullptr));
+  st.ed_title = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(76), px(89), px(282), px(20), dlg, nullptr, instance, nullptr));
 
   add0(CreateWindowExW(0, L"STATIC", L"艺术家:", WS_CHILD, px(28), px(120), px(46), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_artist = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, px(76), px(117), px(282), px(20), dlg, nullptr, instance, nullptr));
+  st.ed_artist = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(76), px(117), px(282), px(20), dlg, nullptr, instance, nullptr));
 
   add0(CreateWindowExW(0, L"STATIC", L"专辑:", WS_CHILD, px(28), px(148), px(46), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_album = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, px(76), px(145), px(180), px(20), dlg, nullptr, instance, nullptr));
+  st.ed_album = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(76), px(145), px(180), px(20), dlg, nullptr, instance, nullptr));
   add0(CreateWindowExW(0, L"STATIC", L"音轨:", WS_CHILD, px(264), px(148), px(34), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_track = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_NUMBER, px(300), px(145), px(58), px(20), dlg, nullptr, instance, nullptr));
+  st.ed_track = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY, px(300), px(145), px(58), px(20), dlg, nullptr, instance, nullptr));
 
   add0(CreateWindowExW(0, L"STATIC", L"流派:", WS_CHILD, px(28), px(176), px(46), px(18), dlg, nullptr, instance, nullptr));
-  st.combo_genre = add0(CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWN | WS_TABSTOP | WS_VSCROLL, px(76), px(173), px(180), px(160), dlg, nullptr, instance, nullptr));
-  for (wchar_t const* g : {L"Pop", L"Rock", L"Classical", L"Jazz", L"Soundtrack", L"Folk", L"Electronic", L"Acoustic"})
-    SendMessageW(st.combo_genre, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g));
+  st.ed_genre = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(76), px(173), px(180), px(20), dlg, nullptr, instance, nullptr));
   add0(CreateWindowExW(0, L"STATIC", L"年代:", WS_CHILD, px(264), px(176), px(34), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_year = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_NUMBER, px(300), px(173), px(58), px(20), dlg, nullptr, instance, nullptr));
+  st.ed_year = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY, px(300), px(173), px(58), px(20), dlg, nullptr, instance, nullptr));
 
   add0(CreateWindowExW(0, L"STATIC", L"备注:", WS_CHILD, px(28), px(204), px(46), px(18), dlg, nullptr, instance, nullptr));
-  st.ed_comment = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, px(76), px(201), px(282), px(52), dlg, nullptr, instance, nullptr));
-
-  add0(CreateWindowExW(0, L"BUTTON", L"高级", WS_CHILD | WS_TABSTOP, px(28), px(262), px(50), px(22), dlg, reinterpret_cast<HMENU>(detail::kPropCmdAdv), instance, nullptr));
-  add0(CreateWindowExW(0, L"BUTTON", L"繁简", WS_CHILD | WS_TABSTOP, px(84), px(262), px(50), px(22), dlg, reinterpret_cast<HMENU>(detail::kPropCmdTradSimp), instance, nullptr));
-  add0(CreateWindowExW(0, L"BUTTON", L"编码", WS_CHILD | WS_TABSTOP, px(140), px(262), px(50), px(22), dlg, reinterpret_cast<HMENU>(detail::kPropCmdCharset), instance, nullptr));
-  add0(CreateWindowExW(0, L"BUTTON", L"大小写", WS_CHILD | WS_TABSTOP, px(196), px(262), px(54), px(22), dlg, reinterpret_cast<HMENU>(detail::kPropCmdCase), instance, nullptr));
-  add0(CreateWindowExW(0, L"BUTTON", L"清除", WS_CHILD | WS_TABSTOP, px(256), px(262), px(48), px(22), dlg, reinterpret_cast<HMENU>(detail::kPropCmdClear), instance, nullptr));
-  add0(CreateWindowExW(0, L"BUTTON", L"撤销", WS_CHILD | WS_TABSTOP, px(310), px(262), px(48), px(22), dlg, reinterpret_cast<HMENU>(detail::kPropCmdUndo), instance, nullptr));
+  st.ed_comment = add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, px(76), px(201), px(282), px(76), dlg, nullptr, instance, nullptr));
 
   // Tab 0 Group: Format
-  add0(CreateWindowExW(0, L"BUTTON", L"格式", WS_CHILD | BS_GROUPBOX, px(378), px(68), px(222), px(228), dlg, nullptr, instance, nullptr));
+  add0(CreateWindowExW(0, L"BUTTON", L"格式", WS_CHILD | BS_GROUPBOX, px(378), px(68), px(222), px(222), dlg, nullptr, instance, nullptr));
   auto mkFmtRow = [&](int ry, wchar_t const* label) {
     add0(CreateWindowExW(0, L"STATIC", label, WS_CHILD, px(388), px(ry + 2), px(44), px(18), dlg, nullptr, instance, nullptr));
     return add0(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_READONLY | ES_AUTOHSCROLL, px(434), px(ry), px(156), px(20), dlg, nullptr, instance, nullptr));
@@ -797,51 +812,34 @@ bool showFilePropertiesDialog(
   st.ed_fmt_len = mkFmtRow(229, L"长度:");
   st.ed_fmt_gain = mkFmtRow(257, L"增益:");
 
-  // Tab 0 Group: MP3 Tags
-  add0(CreateWindowExW(0, L"BUTTON", L"MP3 标签", WS_CHILD | BS_GROUPBOX, px(18), px(304), px(582), px(72), dlg, nullptr, instance, nullptr));
-  add0(CreateWindowExW(0, L"STATIC", L"读取类型优先顺序:", WS_CHILD, px(28), px(326), px(112), px(18), dlg, nullptr, instance, nullptr));
-  st.combo_mp3_read = add0(CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, px(142), px(322), px(164), px(120), dlg, nullptr, instance, nullptr));
-  for (wchar_t const* opt : {L"APEv2 > ID3v2 > ID3v1", L"ID3v2 > APEv2 > ID3v1", L"ID3v1 > ID3v2 > APEv2"})
+  // Tab 0 Group: MP3 Tags (read priority only, live-applied)
+  add0(CreateWindowExW(0, L"BUTTON", L"MP3 标签", WS_CHILD | BS_GROUPBOX, px(18), px(298), px(582), px(52), dlg, nullptr, instance, nullptr));
+  add0(CreateWindowExW(0, L"STATIC", L"读取类型优先顺序:", WS_CHILD, px(28), px(320), px(112), px(18), dlg, nullptr, instance, nullptr));
+  st.combo_mp3_read = add0(CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, px(142), px(316), px(164), px(120), dlg, reinterpret_cast<HMENU>(detail::kPropCmdMp3Read), instance, nullptr));
+  for (wchar_t const* opt : {L"APEv2 > ID3v2", L"ID3v2 > APEv2"})
     SendMessageW(st.combo_mp3_read, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt));
-  SendMessageW(st.combo_mp3_read, CB_SETCURSEL, 0, 0);
+  int const cur_prio = mp3_read_priority ? std::clamp(*mp3_read_priority, 0, 1) : tt::audio::mp3TagReadPriority();
+  SendMessageW(st.combo_mp3_read, CB_SETCURSEL, cur_prio, 0);
 
-  add0(CreateWindowExW(0, L"STATIC", L"写入类型:", WS_CHILD, px(320), px(326), px(62), px(18), dlg, nullptr, instance, nullptr));
-  st.combo_mp3_write = add0(CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, px(386), px(322), px(204), px(120), dlg, nullptr, instance, nullptr));
-  for (wchar_t const* opt : {L"ID3v1 & ID3v2", L"ID3v2", L"APEv2", L"ID3v1 & APEv2"})
-    SendMessageW(st.combo_mp3_write, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt));
-  SendMessageW(st.combo_mp3_write, CB_SETCURSEL, 0, 0);
-
-  add0(CreateWindowExW(0, L"STATIC", L"ID3v2 编码类型:", WS_CHILD, px(28), px(352), px(112), px(18), dlg, nullptr, instance, nullptr));
-  st.combo_id3v2_enc = add0(CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, px(142), px(349), px(164), px(120), dlg, nullptr, instance, nullptr));
-  for (wchar_t const* opt : {L"UTF-8", L"UTF-16", L"ISO-8859-1"})
-    SendMessageW(st.combo_id3v2_enc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt));
-  SendMessageW(st.combo_id3v2_enc, CB_SETCURSEL, 0, 0);
-
-  st.chk_id3v2_pad = add0(CreateWindowExW(0, L"BUTTON", L"ID3v2 写入时使用填充数据", WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px(320), px(351), px(240), px(18), dlg, nullptr, instance, nullptr));
-  SendMessageW(st.chk_id3v2_pad, BM_SETCHECK, BST_CHECKED, 0);
-
-  // Tab 1: Artwork
-  st.cover_box = add1(CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_OWNERDRAW, px(20), px(40), px(466), px(334), dlg, reinterpret_cast<HMENU>(detail::kPropCoverBox), instance, nullptr));
+  // Tab 1: Artwork (preview + export only)
+  st.cover_box = add1(CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_OWNERDRAW, px(20), px(40), px(466), px(308), dlg, reinterpret_cast<HMENU>(detail::kPropCoverBox), instance, nullptr));
   st.lbl_cover_info = add1(CreateWindowExW(0, L"STATIC", L"无封面", WS_CHILD | SS_RIGHT, px(500), px(42), px(96), px(20), dlg, nullptr, instance, nullptr));
-  add1(CreateWindowExW(0, L"BUTTON", L"添加", WS_CHILD | WS_TABSTOP, px(500), px(72), px(96), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdCoverAdd), instance, nullptr));
-  add1(CreateWindowExW(0, L"BUTTON", L"移除", WS_CHILD | WS_TABSTOP, px(500), px(106), px(96), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdCoverRemove), instance, nullptr));
-  add1(CreateWindowExW(0, L"BUTTON", L"导出", WS_CHILD | WS_TABSTOP, px(500), px(140), px(96), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdCoverExport), instance, nullptr));
+  st.btn_cover_export = add1(CreateWindowExW(0, L"BUTTON", L"导出...", WS_CHILD | WS_TABSTOP, px(500), px(72), px(96), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdCoverExport), instance, nullptr));
 
   // Bottom bar
-  st.btn_prev = CreateWindowExW(0, L"BUTTON", L"上一首", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(8), px(396), px(78), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdPrev), instance, nullptr);
-  st.btn_next = CreateWindowExW(0, L"BUTTON", L"下一首", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(92), px(396), px(78), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdNext), instance, nullptr);
-  st.btn_reread = CreateWindowExW(0, L"BUTTON", L"重新读取", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(340), px(396), px(84), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdReread), instance, nullptr);
-  st.btn_save = CreateWindowExW(0, L"BUTTON", L"保存到文件", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, px(430), px(396), px(96), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdSave), instance, nullptr);
-  CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(532), px(396), px(80), px(26), dlg, reinterpret_cast<HMENU>(IDCANCEL), instance, nullptr);
+  st.btn_prev = CreateWindowExW(0, L"BUTTON", L"上一首", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(8), px(370), px(78), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdPrev), instance, nullptr);
+  st.btn_next = CreateWindowExW(0, L"BUTTON", L"下一首", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(92), px(370), px(78), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdNext), instance, nullptr);
+  st.btn_reread = CreateWindowExW(0, L"BUTTON", L"重新读取", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(438), px(370), px(84), px(26), dlg, reinterpret_cast<HMENU>(detail::kPropCmdReread), instance, nullptr);
+  CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, px(532), px(370), px(80), px(26), dlg, reinterpret_cast<HMENU>(IDCANCEL), instance, nullptr);
 
   HFONT font = detail::createDialogFont(dpi, font_family);
   detail::setChildrenFont(dlg, font);
-  detail::loadPropsCurrentTrack(st);
+  detail::loadPropsCurrentTrack(st, false);
   detail::showPropsTab(st, 0);
   detail::runModalLoop(dlg, owner, st.done);
   if (st.cover_bmp) DeleteObject(st.cover_bmp);
   if (font) DeleteObject(font);
-  return st.saved;
+  return st.refreshed;
 }
 
 namespace detail {
@@ -1088,6 +1086,149 @@ bool showImportProgressDialog(
   if (font)
     DeleteObject(font);
   return true;
+}
+
+namespace detail {
+
+struct AdjustOffsetDlgState {
+  HWND edit = nullptr;
+  bool accepted = false;
+  bool done = false;
+  tt::win::DarkDialogTheme dark;
+  std::int64_t value_ms = 0;
+};
+
+LRESULT CALLBACK adjustOffsetDlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+  auto* st = reinterpret_cast<AdjustOffsetDlgState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (st)
+  {
+    LRESULT dark_res = 0;
+    if (tt::win::handleDarkDialogMessage(st->dark, hwnd, msg, wparam, lparam, dark_res, IDOK))
+      return dark_res;
+  }
+  switch (msg)
+  {
+    case WM_COMMAND:
+      if (!st)
+        break;
+      if (LOWORD(wparam) == IDOK)
+      {
+        wchar_t buf[64]{};
+        if (st->edit)
+          GetWindowTextW(st->edit, buf, static_cast<int>(std::size(buf)));
+        wchar_t* end = nullptr;
+        long long const val = std::wcstoll(buf, &end, 10);
+        if (end == buf)
+          st->value_ms = 0;
+        else
+          st->value_ms = std::clamp<long long>(val, -3600000LL, 3600000LL);
+        st->accepted = true;
+        st->done = true;
+        return 0;
+      }
+      if (LOWORD(wparam) == IDCANCEL)
+      {
+        st->accepted = false;
+        st->done = true;
+        return 0;
+      }
+      break;
+    case WM_CLOSE:
+      if (st)
+      {
+        st->accepted = false;
+        st->done = true;
+      }
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+} // namespace detail
+
+std::optional<std::int64_t> showAdjustLyricsOffsetDialog(
+    HWND owner,
+    HINSTANCE instance,
+    std::wstring_view font_family,
+    bool dark_mode)
+{
+  static bool registered = false;
+  if (!registered)
+  {
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = detail::adjustOffsetDlgProc;
+    wc.hInstance = instance;
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(TT_IDR_APP_ICON));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"TTPlayerAdjustLyricsOffsetDlg";
+    RegisterClassExW(&wc);
+    registered = true;
+  }
+
+  int const dpi = owner ? tt::win::windowDpi(owner) : 96;
+  auto px = [dpi](int d) { return MulDiv(d, dpi, 96); };
+  int const w = px(300);
+  int const h = px(138);
+  RECT orc{};
+  if (owner)
+    GetWindowRect(owner, &orc);
+  int x = owner ? (orc.left + (orc.right - orc.left - w) / 2) : CW_USEDEFAULT;
+  int y = owner ? (orc.top + (orc.bottom - orc.top - h) / 2) : CW_USEDEFAULT;
+  if (owner)
+  {
+    HMONITOR mon = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi))
+    {
+      x = std::clamp(x, static_cast<int>(mi.rcWork.left), static_cast<int>(std::max<LONG>(mi.rcWork.left, mi.rcWork.right - w)));
+      y = std::clamp(y, static_cast<int>(mi.rcWork.top), static_cast<int>(std::max<LONG>(mi.rcWork.top, mi.rcWork.bottom - h)));
+    }
+  }
+
+  detail::AdjustOffsetDlgState st;
+  st.dark.init(dark_mode);
+
+  HWND dlg = CreateWindowExW(
+      WS_EX_DLGMODALFRAME,
+      L"TTPlayerAdjustLyricsOffsetDlg",
+      L"调整歌词",
+      WS_POPUP | WS_CAPTION | WS_SYSMENU,
+      x, y, w, h,
+      owner, nullptr, instance, nullptr);
+  if (!dlg)
+    return std::nullopt;
+
+  SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+  tt::win::applyWindowDarkTitleBar(dlg, st.dark.enabled);
+
+  CreateWindowExW(0, L"STATIC", L"输入毫秒数（正数延后，负数提前）：", WS_CHILD | WS_VISIBLE,
+                  px(14), px(14), px(256), px(18), dlg, nullptr, instance, nullptr);
+  st.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"0",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                            px(14), px(38), px(256), px(24), dlg, nullptr, instance, nullptr);
+  DWORD const btn_style_ok = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (st.dark.enabled ? BS_OWNERDRAW : BS_DEFPUSHBUTTON);
+  DWORD const btn_style_cancel = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (st.dark.enabled ? BS_OWNERDRAW : BS_PUSHBUTTON);
+  CreateWindowExW(0, L"BUTTON", L"确定", btn_style_ok,
+                  px(110), px(70), px(76), px(26), dlg, reinterpret_cast<HMENU>(IDOK), instance, nullptr);
+  CreateWindowExW(0, L"BUTTON", L"取消", btn_style_cancel,
+                  px(194), px(70), px(76), px(26), dlg, reinterpret_cast<HMENU>(IDCANCEL), instance, nullptr);
+
+  HFONT font = detail::createDialogFont(dpi, font_family);
+  detail::setChildrenFont(dlg, font);
+  SendMessageW(st.edit, EM_SETSEL, 0, -1);
+  SetFocus(st.edit);
+
+  detail::runModalLoop(dlg, owner, st.done);
+  if (IsWindow(dlg))
+    DestroyWindow(dlg);
+  if (font) DeleteObject(font);
+
+  if (!st.accepted || st.value_ms == 0)
+    return std::nullopt;
+  return st.value_ms;
 }
 
 } // namespace tt::app

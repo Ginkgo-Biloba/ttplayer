@@ -75,7 +75,7 @@ struct PlayerConfig {
 
   // Visualization
   tt::visual::VisualMode visual_mode = tt::visual::VisualMode::Spectrum;
-  int visual_fps = 30; // 10..120
+  int visual_fps = 30; // 10..60
   int spectrum_bars = 256;
   bool spectrum_peak_hold = true;
   int scope_samples = 512;
@@ -95,6 +95,7 @@ struct PlayerConfig {
   std::wstring tag_title_format = L"%A - %T";
   std::wstring default_title_format = L"%F";
   std::wstring playlist_font_family;
+  int playlist_font_size = 12; // 8..36
   int active_playlist_index = 0;
   int play_mode = 3; // 3 = Loop
 
@@ -108,7 +109,16 @@ struct PlayerConfig {
   std::uint32_t lyric_color_bg = 0xFF1F314B;
   int lyric_line_space = 6;
   int lyric_align = 1; // 0 = left, 1 = center, 2 = right
+  int lyric_fade_mode = 1; // 0 = none, 1 = 1/16, 2 = 1/8, 3 = 1/4
+  bool lyric_fade_current = true;
   bool lyric_karaoke = true;
+  bool lyric_transparent = false;
+  bool lyric_trans_skin = false;
+  bool lyric_auto_width = false;
+  bool lyric_drag_seek = true;
+  bool show_lyrics = true;
+  bool lyric_topmost = false;
+  WindowPosConfig lyric_pos;
   std::wstring lyric_search_dirs;
   int lyric_encoding = 0; // 0 = auto
   bool lyric_auto_load = true;
@@ -156,7 +166,8 @@ struct PlayerConfig {
   // Index 0 = 统一, 1 = 梦幻星空, 2 = 频谱分析, 3 = 示波显示, 4 = 专辑封面
   std::array<int, 5> fs_pos_relation = {0, 0, 0, 0, 0}; // 0=重叠, 1=上, 2=下, 3=左, 4=右
   std::array<int, 5> fs_lyric_percent = {100, 100, 100, 100, 100};
-  int fs_lyric_scroll_mode = 0; // 0=垂直滚动, 1=水平滚动, 2=双行显示, 3=单行居中
+  int fs_lyric_scroll_mode = 0; // 0=垂直滚动 (fixed)
+  int fs_lyric_font_size = 28;
   int fs_lyric_align = 1; // 0=左, 1=居中, 2=右
   int fs_lyric_fade_mode = 1; // 0=无, 1=1/16, 2=1/8, 3=1/4
   int fs_lyric_line_space = 6;
@@ -176,6 +187,7 @@ struct PlayerConfig {
   tt::audio::OutputMode output_mode = tt::audio::OutputMode::Shared;
   tt::audio::ChannelMixOptions mix_opts;
   int output_device_id = -1;
+  int mp3_read_priority = 0; // 0 = APEv2 > ID3v2, 1 = ID3v2 > APEv2
   tt::audio::EqSettings eq;
 
   WindowPosConfig player_pos;

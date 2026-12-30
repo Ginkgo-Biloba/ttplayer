@@ -14,7 +14,8 @@ enum class TextEncoding {
   Utf16Be,
   Gbk,
   Big5,
-  ShiftJis
+  ShiftJis,
+  Latin1
 };
 
 struct DecodedText {

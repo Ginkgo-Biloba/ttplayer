@@ -472,7 +472,7 @@ struct PlaybackSnapshot {
 - **字体描边与阴影**：通过轻量自定义 `IDWriteTextRenderer` + `IDWriteFontFace::GetGlyphRunOutline` 生成 `ID2D1PathGeometry`（缓存复用，文本/字体/字号/DPI 变化时才重建）；描边使用 `D2D1_LINE_JOIN_ROUND` 防止尖角刺出；彩色 Emoji（`TranslateColorGlyphRun`）跳过描边直接原色绘制。阴影可用偏移底层或 `CLSID_D2D1Shadow` / `CLSID_D2D1GaussianBlur`。
 - **扫过位置 `clipX`**：有逐字时间戳时按字/词内进度 `t` 与 `HitTestTextPosition` 计算 `left + width * t`；仅行级时间戳时以 `metrics.left` 和 `metrics.width`（实际排版文字宽度，而非控件宽度）按时间线性推进。当前行发生自动折行时，按 `GetLineMetrics` 逐视觉行推进：已过视觉行整行高亮，当前视觉行按 `[lineLeft, lineTop, clipX, lineTop + lineHeight]` 裁剪，后续视觉行保持未播放色。可选在边界叠加 `4→8 px` 窄渐变做羽化；垂直 `scrollOffsetY` 滚动与水平扫过进度解耦，均由可听时钟驱动。
 
-**歌词编码**：自动识别按「BOM（UTF-8 / UTF-16 LE / UTF-16 BE）→ 严格 `CP_UTF8`（带 `MB_ERR_INVALID_CHARS`）→ `936`（GBK/GB18030）→ `950`（Big5）/ `932`（Shift-JIS）」依次尝试。歌词右键菜单与编辑器工具栏须提供手动「编码」切换菜单（自动检测 / UTF-8 / GB18030 / Big5 / Shift-JIS / UTF-16 LE），供重新解码短文本或日文/繁体 LRC。**保存时默认沿用打开时的编码**；若原编码无法表示新输入字符（如 GBK 文件内输入日文/生僻字），提示用户改用 UTF-8 保存，禁止静默丢字成 `?`。
+**歌词编码**：读取时自动识别按「BOM（UTF-8 / UTF-16 LE / UTF-16 BE）→ 严格 `CP_UTF8`（带 `MB_ERR_INVALID_CHARS`）→ `936`（GBK/GB18030）→ `950`（Big5）/ `932`（Shift-JIS）」依次尝试。歌词右键菜单不再提供手动「字符编码」切换；**后期保存歌词文件统一使用 UTF-8 with BOM 编码**。
 
 **歌词编辑窗口**：不使用 DirectWrite 手写编辑器。采用「**上方 D2D 工具栏 + 下方原生 `Edit` / `RichEdit` 子控件**」方案（光标、选区、IME 候选窗、撤销重做、剪贴板交给系统，背景/文字色与皮肤主题对齐）。工具栏与皮肤无关，可按窗口尺寸变化或状态变化时重绘缓存；参考 `Sonic853/TTPlayer` `src/ui/player_window_lyrics.cpp`，原版采用**单行固定高度工具栏（不换行，窗口变窄时右侧按钮裁切）**。
 

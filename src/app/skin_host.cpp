@@ -302,6 +302,25 @@ tt::core::PointI SkinHost::screenToDesignPoint(POINT screen_pt) const
       static_cast<int>(std::lround(static_cast<float>(client_pt.y) / scale))};
 }
 
+tt::core::RectI SkinHost::lyricAreaBoundsPublic() const
+{
+  if (!skin_win)
+    return {};
+  if (render_state.hide_skin_chrome)
+  {
+    tt::core::SizeI const cur = (render_state.override_design_size.width > 0 && render_state.override_design_size.height > 0)
+        ? render_state.override_design_size
+        : designSize();
+    return {0, 0, cur.width, cur.height};
+  }
+  for (auto const& c : skin_win->controls)
+  {
+    if (c.type == tt::skin::SkinControlType::LyricArea)
+      return anchorControlBounds(c);
+  }
+  return {};
+}
+
 bool SkinHost::isScreenPointInLeftPlaylistPane(POINT screen_pt) const
 {
   if (!window_hwnd || window_kind != tt::skin::SkinWindowKind::Playlist)
@@ -720,6 +739,29 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
       static_cast<float>(client_pt.y) / scale};
   tt::core::PointerEvent const ev{type, design_pt};
 
+  if (dragging_lyric)
+  {
+    int const ly = static_cast<int>(std::lround(design_pt.y));
+    if (type == tt::core::PointerEventType::Move)
+    {
+      if (delegate)
+        delegate->onLyricDragMove(ly);
+      SetCursor(LoadCursorW(nullptr, IDC_HAND));
+      redraw();
+    }
+    else if (type == tt::core::PointerEventType::ButtonUp)
+    {
+      dragging_lyric = false;
+      if (GetCapture() == window_hwnd)
+        ReleaseCapture();
+      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      if (delegate)
+        delegate->onLyricDragEnd();
+      redraw();
+    }
+    return;
+  }
+
   bool dirty = false;
   if (active_control_idx >= 0 && active_control_idx < static_cast<int>(controls.size()))
   {
@@ -955,6 +997,22 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
       }
     }
 
+    if (window_kind == tt::skin::SkinWindowKind::Lyric && delegate)
+    {
+      tt::core::RectI const lrc_rc = lyricAreaBoundsPublic();
+      if (!lrc_rc.empty() && lrc_rc.contains(pt_i))
+      {
+        if (delegate->onLyricDragBegin(pt_i.y))
+        {
+          dragging_lyric = true;
+          SetCapture(window_hwnd);
+          SetCursor(LoadCursorW(nullptr, IDC_HAND));
+          redraw();
+          return;
+        }
+      }
+    }
+
     dragging_window = true;
     GetCursorPos(&drag_start_cursor);
     GetWindowRect(window_hwnd, &drag_start_rect);
@@ -1125,6 +1183,15 @@ void SkinHost::applySnapAndMove(POINT screen_pt)
           nx = sr.left - w;
         else if (std::abs(nx - sr.right) <= detail::kSnapThresholdPx)
           nx = sr.right;
+
+        // Also snap top-to-top and bottom-to-bottom when horizontally adjacent
+        if (detail::nearEdge(nx + w, sr.left) || detail::nearEdge(nx, sr.right))
+        {
+          if (std::abs(ny - sr.top) <= detail::kSnapThresholdPx)
+            ny = sr.top;
+          else if (std::abs((ny + h) - sr.bottom) <= detail::kSnapThresholdPx)
+            ny = sr.bottom - h;
+        }
       }
       if (detail::rangesOverlap(nx, nx + w, sr.left, sr.right))
       {
@@ -1422,6 +1489,13 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_CAPTURECHANGED:
       dragging_window = false;
+      if (dragging_lyric)
+      {
+        dragging_lyric = false;
+        if (delegate)
+          delegate->onLyricDragCancel();
+        redraw();
+      }
       dragging_splitter = false;
       dragging_scrollbar = false;
       pending_track_drag = false;
@@ -1546,7 +1620,8 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_NCHITTEST:
     {
-      if (window_kind == tt::skin::SkinWindowKind::Playlist && skin_win && skin_win->has_resize_rect)
+      if ((window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) &&
+          skin_win && skin_win->has_resize_rect)
       {
         RECT wr{};
         GetWindowRect(window_hwnd, &wr);
@@ -1571,7 +1646,7 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_GETMINMAXINFO:
     {
-      if (window_kind == tt::skin::SkinWindowKind::Playlist && skin_win)
+      if ((window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) && skin_win)
       {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
         int const dpi = window_hwnd ? tt::win::windowDpi(window_hwnd) : 96;
@@ -1586,6 +1661,11 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_SETCURSOR:
     {
+      if (LOWORD(lparam) == HTCLIENT && window_kind == tt::skin::SkinWindowKind::Lyric && dragging_lyric)
+      {
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return TRUE;
+      }
       if (LOWORD(lparam) == HTCLIENT && window_kind == tt::skin::SkinWindowKind::Playlist && delegate)
       {
         POINT pt{};
@@ -1608,7 +1688,7 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_SIZING:
     {
-      if (window_kind == tt::skin::SkinWindowKind::Playlist && delegate)
+      if ((window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) && delegate)
       {
         RECT* rc = reinterpret_cast<RECT*>(lparam);
         bool const sizing_left = (wparam == WMSZ_LEFT || wparam == WMSZ_TOPLEFT || wparam == WMSZ_BOTTOMLEFT);
@@ -1658,7 +1738,9 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_SIZE:
     {
-      if (!resizing_window && window_kind == tt::skin::SkinWindowKind::Playlist && skin_win && wparam != SIZE_MINIMIZED)
+      if (!resizing_window &&
+          (window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) &&
+          skin_win && wparam != SIZE_MINIMIZED)
       {
         int const px_w = LOWORD(lparam);
         int const px_h = HIWORD(lparam);

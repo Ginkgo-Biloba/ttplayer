@@ -55,6 +55,16 @@ void PlaylistView::setFontFamily(std::wstring_view font_family_in)
   invalidateLayoutCache();
 }
 
+void PlaylistView::setFontSize(int size_px)
+{
+  int const clamped = std::clamp(size_px, 8, 36);
+  if (font_size_px == clamped)
+    return;
+  font_size_px = clamped;
+  row_height = std::max(16, font_size_px + 8);
+  invalidateLayoutCache();
+}
+
 void PlaylistView::setTitleFormatOptions(tt::playlist::TitleFormatOptions const& opts)
 {
   if (title_format_opts.show_number == opts.show_number &&
@@ -363,7 +373,7 @@ void PlaylistView::draw(
     dwrite->CreateTextFormat(
         primary_font, nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.0f, L"zh-CN", &cached_title_fmt);
+        static_cast<float>(font_size_px), L"zh-CN", &cached_title_fmt);
     if (cached_title_fmt)
     {
       cached_title_fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -381,7 +391,7 @@ void PlaylistView::draw(
     dwrite->CreateTextFormat(
         primary_font, nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        11.0f, L"zh-CN", &cached_dur_fmt);
+        std::max(8.0f, static_cast<float>(font_size_px) - 1.0f), L"zh-CN", &cached_dur_fmt);
     if (cached_dur_fmt)
     {
       cached_dur_fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -429,20 +439,23 @@ void PlaylistView::draw(
       if (ly + row_height > static_cast<float>(list_bounds.bottom()))
         break;
       bool const is_active = (all_lists[i].id == mgr.activePlaylistId());
-      bool const is_playing_list = (all_lists[i].id == mgr.playingPlaylistId());
+      bool const is_selected = is_active && has_focus;
       D2D1_RECT_F const row_rc{left_x + 1.0f, ly, div_x - 1.0f, ly + static_cast<float>(row_height)};
-      if ((i % 2) == 1 && bg2_brush)
-        rt->FillRectangle(row_rc, bg2_brush.Get());
-      if (is_active && has_focus && sel_bg_brush)
+      if (is_selected && sel_bg_brush)
         rt->FillRectangle(row_rc, sel_bg_brush.Get());
+      else if ((i % 2) == 1 && bg2_brush)
+        rt->FillRectangle(row_rc, bg2_brush.Get());
       std::wstring label = (i == 0 && all_lists[i].name == L"默认")
                                ? L"[默认]"
                                : all_lists[i].name;
-      ID2D1SolidColorBrush* fg = text_brush.Get();
-      if (is_playing_list && hi_brush)
-        fg = hi_brush.Get();
-      else if (is_active && has_focus && sel_text_brush)
-        fg = sel_text_brush.Get();
+      ID2D1SolidColorBrush* fg = (is_active && hi_brush) ? hi_brush.Get() : text_brush.Get();
+      if (is_selected)
+      {
+        if (colors.select_text == colors.select_bg && hi_brush)
+          fg = hi_brush.Get();
+        else if (sel_text_brush)
+          fg = sel_text_brush.Get();
+      }
       D2D1_RECT_F const trc{left_x + 5.0f, ly - 1.0f, div_x - 5.0f, ly + static_cast<float>(row_height) - 1.0f};
       rt->DrawText(label.c_str(), static_cast<UINT32>(label.size()), cached_title_fmt.Get(), trc, fg);
     }
@@ -477,7 +490,7 @@ void PlaylistView::draw(
   first_visible_row = first;
   last_visible_row = last;
 
-  float const dur_w = 44.0f;
+  float const dur_w = std::max(44.0f, static_cast<float>(font_size_px) * 3.8f);
   float const pad_x = 6.0f;
   float const num_gap = title_format_opts.show_number ? 3.0f : 0.0f;
   float num_col_w = 0.0f;
@@ -523,7 +536,7 @@ void PlaylistView::draw(
   {
     float const row_y = static_cast<float>(right_bounds.top() + i * row_height - scroll_offset_y);
     bool const is_playing = (pl->id == mgr.playingPlaylistId() && i == pl->playing_index);
-    bool const is_selected = detail::isSelectedIndex(*pl, i);
+    bool const is_selected = has_focus && detail::isSelectedIndex(*pl, i);
 
     D2D1_RECT_F const row_rect = D2D1::RectF(
         static_cast<float>(right_bounds.left() + 1),

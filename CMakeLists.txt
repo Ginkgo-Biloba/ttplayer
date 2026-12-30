@@ -158,11 +158,14 @@ add_executable(TTPlayer WIN32
   src/app/player_app.cpp
   src/app/player_config.cpp
   src/app/playlist_view.cpp
+  src/app/lyric_view.cpp
   src/app/menu_icons.cpp
   src/app/skin_host.cpp
   src/app/fullscreen_window.cpp
   src/app/desktop_lyrics_window.cpp
   src/app/dialogs.cpp
+  src/app/lyric_menu.cpp
+  src/win/dark_dialog.cpp
   src/app/options_dialog.cpp
   src/app/TTPlayer.rc
 )

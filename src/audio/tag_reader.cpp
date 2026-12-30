@@ -7,6 +7,7 @@
 #include <taglib/attachedpictureframe.h>
 #include <taglib/fileref.h>
 #include <taglib/flacfile.h>
+#include <taglib/id3v1tag.h>
 #include <taglib/id3v2tag.h>
 #include <taglib/mp4file.h>
 #include <taglib/mpcfile.h>
@@ -21,12 +22,15 @@
 #include <taglib/xiphcomment.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 
 namespace tt::audio {
 
 namespace detail {
+
+std::atomic<int> g_mp3_read_priority{0};
 
 std::wstring decodeTagLibString(TagLib::String const& str)
 {
@@ -167,6 +171,16 @@ std::wstring formatSynchedLyrics(TagLib::ID3v2::SynchronizedLyricsFrame* frame)
 
 } // namespace detail
 
+void setMp3TagReadPriority(int priority)
+{
+  detail::g_mp3_read_priority.store(std::clamp(priority, 0, 1), std::memory_order_relaxed);
+}
+
+int mp3TagReadPriority()
+{
+  return detail::g_mp3_read_priority.load(std::memory_order_relaxed);
+}
+
 bool readTrackMetadata(
     std::filesystem::path const& path,
     TrackMetadata& out_meta,
@@ -181,15 +195,37 @@ bool readTrackMetadata(
   if (ref.isNull())
     return false;
 
-  if (auto* tag = ref.tag())
+  auto fillFromTag = [&](TagLib::Tag const* tag) {
+    if (!tag)
+      return;
+    if (out_meta.title.empty()) out_meta.title = detail::trimSpaces(detail::decodeTagLibString(tag->title()));
+    if (out_meta.artist.empty()) out_meta.artist = detail::trimSpaces(detail::decodeTagLibString(tag->artist()));
+    if (out_meta.album.empty()) out_meta.album = detail::trimSpaces(detail::decodeTagLibString(tag->album()));
+    if (out_meta.genre.empty()) out_meta.genre = detail::trimSpaces(detail::decodeTagLibString(tag->genre()));
+    if (out_meta.comment.empty()) out_meta.comment = detail::trimSpaces(detail::decodeTagLibString(tag->comment()));
+    if (out_meta.year == 0) out_meta.year = tag->year();
+    if (out_meta.track_number == 0) out_meta.track_number = tag->track();
+  };
+
+  if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(ref.file()))
   {
-    out_meta.title = detail::trimSpaces(detail::decodeTagLibString(tag->title()));
-    out_meta.artist = detail::trimSpaces(detail::decodeTagLibString(tag->artist()));
-    out_meta.album = detail::trimSpaces(detail::decodeTagLibString(tag->album()));
-    out_meta.genre = detail::trimSpaces(detail::decodeTagLibString(tag->genre()));
-    out_meta.comment = detail::trimSpaces(detail::decodeTagLibString(tag->comment()));
-    out_meta.year = tag->year();
-    out_meta.track_number = tag->track();
+    int const prio = mp3TagReadPriority();
+    if (prio == 0)
+    {
+      fillFromTag(mpeg->APETag(false));
+      fillFromTag(mpeg->ID3v2Tag(false));
+      fillFromTag(mpeg->ID3v1Tag(false));
+    }
+    else
+    {
+      fillFromTag(mpeg->ID3v2Tag(false));
+      fillFromTag(mpeg->APETag(false));
+      fillFromTag(mpeg->ID3v1Tag(false));
+    }
+  }
+  else
+  {
+    fillFromTag(ref.tag());
   }
 
   if (auto* props = ref.audioProperties())
