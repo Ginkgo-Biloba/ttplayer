@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 
 #include "Playlist.hpp"
+#include "Player.hpp"
 @class SkinPanel, AppearanceSettings;
 @interface Playback : NSObject
 @property(nonatomic, copy) void (^refresh)(void);
@@ -12,10 +13,19 @@
 @property(nonatomic) BOOL elapsed;
 - (instancetype)initSilent:(BOOL)silent;
 @property(nonatomic, copy) void (^changed)(void);
+@property(nonatomic, copy) void (^currentChanged)(void);
 @property(nonatomic, copy) void (^selected)(NSRange);
 @property(nonatomic) BOOL autoSwitch;
 @property(nonatomic, readonly) AppearanceSettings *settings;
 - (void)configure:(NSURL *)data settings:(AppearanceSettings *)settings;
+- (void)restoreStartupPlayback;
+- (void)reloadPlaybackOptions;
+- (void)reloadDeviceOptions;
+- (void)reloadEqualizerOptions;
+- (void)reloadListOptions;
+- (void)refreshVisibleRows:(NSRange)range;
+- (NSString *)displayTitle:(const playlist::Track &)row;
+- (NSString *)trackTip:(NSUInteger)index;
 - (const playlist::Library &)library;
 - (const playlist::Track *)currentTrack;
 - (BOOL)saveSession:(NSDictionary *)windowValues;
@@ -33,6 +43,18 @@
                  at:(NSUInteger)row replace:(BOOL)replace;
 - (BOOL)openFiles:(NSArray<NSURL *> *)files;
 - (void)setVolume:(NSInteger)volume muted:(BOOL)muted;
+- (BOOL)equalizerEnabled;
+- (NSInteger)equalizerProfile;
+- (NSInteger)equalizerBand:(NSInteger)band;
+- (NSInteger)equalizerPreamp;
+- (NSInteger)equalizerBalance;
+- (NSInteger)equalizerSurround;
+- (void)setEqualizerEnabled:(BOOL)enabled;
+- (void)selectEqualizerProfile:(NSInteger)profile;
+- (void)selectEqualizerCustom;
+- (void)resetEqualizer;
+- (void)toggleEqualizerSurround;
+- (void)changeEqualizerControl:(NSString *)control value:(NSInteger)value final:(BOOL)final;
 - (void)update:(SkinPanel *)panel;
 - (BOOL)canPerform:(NSString *)command;
 - (void)perform:(NSString *)command;

@@ -11,14 +11,13 @@ namespace {
 NSInteger imageCommand(NSInteger command) {
   switch (command) {
     case 32900: case 32509: case 32751: case 31000: case 32838: return 32803;
-    case 148: return 32812;
     case 32820: case 32561: return 57634;
     case 32560: return 57635;
     case 32562: return 57637;
     case 32531: return 32530;
     case 141: case 32501: return 32000;
     case 32502: return 32103;
-    case 32101: case 32300: return 144;
+    case 32101: case 32300: case 32301: return 144;
     case 32100: return 143;
     case 32102: return 151;
     case 32569: return 57636;
@@ -220,7 +219,7 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
       [menu addItem:NSMenuItem.separatorItem];
       continue;
     }
-    NSMenuItem *item = [menu addItemWithTitle:row[1] action:nil keyEquivalent:@""];
+    NSMenuItem *item = [menu addItemWithTitle:command == 32535 ? @"移到废纸篓…" : row[1] action:nil keyEquivalent:@""];
     item.tag = command;
     [self decorate:item];
     if ((resource == 138 || resource == 139) && _menus[@(command).stringValue]) {
@@ -273,7 +272,7 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
         const auto &row = list.rows[i];
         NSMutableString *title = [NSMutableString new];
         if (number) [title appendFormat:@"%zu. ", i + 1];
-        [title appendString:@(row.label().c_str()) ?: @""];
+        [title appendString:[_owner.playback displayTitle:row]];
         NSInteger seconds = row.duration / 1000;
         if (seconds) [title appendFormat:@"　[%ld:%02ld]", seconds / 60, seconds % 60];
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(playTrack:) keyEquivalent:@""];
@@ -318,6 +317,28 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
     item.state = [_owner windowOption:@"AlphaPercent"] == (command - 32200) * 10;
     return YES;
   }
+  if (command == 32300) {
+    [self setItem:item checked:_owner.equalizerEnabled];
+    return YES;
+  }
+  if (command == 32301) {
+    [self setItem:item checked:_owner.equalizerProfile == 0];
+    return YES;
+  }
+  if (command == 32302) {
+    [self setItem:item checked:_owner.equalizerProfile == -1];
+    return YES;
+  }
+  if (command == 32305) return YES;
+  if ((command >= 32303 && command <= 32304) || (command >= 32306 && command <= 32315)) {
+    NSInteger profile = command - 32302;
+    [self setItem:item checked:_owner.equalizerProfile == profile];
+    return YES;
+  }
+  if (command == 32250) {
+    [self setItem:item checked:_owner.playback.equalizerSurround != 0];
+    return YES;
+  }
   if (settingsPage(command)) return YES;
   switch (command) {
     case 32586: [self setItem:item checked:player.autoSwitch]; return YES;
@@ -346,6 +367,13 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
   if (command >= 32581 && command <= 32585) return [_owner selectMode:command - 32581];
   if (command >= 32200 && command <= 32209)
     return [_owner setWindowOption:@"AlphaPercent" value:(command - 32200) * 10];
+  if (command == 32300) return [_owner toggleEqualizer];
+  if (command == 32301) return [_owner selectEqualizerProfile:0];
+  if (command == 32302) return [_owner selectEqualizerCustom];
+  if ((command >= 32303 && command <= 32304) || (command >= 32306 && command <= 32315))
+    return [_owner selectEqualizerProfile:command - 32302];
+  if (command == 32305) return [_owner resetEqualizer];
+  if (command == 32250) return [_owner toggleEqualizerSurround];
   if (command == 32210 || command == 32215) {
     NSString *key = command == 32210 ? @"OpaqueWhenActive" : _owner.activeTopMostKey;
     return [_owner setWindowOption:key value:![_owner windowOption:key]];

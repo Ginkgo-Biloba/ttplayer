@@ -17,7 +17,6 @@
 @property(nonatomic, weak) NSWindow *settingsWindow;
 @property(nonatomic, readonly) BOOL mini, lyricPinned;
 @property(nonatomic, readonly) NSString *activeTopMostKey;
-@property(nonatomic, copy) void (^windowOptionsChanged)(void);
 - (NSInteger)windowOption:(NSString *)key;
 - (void)setWindowOption:(NSString *)key value:(NSInteger)value;
 - (void)show;
@@ -26,6 +25,13 @@
 @property(nonatomic, readonly) PlaylistView *playlistView;
 - (void)selectMode:(NSInteger)mode;
 - (void)changeVolumeBy:(NSInteger)change;
+- (BOOL)equalizerEnabled;
+- (NSInteger)equalizerProfile;
+- (void)toggleEqualizer;
+- (void)selectEqualizerProfile:(NSInteger)profile;
+- (void)selectEqualizerCustom;
+- (void)resetEqualizer;
+- (void)toggleEqualizerSurround;
 - (BOOL)validatePlayerCommand:(NSMenuItem *)item;
 - (SkinPanel *)previewSkin:(NSString *)name;
 - (BOOL)selectSkin:(NSString *)name;

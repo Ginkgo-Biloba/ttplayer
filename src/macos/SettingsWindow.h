@@ -3,7 +3,7 @@
 
 @class AppearanceSettings, SkinController;
 @interface SettingsWindow : NSWindowController <NSWindowDelegate, NSTabViewDelegate>
-- (instancetype)initWithSettings:(AppearanceSettings *)settings data:(NSURL *)data portable:(BOOL)portable;
+- (instancetype)initWithSettings:(AppearanceSettings *)settings data:(NSURL *)data;
 @property(nonatomic, weak) SkinController *skins;
 @property(nonatomic, copy) void (^showTrayIcon)(BOOL);
 @property(nonatomic, readonly) NSInteger page;

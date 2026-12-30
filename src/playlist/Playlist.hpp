@@ -1,6 +1,8 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <map>
+#include <set>
 #include <vector>
 #include <random>
 
@@ -13,7 +15,13 @@ struct Track {
   std::string title, artist, album, member;
   int64_t duration{};
   int subTrack{};
+  int sampleRate{}, bitrate{}, channels{};
+  std::string revision;
+  std::map<std::string, std::string> extraTags;
+  bool operator==(const Track &) const = default;
   std::string label() const;
+  std::string display(const std::string &pattern, const std::string &fallback) const;
+  std::string fileType() const;
 };
 
 struct List {
@@ -30,7 +38,8 @@ struct List {
 class Library {
 public:
   explicit Library(const fs::path &data, int scanHint = 100, int activeSlot = 0,
-                   const fs::path &lastFile = {}, int subTrack = 0);
+                   const fs::path &lastFile = {}, int subTrack = 0, const std::string &member = {},
+                   bool ignoreBadFiles = false);
   bool flush();
   const std::vector<List> &lists() const { return lists_; }
   const List &active() const { return lists_[active_]; }
@@ -72,8 +81,13 @@ struct Source {
   double start{}, end{};
   std::vector<unsigned char> bytes;
 };
-std::vector<Track> collect(const std::vector<fs::path> &paths, bool recursive, bool deferLarge = false);
+bool audioFile(const fs::path &path);
+std::vector<Track> collect(const std::vector<fs::path> &paths, bool recursive, bool deferTags = false);
+std::set<std::string> formatFields(const std::string &format);
+bool refreshTags(Track &track, const std::set<std::string> &fields = {});
 void readTags(Track &track);
+std::string channelLabel(int channels);
+std::string formatInfo(std::string type, int rate, int kbps, int channels);
 Source resolve(const Track &track);
 bool updateTags(Track &track);
 }

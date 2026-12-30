@@ -133,6 +133,8 @@ def offline(items):
       continue
     if len(item) == 3:
       item[2] = offline(item[2])
+      if not item[2]:
+        continue
     result.append(item)
   if result and not result[-1][0]:
     result.pop()
@@ -140,7 +142,7 @@ def offline(items):
 
 
 # 主菜单按 Sonic 的普通窗口模式裁剪，编辑态、全屏态以后单独装配。
-excluded = {32222, 157, 148, 32104, 32588, 32009, 32815, 32821, 2145, 32525, 32524, 32506, 32747, 32977}
+excluded = {32222, 157, 148, 32104, 32588, 32009, 32815, 32821, 2145, 32525, 32524, 32504, 32505, 32506, 32747, 32977}
 menus = {139: offline(menu_items(139))}
 for key in (138, 141, 142, 143, 144, 145, 146, 147, 150, 151, 152, 153, 155, 156, 390):
   rows = menu_items(key)[0][2]

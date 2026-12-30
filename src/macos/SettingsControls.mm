@@ -1,4 +1,5 @@
 #import "SettingsControls.h"
+#include <initializer_list>
 
 namespace {
 void fill(NSRect rect, NSColor *color) {
@@ -38,10 +39,11 @@ NSColor *ink(NSControl *control) {
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
 - (void)performClose:(id)sender { [self close]; }
-- (void)cancelOperation:(id)sender { [self close]; }
+- (void)cancelOperation:(id)sender { [self.windowController cancelOperation:sender]; }
 @end
 
 @implementation SettingsTitleBar
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)mouseDown:(NSEvent *)event { [self.window performWindowDragWithEvent:event]; }
 - (void)drawRect:(NSRect)dirty {
@@ -83,6 +85,32 @@ NSColor *ink(NSControl *control) {
 }
 @end
 
+@implementation SettingsStepper
+- (void)scrollWheel:(NSEvent *)event {
+  if ([self.target isKindOfClass:NSTextField.class]) [self.target scrollWheel:event];
+  else [super scrollWheel:event];
+}
+
+- (void)drawRect:(NSRect)dirty {
+  fill(self.bounds, NSColor.controlBackgroundColor);
+  frame(self.bounds, NSColor.separatorColor);
+  CGFloat x = NSMidX(self.bounds), mid = NSMidY(self.bounds);
+  fill(NSMakeRect(0, mid, NSWidth(self.bounds), 1), NSColor.separatorColor);
+  for (int direction : {-1, 1}) {
+    CGFloat dy = self.isFlipped ? -direction : direction;
+    CGFloat y = mid + dy * mid / 2;
+    NSBezierPath *arrow = [NSBezierPath bezierPath];
+    [arrow moveToPoint:NSMakePoint(x - 3, y - dy)];
+    [arrow lineToPoint:NSMakePoint(x, y + 2 * dy)];
+    [arrow lineToPoint:NSMakePoint(x + 3, y - dy)];
+    arrow.lineWidth = 1.4;
+    [ink(self) setStroke];
+    [arrow stroke];
+  }
+  focus(self);
+}
+@end
+
 @implementation SettingsPopup
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
@@ -103,8 +131,20 @@ NSColor *ink(NSControl *control) {
 @end
 
 @implementation SettingsColor
+- (void)mouseDown:(NSEvent *)event {
+  if (!self.enabled) return;
+  // 无边框色块默认用于拖放颜色。单击整个色块时独占系统拾色器。
+  [self activate:YES];
+  [NSColorPanel.sharedColorPanel orderFront:self];
+}
+
 - (void)drawRect:(NSRect)dirty {
   fill(self.bounds, self.color);
+  if (_caption.length) {
+    NSColor *rgb = [self.color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    CGFloat light = .299 * rgb.redComponent + .587 * rgb.greenComponent + .114 * rgb.blueComponent;
+    text(_caption, self.bounds, light > .55 ? NSColor.blackColor : NSColor.whiteColor, YES);
+  }
   frame(self.bounds, self.active ? NSColor.controlAccentColor : NSColor.separatorColor);
   focus(self);
 }

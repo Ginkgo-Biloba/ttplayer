@@ -33,7 +33,7 @@ CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++
 | TagLib | 源码随工程静态构建，复用增量编译结果 | 固定版本及子依赖、标签和封面读写、静态分发条件 |
 | miniz | 优先沿用 Windows 工程的单文件版本 | ZIP、SKN、中文文件名和异常包，确认版本及来源 |
 | pugixml | 头文件模式，全工程统一编译选项 | UTF-8、空字段、非法输入、历史 XML 拼写 |
-| 系统框架 | AppKit、Foundation、Core Foundation、Core Graphics、Core Text、Core Animation、ImageIO、Core Audio，按需使用 MediaPlayer | 不额外打包系统框架。首版不引入 Metal、MetalKit 或第三方 SVG 渲染器 |
+| 系统框架 | AppKit、Foundation、Core Foundation、Core Graphics、Core Text、Core Animation、ImageIO、Core Audio、Metal、MetalKit，按需使用 MediaPlayer | 不额外打包系统框架。视觉效果使用系统 Metal，不引入第三方渲染器 |
 
 不全局安装项目依赖。遵守[工作区规则](../../AGENTS.md)，不自动安装缺失的库。新建 C++、Python 文件使用两空格缩进，脚本不加 shebang。若需 Python，使用指定的 arm64 虚拟环境。
 
@@ -57,6 +57,7 @@ CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++
 
 [拖动实现](../src/macos/PanelDrag.mm)对照 Sonic 的 [BuildAttachedDragGroup](../../TTPlayerRebuild/src/ui/player_window.cpp) 和 [window_drag.cpp](../../TTPlayerRebuild/src/ui/window_drag.cpp)。各皮肤面板使用独立窗口，避免系统父子关系造成强制联动。
 
+- 对照 Sonic 的 [RaiseSkinOwnerOnActivation](../../TTPlayerRebuild/src/ui/player_window.cpp)，应用从后台恢复时按原顺序从后向前前置可见面板和已打开的设置窗口，保留键盘焦点与各窗层级。应用内焦点切换不触发整组前置。点击主窗仍可主动前置整组。此行为独立于几何吸附。
 - 按下主窗背景时，以边界相等且另一轴相交为条件，递归收集相连窗口。隐藏但已经相接的面板也保持位置关系。按下副窗背景时只移动这一扇，允许主动拆开。
 - 拖动时使用按下点和当前屏幕位置计算总位移。横纵方向分别选最近的边，目标为可见且未参与移动的面板、当前显示器的可用边界。整组使用相同修正，接缝既不留空也不重叠。松开后下次拖动重新判断连接关系。
 - 在按下时记录屏幕工作区和吸附目标。移动和松开时读取事件采样时的全局坐标，避免将排队事件的局部坐标叠加到已经移动的窗口原点。吸附后的位置不变时跳过重复移窗。调整宽高时让 AppKit 合并重绘。
@@ -66,7 +67,7 @@ CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++
 - 关闭吸附时，主窗和副窗全部独立移动。隐藏再打开不重新套用皮肤默认位置。缺少有效坐标的面板才采用皮肤默认位置。
 - 启动、换肤、模式切换和收到显示器参数变化通知时，按实际边界重建吸附组。先保留完全相接的面板，再在吸附距离内消除相邻组的缝隙。没有持久化额外的连接表。
 - 分别检查每块屏幕的 `visibleFrame`，扣除菜单栏和 Dock，保留仍有效的负坐标和跨屏组合。组越界时优先选能放下整组且相交面积最大的工作区，无交集时选最近的可用屏幕。组放不下才分窗处理。超大单窗优先保留标题栏和左上角。
-- 桌面歌词单独恢复。Sonic 的 [RecoverSavedWindowLayout](../../TTPlayerRebuild/src/ui/player_window.cpp) 单独校正桌面歌词矩形，其[多显示器拖动记录](../../TTPlayerRebuild/docs/WINDOW_DRAG.md)还覆盖控制层、绘制层、工具栏和屏幕边缘吸附。M10 接入时复用单矩形恢复逻辑，保证工具栏可操作。原版 5.7.23 的桌面歌词断屏行为未实测。
+- 桌面歌词单独恢复。Sonic 的 [RecoverSavedWindowLayout](../../TTPlayerRebuild/src/ui/player_window.cpp) 单独校正桌面歌词矩形，其[多显示器拖动记录](../../TTPlayerRebuild/docs/WINDOW_DRAG.md)还覆盖控制层、绘制层、工具栏和屏幕边缘吸附。M14 接入时复用单矩形恢复逻辑，保证工具栏可操作。原版 5.7.23 的桌面歌词断屏行为未实测。
 
 
 - 皮肤 XML 坐标映射到逻辑点，鼠标命中同一坐标系。使用视图实际背板像素尺寸绘制，跨屏时重建必要缓存。系统负责高 DPI。皮肤缩放通过面板的窗口大小与视图坐标变换实现。按钮、滑块和工具栏按皮肤坐标命中，播放列表内容区抵消外层变换，字体、行高和行内编辑仍使用屏幕逻辑点。
@@ -91,7 +92,7 @@ Windows 分支只读参考音频、列表和歌词代码。首次盘点 `origin/
 
 ## 音频与可视化
 
-BASS 负责播放、定位、均衡和取样。进度条、歌词和可视化共享实际播放时钟。不要用解码队尾代表当前听到的位置。声音回调不执行界面绘制、文件读写或等待主线程。音量只控制播放器。
+均衡和设备的规划与验证见[音频设计](AUDIO.md)。BASS 负责播放、定位、均衡和取样。进度条、歌词和可视化共享实际播放时钟。不要用解码队尾代表当前听到的位置。声音回调不执行界面绘制、文件读写或等待主线程。音量只控制播放器。
 
 设备策略建议监听默认设备、当前物理输出和设备列表。区分主动切换、当前设备意外消失、无关设备变化。当前耳机断开时暂停并保留位置，重连不自动播放。系统可能先切换扬声器再发出通知，需实测时序。参考 [BASS 默认输出](https://www.un4seen.com/doc/bass/BASS_CONFIG_DEV_DEFAULT.html) 与[设备列表通知](https://www.un4seen.com/doc/bass/BASS_CONFIG_DEV_NOTIFY.html)。
 
@@ -99,7 +100,7 @@ BASS 负责播放、定位、均衡和取样。进度条、歌词和可视化共
 
 皮肤按 `player_window/visual` 安排独立的 `NSView` 容器，容器处理尺寸、裁剪、输入和覆盖层。普通窗口、视觉全屏、歌词视觉同屏共用时钟与取样逻辑。隐藏的视图停止重复绘制。
 
-首版从 [Dream 接入说明](../../Dream/README.md)选用纯 C++ 核心及必要声明。直接接收 PCM，在 CPU 生成画面，通过 Core Graphics 显示。不要直接搬用 [VisualLab](../../VisualLab/README.md) 的窗口，后者即使选 CPU 仍使用 Metal 显示。
+视觉效果从 [Dream 接入说明](../../Dream/README.md)和现有参考核心开始整理，但 macOS 不做 CPU 位图首版。由 `MTKView` 或 `CAMetalLayer` 提供可替换的 GPU 画布，梦幻星空使用 Metal 渲染或计算管线，频谱和示波使用 Metal 计算管线生成中间纹理，再由片元管线完成皮肤区域的缩放、裁剪和透明合成。不要直接搬用 [VisualLab](../../VisualLab/README.md) 的窗口。只复用效果规则和输入约定，窗口生命周期由本项目控制。
 
 | 效果 | 需要保留的细节 |
 | --- | --- |
@@ -109,4 +110,13 @@ BASS 负责播放、定位、均衡和取样。进度条、歌词和可视化共
 
 [重制版全屏设置](../../TTPlayerRebuild/docs/DREAM_HOST_PARITY_FIX_20261026.md)还包含 800 × 800、自定义内部尺寸、拉伸或居中裁剪、10 至 120 FPS。该设置只影响视觉效果。参考实现允许尺寸下限 2，当前 Dream 核心下限 16，接入前要确定小尺寸适配行为并测试，不能直接传入非法尺寸。
 
-保留效果创建、尺寸变化、暂停、恢复、停止和销毁的独立入口。未来允许容器换成 MTKView，让渲染器自行呈现。CPU 位图仅为首版内部细节，不要求未来 GPU 渲染器读回 CPU。
+保留效果创建、尺寸变化、暂停、恢复、停止和销毁的独立入口。渲染器接口只暴露 Metal 纹理或 drawable，不暴露 CPU 位图。音频线程只写入无锁或低锁的 Float32 快照环形缓冲，视觉线程按 30 或 60 Hz 取最近完整快照。频谱和示波的采样窗口、峰值衰减与余辉状态放在 GPU 资源中，任何 GPU 任务都不能阻塞音频回调。效果暂停时冻结最后一帧，停止、换曲或隐藏时释放或清空对应 GPU 资源。
+
+### GPU 画布与文字合成
+
+- 皮肤主面板、播放列表和歌词秀继续由 AppKit 与 Core Graphics 绘制。只有视觉区域改为独立的 `MetalVisualView`，避免把整个皮肤窗口改成 Metal 窗口。
+- 视觉区域以逻辑尺寸创建离屏 `MTLTexture`，按 Retina backing scale 设置 drawable 尺寸。小窗和全屏只改变目标纹理及最终采样矩阵，效果内部坐标保持一致。
+- 梦幻星空、频谱、示波共享同一个 `VisualRenderer` 接口。效果切换只重建对应 pipeline 和资源，不销毁宿主窗口。全屏显示复用同一实例或同一状态快照，不能复制一套播放时钟。
+- 标题、状态和后续需要叠加的歌词使用 Core Text 做字体回退、字形整形和字符簇处理。静态或变化较慢的字形进入 Metal 字形图集，变化的字符串只更新小范围纹理，再由 Metal 在视觉目标上合成。避免每帧用 Core Graphics 绘制整张画面，也避免将 GPU 画面读回 CPU 后再叠字。
+- 视觉文字和窗口歌词是两条路径。窗口歌词的编辑器最后使用原生 AppKit 文本控件，编辑状态不依赖 Metal 画布。桌面歌词如果需要描边、阴影和渐变，先完成文本模型与位置恢复，再决定是否复用 GPU 字形图集。
+- 首版只支持系统 Metal 能力，不做 CPU 回退。初始化失败时显示「视觉效果不可用」并保持播放器、列表和歌词等其他功能可用，记录错误，不把失败路径伪装成低质量 CPU 模式。

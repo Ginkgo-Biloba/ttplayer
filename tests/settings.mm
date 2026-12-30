@@ -20,6 +20,19 @@ static BOOL act(NSControl *control) {
   return control.enabled && [control sendAction:control.action to:control.target];
 }
 
+static void escapeKey(NSWindow *window) {
+  NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+    modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+    context:nil characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53];
+  if (![window performKeyEquivalent:event]) [window sendEvent:event];
+}
+
+static void wheel(NSView *view, int lines) {
+  CGEventRef event = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 1, lines);
+  [view scrollWheel:[NSEvent eventWithCGEvent:event]];
+  CFRelease(event);
+}
+
 // 只向测试进程自己的窗口发送事件，覆盖按钮的实际鼠标跟踪和命中范围。
 static void clickTab(NSControl *button, CGFloat x, CGFloat y) {
   NSWindow *window = button.window;
@@ -53,6 +66,14 @@ static BOOL render(NSView *view, NSString *name) {
   return [[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
 }
 
+@interface TestFontSelection : NSObject
+@end
+@implementation TestFontSelection
+- (NSFont *)convertFont:(NSFont *)font {
+  return [NSFont fontWithName:@"HelveticaNeue-Bold" size:15];
+}
+@end
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     CHECK(argc == 4);
@@ -66,12 +87,14 @@ int main(int argc, char **argv) {
     auto source = fs::path(argv[3]) / "TT601 for 5.0.1.skn";
     if (fs::exists(source)) fs::copy_file(source, root / "Skin" / source.filename());
     else fs::copy_file(fs::path(argv[2]) / "Skin/Default.skn", root / "Skin/测试.skn");
+    auto arctic = fs::path(argv[3]) / "ArcticAMP.skn";
+    if (fs::exists(arctic)) fs::copy_file(arctic, root / "Skin/预览测试.skn");
     NSURL *data = [NSURL fileURLWithPath:@(pattern.c_str()) isDirectory:YES];
     AppearanceSettings *settings = [[AppearanceSettings alloc] initWithDirectory:data];
     Playback *player = [[Playback alloc] initSilent:YES];
     SkinController *skins = [[SkinController alloc] initWithData:data
       resources:[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES] settings:settings playback:player];
-    SettingsWindow *controller = [[SettingsWindow alloc] initWithSettings:settings data:data portable:YES];
+    SettingsWindow *controller = [[SettingsWindow alloc] initWithSettings:settings data:data];
     controller.skins = skins;
     controller.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     NSView *view = controller.window.contentView;
@@ -81,10 +104,30 @@ int main(int argc, char **argv) {
     window.ignoresMouseEvents = YES;
     [window orderFront:nil];
     [window displayIfNeeded];
+    // 标题文字和空白处都要接受非焦点窗口的首次按下，关闭按钮独立命中。
+    NSView *titleBar = [find(view, @"titleClose") superview];
+    CHECK(titleBar && !window.keyWindow);
+    for (CGFloat x : {20., NSMidX(titleBar.bounds)}) {
+      NSPoint point = NSMakePoint(x, NSMidY(titleBar.bounds));
+      NSView *hit = [view hitTest:[titleBar convertPoint:point toView:view.superview]];
+      NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+        location:[titleBar convertPoint:point toView:nil] modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+        eventNumber:1 clickCount:1 pressure:1];
+      CHECK(hit == titleBar);
+      CHECK([hit acceptsFirstMouse:down]);
+    }
+    CHECK(!find(view, @"subpages"));
+    NSTextField *path = find(view, @"DataPath");
+    NSButton *reveal = find(view, @"RevealDataFolder");
+    CHECK(path.selectable && !path.editable && [path.stringValue isEqual:data.path]);
+    CHECK(reveal.enabled && reveal.action == @selector(openDataFolder:));
+    CHECK(NSMaxX(path.frame) < NSMinX(reveal.frame) && NSMaxY(path.frame) <= NSHeight(path.superview.bounds));
+    [controller selectPage:4];
     NSTabView *book = find(view, @"subpages");
-    NSButton *tabs[] = {find(view, @"subpage.通用"), find(view, @"subpage.窗口")};
+    NSButton *tabs[] = {find(view, @"subpage.常规"), find(view, @"subpage.频谱分析")};
     double total = 0, worst = 0;
-    NSControl *fields[] = {find(view, @"StartupMinimize"), nil};
+    NSView *fields[] = {[(NSScrollView *)book.selectedTabViewItem.view documentView], nil};
     for (int i = 1; i <= 100; ++i) @autoreleasepool {
       int index = i % 2;
       double start = CFAbsoluteTimeGetCurrent();
@@ -94,7 +137,7 @@ int main(int argc, char **argv) {
       worst = MAX(worst, elapsed);
       CHECK(tabs[index].state && !tabs[1 - index].state);
       CHECK(book.selectedTabViewItem == [book tabViewItemAtIndex:index]);
-      NSControl *field = find(view, index ? @"SnapDistance" : @"StartupMinimize");
+      NSView *field = [(NSScrollView *)book.selectedTabViewItem.view documentView];
       if (i == 1) fields[1] = field;
       CHECK(field && field == fields[index]);
     }
@@ -113,7 +156,7 @@ int main(int argc, char **argv) {
         peak = MAX(peak, cost);
       }
       [window setFrameOrigin:origin];
-      CHECK(find(view, @"StartupMinimize") == fields[0]);
+      CHECK([(NSScrollView *)book.selectedTabViewItem.view documentView] == fields[0]);
       NSLog(@"设置窗口 480 次移窗和刷新平均 %.3f 毫秒，最慢 %.3f 毫秒", elapsed / 480, peak);
     }
     int views = 0;
@@ -148,16 +191,18 @@ int main(int argc, char **argv) {
         CHECK(render(view, [NSString stringWithFormat:@"%02d-%d", page, i]));
       }
     }
-    CHECK(views == 19 && !fs::exists(root / "TTPlayer.xml"));
+    CHECK(views == 16 && !fs::exists(root / "TTPlayer.xml"));
     [controller selectPage:6];
     CHECK(controller.page == 1);
     NSSegmentedControl *theme = find(view, @"MacAppearance");
     NSPopUpButton *scale = find(view, @"SkinScale");
-    CHECK([theme.accessibilityLabel isEqual:@"系统主题"] && scale.selectedTag == 100);
+    CHECK([theme.accessibilityLabel isEqual:@"主题"] && scale.selectedTag == 100);
+    CHECK([[theme labelForSegment:0] isEqual:@"系统"]);
     CHECK(NSMinY(theme.frame) == NSMinY(scale.frame) && NSMaxX(theme.frame) < NSMinX(scale.frame));
     CHECK(NSMaxX(scale.frame) <= NSWidth(scale.superview.bounds));
+    CHECK(NSWidth(scale.frame) == 80);
     CHECK(!find(view, @"ScaleUp") && !find(view, @"ScaleDown"));
-    CHECK(([scale.itemTitles isEqual:@[@"100％", @"125％", @"150％", @"175％", @"200％", @"250％"]]));
+    CHECK(([scale.itemTitles isEqual:@[@"100%", @"125%", @"150%", @"175%", @"200%", @"250%"]]));
     for (NSInteger mode : {1, 2, 0}) {
       clickTab(theme, (mode + .5) / 3., .5);
       CHECK(settings.mode == mode);
@@ -170,42 +215,51 @@ int main(int argc, char **argv) {
     }
     CHECK(NSEqualSizes(normalSize, skins.window.frame.size));
     NSButton *tray = find(view, @"TrayIcon");
+    NSTextField *scaleLabel = nil;
+    for (NSView *item in scale.superview.subviews)
+      if ([item isKindOfClass:NSTextField.class] && [((NSTextField *)item).stringValue isEqual:@"皮肤缩放"])
+        scaleLabel = (NSTextField *)item;
+    CHECK(scaleLabel && NSMinX(scaleLabel.frame) == NSMinX(tray.frame));
+    CHECK(NSMaxX(theme.frame) < NSMinX(scaleLabel.frame));
+    CHECK(NSMinY(tray.frame) - NSMaxY(scale.frame) == 7);
     NSButton *slide = find(view, @"TitleSlideEnabled");
-    NSPopUpButton *interval = find(view, @"TitleSlideInterval");
+    NSTextField *interval = find(view, @"TitleSlideInterval");
+    NSStepper *slideStep = find(view, @"TitleSlideIntervalStep");
     CHECK(settings.trayIcon && tray.enabled && tray.state && slide.state && interval.enabled);
-    CHECK(interval.numberOfItems == 100 && interval.indexOfSelectedItem == 4 && player.titleSlideOption == 65541);
+    CHECK(interval.editable && interval.integerValue == 5 && player.titleSlideOption == 65541);
+    CHECK(NSMidY(slide.frame) == NSMidY(interval.frame) && NSMaxX(slide.frame) + 2 == NSMinX(interval.frame));
+    CHECK(slideStep.enabled && slideStep.minValue == 1 && slideStep.maxValue == 100);
+    clickTab(slideStep, .5, slideStep.isFlipped ? .25 : .75);
+    CHECK(interval.integerValue == 6 && player.titleSlideOption == 65542);
+    clickTab(slideStep, .5, slideStep.isFlipped ? .75 : .25);
+    CHECK(interval.integerValue == 5 && player.titleSlideOption == 65541);
     __block BOOL visible = YES;
     controller.showTrayIcon = ^(BOOL show) { visible = show; };
     [tray performClick:nil];
     CHECK(!visible && !settings.trayIcon);
-    [interval selectItemAtIndex:99];
+    interval.stringValue = @"200";
     CHECK(act(interval) && player.titleSlideOption == 65636);
     [slide performClick:nil];
-    CHECK(!interval.enabled && player.titleSlideOption == 100);
+    CHECK(!interval.enabled && !slideStep.enabled && player.titleSlideOption == 100);
     AppearanceSettings *saved = [[AppearanceSettings alloc] initWithDirectory:data];
     CHECK(!saved.trayIcon && saved.titleSlideOption == 100);
     [tray performClick:nil];
     [slide performClick:nil];
     CHECK(visible && saved.trayIcon && interval.enabled && saved.titleSlideOption == 65636);
-    [interval selectItemAtIndex:0];
+    CHECK(slideStep.enabled);
+    interval.stringValue = @"非法";
+    CHECK(act(interval) && interval.integerValue == 100);
+    interval.stringValue = @"0";
     CHECK(act(interval) && player.titleSlideOption == 65537);
     CHECK(![settings valuesInSection:@"General"][@"TipsOnOpen"]);
     NSButton *minimize = find(view, @"StartupMinimize");
     minimize.state = YES;
     CHECK(act(minimize) && [[settings valuesInSection:@"General"][@"StartupMinimize"] isEqual:@"1"]);
-    NSTabView *general = find(view, @"subpages");
-    [general selectTabViewItemAtIndex:1];
-    NSTextField *alpha = find(view, @"AlphaPercent");
-    NSButton *opaque = find(view, @"OpaqueWhenActive");
-    NSButton *normalPin = find(view, @"TopMost");
-    NSButton *miniPin = find(view, @"TopMost2");
-    NSButton *lyricPin = find(view, @"LyricTopMost");
-    NSButton *miniLyricPin = find(view, @"LyricTopMost2");
-    CHECK(miniLyricPin.enabled && !miniLyricPin.state);
-    CHECK(alpha.enabled && alpha.editable && alpha.integerValue == 0 && opaque.enabled && !opaque.state);
-    CHECK(ABS(NSMidY(alpha.frame) - NSMidY(opaque.frame)) < 1 && NSMaxX(alpha.frame) < NSMinX(opaque.frame));
-    CHECK(normalPin.enabled && miniPin.enabled && lyricPin.enabled);
-    CHECK(!normalPin.state && miniPin.state && !lyricPin.state && !find(view, @"WindowShadow"));
+    for (NSString *key in @[@"AlphaPercent", @"OpaqueWhenActive", @"TopMost", @"TopMost2",
+                             @"LyricTopMost", @"LyricTopMost2", @"WindowShadow"])
+      CHECK(!find(view, key));
+    CHECK(![skins windowOption:@"TopMost"] && [skins windowOption:@"TopMost2"]);
+    CHECK(![skins windowOption:@"LyricTopMost"] && ![skins windowOption:@"LyricTopMost2"]);
     NSMenu *context = skins.window.contentView.menu;
     NSMenu *transparency = [context itemWithTag:147].submenu;
     NSMenu *windows = [context itemWithTag:146].submenu;
@@ -222,25 +276,20 @@ int main(int argc, char **argv) {
       return window.alphaValue == 0;
     };
     CHECK(allAlpha(1) && [transparency itemWithTag:32200].state);
-    alpha.stringValue = @"99";
-    CHECK(act(alpha) && alpha.integerValue == 90 && allAlpha(.1));
-    alpha.stringValue = @"-7";
-    CHECK(act(alpha) && alpha.integerValue == 0 && allAlpha(1));
-    [alpha selectText:nil];
-    CHECK(alpha.currentEditor);
-    alpha.currentEditor.string = @"37";
-    CHECK([window makeFirstResponder:nil]);
+    [skins setWindowOption:@"AlphaPercent" value:99];
+    CHECK(allAlpha(.1));
+    [skins setWindowOption:@"AlphaPercent" value:-7];
+    CHECK(allAlpha(1));
+    [skins setWindowOption:@"AlphaPercent" value:37];
     CHECK([settings playerValue:@"AlphaPercent" fallback:-1] == 37 && allAlpha(.63));
-    alpha.stringValue = @"非法";
-    CHECK(act(alpha) && alpha.integerValue == 37);
     [transparency update];
     for (int i = 0; i < 10; ++i) CHECK(![transparency itemWithTag:32200 + i].state);
     for (int i = 0; i < 10; ++i) {
-      CHECK(run(transparency, 32200 + i) && alpha.integerValue == i * 10 && allAlpha(1 - i / 10.));
+      CHECK(run(transparency, 32200 + i) && [skins windowOption:@"AlphaPercent"] == i * 10 && allAlpha(1 - i / 10.));
       [transparency update];
       CHECK([transparency itemWithTag:32200 + i].state);
     }
-    CHECK(run(transparency, 32210) && opaque.state);
+    CHECK(run(transparency, 32210) && [skins windowOption:@"OpaqueWhenActive"]);
     auto notify = [](NSNotificationName name, id sender) {
       [NSNotificationCenter.defaultCenter postNotificationName:name object:sender];
     };
@@ -252,21 +301,21 @@ int main(int argc, char **argv) {
     CHECK(allAlpha(1));
     notify(NSWindowDidResignKeyNotification, [skins windowForRole:@"playlist"]);
     CHECK(allAlpha(.1));
-    [opaque performClick:nil];
+    CHECK(run(transparency, 32210));
     [transparency update];
     CHECK(![transparency itemWithTag:32210].state);
     notify(NSWindowDidBecomeKeyNotification, skins.window);
     CHECK(allAlpha(.1));
     NSWindow *lyricWindow = [skins windowForRole:@"lyric"];
     SkinPanel *lyricPanel = (SkinPanel *)lyricWindow.contentView;
-    CHECK(run(windows, 32215) && normalPin.state && miniPin.state && !lyricPin.state);
+    CHECK(run(windows, 32215) && [skins windowOption:@"TopMost"] && [skins windowOption:@"TopMost2"] && ![skins windowOption:@"LyricTopMost"]);
     CHECK([settings playerValue:@"TopMost" fallback:0] == 1);
     CHECK(skins.window.level == NSFloatingWindowLevel && window.level == NSFloatingWindowLevel);
     CHECK([skins windowForRole:@"playlist"].level == NSFloatingWindowLevel);
     CHECK([skins windowForRole:@"equalizer"].level == NSFloatingWindowLevel);
     CHECK(lyricWindow.level == NSFloatingWindowLevel && [lyricPanel stateForControl:@"ontop"] == 0);
-    CHECK(run(lyrics, 32819) && lyricPin.state && [lyricPanel stateForControl:@"ontop"] == 2);
-    [normalPin performClick:nil];
+    CHECK(run(lyrics, 32819) && [skins windowOption:@"LyricTopMost"] && [lyricPanel stateForControl:@"ontop"] == 2);
+    CHECK(run(windows, 32215));
     [windows update];
     CHECK(![windows itemWithTag:32215].state && skins.window.level == NSNormalWindowLevel);
     CHECK(window.level == NSNormalWindowLevel && lyricWindow.level == NSFloatingWindowLevel);
@@ -275,70 +324,141 @@ int main(int argc, char **argv) {
     [lyrics update];
     CHECK([windows itemWithTag:32215].state && [lyrics itemWithTag:32819].enabled);
     CHECK(![lyrics itemWithTag:32819].state && lyricWindow.level == NSFloatingWindowLevel);
-    CHECK(run(windows, 32215) && !miniPin.state && !normalPin.state && lyricPin.state);
+    CHECK(run(windows, 32215) && ![skins windowOption:@"TopMost2"] && ![skins windowOption:@"TopMost"] && [skins windowOption:@"LyricTopMost"]);
     CHECK(lyricWindow.level == NSNormalWindowLevel && allAlpha(.1));
     CHECK([settings playerValue:@"TopMost2" fallback:1] == 0);
     CHECK([settings playerValue:@"LyricTopMost" fallback:0] == 1);
-    CHECK(run(lyrics, 32819) && miniLyricPin.state && lyricPin.state);
+    CHECK(run(lyrics, 32819) && [skins windowOption:@"LyricTopMost2"] && [skins windowOption:@"LyricTopMost"]);
     CHECK(lyricWindow.level == NSFloatingWindowLevel && skins.window.level == NSNormalWindowLevel);
-    [miniLyricPin performClick:nil];
+    CHECK(run(lyrics, 32819));
     [lyrics update];
     CHECK(![lyrics itemWithTag:32819].state && lyricWindow.level == NSNormalWindowLevel);
     CHECK([settings playerValue:@"LyricTopMost2" fallback:-1] == 0);
     CHECK(run(windows, 32212) && !skins.mini && lyricWindow.level == NSFloatingWindowLevel);
     [lyrics update];
-    CHECK([lyrics itemWithTag:32819].state && lyricPin.state && !miniLyricPin.state);
-    [miniLyricPin performClick:nil];
-    CHECK([settings playerValue:@"LyricTopMost2" fallback:0] == 1);
-    CHECK([lyricPanel stateForControl:@"ontop"] == 2);
-    [lyricPin performClick:nil];
-    CHECK(lyricWindow.level == NSNormalWindowLevel && miniLyricPin.state);
-    CHECK(run(windows, 32212) && skins.mini && lyricWindow.level == NSFloatingWindowLevel);
+    CHECK([lyrics itemWithTag:32819].state && [skins windowOption:@"LyricTopMost"]);
+    CHECK(![skins windowOption:@"LyricTopMost2"]);
+    CHECK(run(lyrics, 32819) && lyricWindow.level == NSNormalWindowLevel);
+    CHECK(run(windows, 32212) && skins.mini);
+    CHECK(run(lyrics, 32819) && [settings playerValue:@"LyricTopMost2" fallback:0] == 1);
+    CHECK(lyricWindow.level == NSFloatingWindowLevel);
+    CHECK(run(windows, 32215) && [skins windowOption:@"TopMost2"]);
     CHECK(run(windows, 32212) && !skins.mini && lyricWindow.level == NSNormalWindowLevel);
-    [lyricPin performClick:nil];
+    CHECK(run(lyrics, 32819) && [lyricPanel stateForControl:@"ontop"] == 2);
     CHECK(![settings valuesInSection:@"Player"][@"WindowShadow"]);
-    [miniPin performClick:nil];
-    CHECK(skins.window.level == NSNormalWindowLevel && miniPin.state);
+    CHECK(skins.window.level == NSNormalWindowLevel && [skins windowOption:@"TopMost2"]);
     NSButton *snap = find(view, @"SnapEnabled");
-    NSPopUpButton *distance = find(view, @"SnapDistance");
-    CHECK(snap.state && distance.indexOfSelectedItem == 9);
-    [distance selectItemAtIndex:6];
-    CHECK(act(distance) && settings.snapOption == 65543);
+    NSTextField *distance = find(view, @"SnapDistance");
+    NSStepper *snapStep = find(view, @"SnapDistanceStep");
+    CHECK(snap.state && distance.editable && distance.integerValue == 10 && snapStep.enabled);
+    CHECK(snap.superview == minimize.superview && NSMidY(snap.frame) == NSMidY(distance.frame));
+    CHECK(NSMaxX(snap.frame) + 2 == NSMinX(distance.frame) && NSMaxX(distance.frame) == NSMinX(snapStep.frame));
+    clickTab(snapStep, .5, snapStep.isFlipped ? .25 : .75);
+    CHECK(distance.integerValue == 11 && settings.snapOption == 65547);
+    wheel(distance, -1);
+    CHECK(distance.integerValue == 10 && settings.snapOption == 65546);
+    CHECK(player.titleSlideOption == 65537 && interval.integerValue == 1);
+    distance.stringValue = @"-3";
+    CHECK(act(distance) && distance.integerValue == 1);
+    distance.stringValue = @"105";
+    CHECK(act(distance) && distance.integerValue == 100);
+    [distance selectText:nil];
+    distance.currentEditor.string = @"7";
     [snap performClick:nil];
-    CHECK(!distance.enabled && settings.snapOption == 7);
+    CHECK(!distance.enabled && !snapStep.enabled && settings.snapOption == 7);
+    CHECK(interval.enabled && slideStep.enabled && settings.titleSlideOption == 65537);
     [snap performClick:nil];
-    CHECK(distance.enabled && settings.snapOption == 65543);
-    clickTab(find(view, @"subpage.通用"), .02, .15);
-    CHECK(find(view, @"StartupMinimize") == minimize && minimize.state);
-    clickTab(find(view, @"subpage.窗口"), .97, .96);
-    CHECK(find(view, @"SnapDistance") == distance && distance.indexOfSelectedItem == 6);
+    CHECK(distance.enabled && snapStep.enabled && settings.snapOption == 65543);
     [controller selectPage:2];
-    NSPopUpButton *mode = find(view, @"PlayMode");
-    [mode selectItemAtIndex:4];
-    CHECK(act(mode) && player.mode == 4);
-    NSButton *automatic = find(view, @"AutoSwitchList");
-    automatic.state = YES;
-    CHECK(act(automatic) && player.autoSwitch);
-    NSButton *follow = find(view, @"PlayFollowCursor");
-    CHECK(follow && follow.enabled && !follow.state);
-    follow.state = YES;
-    CHECK(act(follow) && player.playFollowCursor && [settings playerValue:@"PlayFollowCursor" fallback:0]);
-    player.playFollowCursor = NO;
-    [window update];
-    CHECK(!follow.state);
-    NSPopUpButton *clock = find(view, @"ShowElapsedTime");
-    [clock selectItemAtIndex:1];
-    CHECK(act(clock) && !player.elapsed);
-    clickTab(find(view, @"subpage.声音"), .5, .5);
-    [skins selectMode:2];
-    clickTab(find(view, @"subpage.播放行为"), .5, .5);
-    [window update];
-    CHECK(find(view, @"PlayMode") == mode && mode.indexOfSelectedItem == 2);
-    [skins selectMode:4];
+    NSButton *startup = find(view, @"AutoPlay"), *resume = find(view, @"ContinuePlay");
+    NSButton *stopOnError = find(view, @"StopWhenFail");
+    NSTextField *spacing = find(view, @"TracksInterval");
+    NSStepper *spacingStep = find(view, @"TracksIntervalStep");
+    CHECK(startup.enabled && !startup.state && resume && !resume.enabled && !resume.state);
+    CHECK(stopOnError.enabled && !stopOnError.state);
+    CHECK(spacing.enabled && spacing.editable && spacing.integerValue == 0);
+    CHECK(spacingStep.enabled && spacingStep.minValue == 0 && spacingStep.maxValue == 10);
+    wheel(spacingStep, 1);
+    CHECK(spacing.integerValue == 1);
+    wheel(spacing, -1);
+    CHECK(spacing.integerValue == 0);
+    CHECK(NSMinX(spacing.frame) > 150 &&
+          NSMidY(spacing.frame) == NSMidY(stopOnError.frame) &&
+          NSMaxX(spacing.frame) == NSMinX(spacingStep.frame));
+    [startup performClick:nil];
+    CHECK(resume.enabled);
+    [resume performClick:nil];
+    [startup performClick:nil];
+    CHECK(!resume.enabled && resume.state);
+    [startup performClick:nil];
+    [stopOnError performClick:nil];
+    spacingStep.doubleValue = spacing.integerValue + 1;
+    CHECK(act(spacingStep));
+    CHECK(spacing.integerValue == 1 && [[saved valuesInSection:@"Playback"][@"TracksInterval"] integerValue] == 1);
+    [spacing selectText:nil];
+    CHECK(spacing.currentEditor);
+    [spacing.currentEditor doCommandBySelector:@selector(moveUp:)];
+    CHECK(spacing.integerValue == 2 && [[saved valuesInSection:@"Playback"][@"TracksInterval"] integerValue] == 2);
+    [spacing.currentEditor doCommandBySelector:@selector(moveDown:)];
+    CHECK(spacing.integerValue == 1);
+    spacing.currentEditor.string = @"15";
+    CHECK([window makeFirstResponder:nil] && spacing.integerValue == 10);
+    NSPopUpButton *speedMenu = find(view, @"PlaybackSpeed");
+    NSTextField *speedCustom = find(view, @"SpeedCustom");
+    CHECK(speedMenu && speedCustom && !speedCustom.enabled);
+    [speedMenu selectItemWithTag:0];
+    CHECK(act(speedMenu) && speedCustom.enabled);
+    speedCustom.stringValue = @"1.35";
+    CHECK(act(speedCustom));
+    CHECK([[saved valuesInSection:@"Playback"][ @"Speed"] doubleValue] > 1.349 &&
+          [[saved valuesInSection:@"Playback"][ @"SpeedCustom"] doubleValue] > 1.349);
+    [speedMenu selectItemWithTag:7];
+    CHECK(act(speedMenu) && !speedCustom.enabled && [speedCustom.stringValue isEqual:@"1.35"]);
+    CHECK([[saved valuesInSection:@"Playback"][ @"Speed"] doubleValue] == 2.0 &&
+          [[saved valuesInSection:@"Playback"][ @"SpeedCustom"] doubleValue] > 1.349);
+    CHECK(!find(view, @"PlayMode") && !find(view, @"AutoSwitchList") && !find(view, @"PlayFollowCursor"));
+    NSMenu *modes = [skins.window.contentView.menu itemWithTag:150].submenu;
+    CHECK(run(modes, 32585) && player.mode == 4);
+    CHECK(run(modes, 32586) && player.autoSwitch);
+    CHECK(run(modes, 32587) && player.playFollowCursor && [settings playerValue:@"PlayFollowCursor" fallback:0]);
+    CHECK(run(modes, 32587) && !player.playFollowCursor);
+    CHECK(!find(view, @"subpages") && !find(view, @"ShowElapsedTime"));
+    CHECK(player.elapsed);
+    NSButton *gain = find(view, @"ReplayGainEnabled");
+    CHECK(gain.enabled && !gain.state);
+    NSScrollView *page = gain.enclosingScrollView;
+    CHECK(page && startup.enclosingScrollView == page);
+    CHECK(NSHeight(page.documentView.frame) <= page.contentSize.height);
+    CHECK(![[page.documentView valueForKey:@"pending"] boolValue]);
+    [gain performClick:nil];
     [controller selectPage:12];
     NSPopUpButton *picker = find(view, @"PackageName");
-    [picker selectItemAtIndex:1];
+    NSTextField *skinFile = find(view, @"SkinFile"), *skinName = find(view, @"SkinName");
+    NSTextField *author = find(view, @"SkinAuthor"), *homepage = find(view, @"SkinHomepage");
+    NSTextField *email = find(view, @"SkinEmail");
+    CHECK([skinFile.stringValue isEqual:@"Default.skn（内置）"] && [skinName.stringValue isEqual:@"TT.experience"]);
+    CHECK([author.stringValue isEqual:@"TTplayer"] && [homepage.stringValue isEqual:@"http://www.ttplayer.com"]);
+    CHECK([email.stringValue isEqual:@"none"]);
+    for (NSTextField *field in @[skinFile, skinName, author, homepage, email])
+      CHECK(field.selectable && !field.editable);
+    CHECK([[find(view, @"Skin") toolTip] isEqual:[data URLByAppendingPathComponent:@"Skin"].path]);
+    CHECK(NSHeight(picker.enclosingScrollView.documentView.frame) <= picker.enclosingScrollView.contentSize.height);
+    if (fs::exists(arctic)) {
+      [picker selectItemAtIndex:[picker indexOfItemWithRepresentedObject:@"预览测试.skn"]];
+      CHECK(act(picker) && !skins.selectedName.length);
+      CHECK([skinName.stringValue isEqual:@"ArcticAMP"] && [skinFile.stringValue isEqual:@"预览测试.skn"]);
+      CHECK([author.stringValue isEqual:@"MagiColor"] && [homepage.stringValue isEqual:@"http://www.doggiehome.com/"]);
+      CHECK([email.stringValue isEqual:@"magicolor@gmail.com"]);
+      CHECK(render(view, @"皮肤信息"));
+      fs::rename(root / "Skin/预览测试.skn", root / "预览测试.skn");
+      CHECK(act(picker) && ![find(view, @"applySkin") isEnabled] && !skins.selectedName.length);
+      CHECK([author.stringValue isEqual:@"—"] && [homepage.stringValue isEqual:@"—"] && [email.stringValue isEqual:@"—"]);
+    }
+    NSString *testFile = fs::exists(source) ? @"TT601 for 5.0.1.skn" : @"测试.skn";
+    [picker selectItemAtIndex:[picker indexOfItemWithRepresentedObject:testFile]];
     CHECK(act(picker) && !skins.selectedName.length);
+    CHECK([skinFile.stringValue isEqual:testFile]);
+    if (fs::exists(source)) CHECK([author.stringValue isEqual:@"七龙帅"] && [homepage.stringValue isEqual:@"—"]);
     CHECK(render(view, @"TT601"));
     CHECK(act(find(view, @"applySkin")) && skins.selectedName.length);
     CHECK(lyricWindow.level == NSFloatingWindowLevel && allAlpha(.1));
@@ -350,15 +470,100 @@ int main(int argc, char **argv) {
     NSButton *numbers = find(view, @"TitleNumber");
     numbers.state = NO;
     CHECK(act(numbers) && [[settings valuesInSection:@"PlayList"][@"TitleNumber"] isEqual:@"0"]);
-    NSTabView *segments = find(view, @"subpages");
-    [segments selectTabViewItemAtIndex:1];
-    NSPopUpButton *size = find(view, @"FontSize");
-    [size selectItemWithTitle:@"15"];
-    CHECK(act(size) && skins.playlistView.listFont.pointSize == 15);
-    NSPopUpButton *family = find(view, @"FontFamily");
-    [family selectItemWithTitle:@"Helvetica Neue"];
-    CHECK(act(family) && [skins.playlistView.listFont.familyName isEqual:@"Helvetica Neue"]);
+    CHECK(!find(view, @"subpages") && !find(view, @"FontSize") && !find(view, @"FontFamily"));
+    NSButton *font = find(view, @"ListFont");
+    CHECK(font.enabled && [font.title isEqual:@"字体"]);
+    NSButton *relative = find(view, @"SaveRelativePath");
+    CHECK(relative && !relative.enabled && !relative.state);
+    NSTextField *height = find(view, @"RowHeightMultiplier");
+    NSStepper *heightStep = find(view, @"RowHeightMultiplierStep");
+    CHECK(height.editable && height.enabled && [height.stringValue isEqual:@"1.0"]);
+    CHECK(NSMinY(height.frame) >= NSMaxY(font.frame) && NSMaxX(heightStep.frame) == NSMaxX(font.frame));
+    CHECK(heightStep.minValue == 1 && heightStep.maxValue == 2 && heightStep.increment == .1);
+    clickTab(heightStep, .5, heightStep.isFlipped ? .25 : .75);
+    CHECK([height.stringValue isEqual:@"1.1"] && skins.playlistView.rowHeightMultiplier == 1.1);
+    wheel(height, 1);
+    CHECK([height.stringValue isEqual:@"1.2"]);
+    wheel(heightStep, -1);
+    CHECK([height.stringValue isEqual:@"1.1"]);
+    [height selectText:nil];
+    [height.currentEditor doCommandBySelector:@selector(moveUp:)];
+    CHECK([height.stringValue isEqual:@"1.2"]);
+    height.currentEditor.string = @"3";
+    CHECK([window makeFirstResponder:nil] && [height.stringValue isEqual:@"2.0"]);
+    height.stringValue = @"0.7";
+    CHECK(act(height) && [height.stringValue isEqual:@"1.0"]);
+    height.stringValue = @"1.47";
+    CHECK(act(height) && [height.stringValue isEqual:@"1.5"]);
+    height.stringValue = @"abc";
+    CHECK(act(height) && [height.stringValue isEqual:@"1.5"]);
+    CHECK(![settings valuesInSection:@"PlayList"][@"RowHeightMultiplier"]);
+    NSPopUpButton *mode = find(view, @"ReadInfoMode");
+    CHECK(([mode.itemTitles isEqual:@[@"显示", @"添加", @"播放"]]));
+    CHECK(mode.enabled && mode.indexOfSelectedItem == 0);
+    for (NSInteger i : {1, 2, 0}) {
+      [mode selectItemAtIndex:i];
+      CHECK(act(mode) && [[settings valuesInSection:@"PlayList"][@"ReadInfoMode"] integerValue] == i);
+    }
+    NSButton *protect = find(view, @"DisableDelFile");
+    CHECK(protect.state && protect.enabled && !find(view, @"SaveTags"));
+    NSButton *ignore = find(view, @"IgnoreBadFiles");
+    CHECK(ignore.enabled && !ignore.state);
+    [ignore performClick:nil];
+    CHECK([[settings valuesInSection:@"PlayList"][@"IgnoreBadFiles"] isEqual:@"1"]);
+    NSTextField *tag = find(view, @"TagTitleFormat"), *fallback = find(view, @"DefTitleFormat");
+    NSButton *useTags = find(view, @"TagFormat");
+    CHECK(useTags.state && tag.enabled && fallback.enabled);
+    [useTags performClick:nil];
+    CHECK(!tag.enabled && fallback.enabled);
+    [useTags performClick:nil];
+    tag.stringValue = @"%I %(Composer)";
+    CHECK(act(tag) && [[settings valuesInSection:@"PlayList"][@"TagTitleFormat"] isEqual:tag.stringValue]);
+    tag.stringValue = @"%A - %T";
+    CHECK(act(tag));
+    CHECK(NSMidY(mode.frame) == NSMidY([find(view, @"ItemTips") frame]));
+    NSButton *tips = find(view, @"ItemTips");
+    CHECK(tips.state);
+    [tips performClick:nil];
+    CHECK([[settings valuesInSection:@"PlayList"][@"ItemTips"] isEqual:@"0"]);
+    [tips performClick:nil];
+    CHECK([NSApp sendAction:@selector(changeFont:) to:controller from:[TestFontSelection new]]);
+    CHECK([skins.playlistView.listFont.fontName isEqual:@"HelveticaNeue-Bold"]);
+    CHECK(skins.playlistView.rowHeightMultiplier == 1.5);
     NSColorWell *highlight = find(view, @"Color_Hilight");
+    NSColorPanel *colorPanel = NSColorPanel.sharedColorPanel;
+    colorPanel.alphaValue = 0;
+    // 测试进程不激活应用，仍需把透明的系统面板纳入窗口层级来验证两种打开顺序。
+    colorPanel.hidesOnDeactivate = NO;
+    colorPanel.ignoresMouseEvents = YES;
+    clickTab(highlight, .5, .5);
+    CHECK(colorPanel.visible && highlight.active);
+    NSFontPanel *fontPanel = [NSFontManager.sharedFontManager fontPanel:YES];
+    fontPanel.alphaValue = 0;
+    fontPanel.hidesOnDeactivate = NO;
+    fontPanel.ignoresMouseEvents = YES;
+    CHECK(act(font) && fontPanel.visible);
+    escapeKey(fontPanel);
+    CHECK(!fontPanel.visible && colorPanel.visible && window.visible);
+    escapeKey(colorPanel);
+    CHECK(!colorPanel.visible && !highlight.active && window.visible);
+    clickTab(highlight, .5, .5);
+    escapeKey(window);
+    CHECK(!colorPanel.visible && !highlight.active && window.visible);
+    CHECK(act(font) && fontPanel.visible);
+    clickTab(highlight, .5, .5);
+    escapeKey(window);
+    CHECK(!colorPanel.visible && fontPanel.visible && window.visible);
+    escapeKey(window);
+    CHECK(!fontPanel.visible && window.visible);
+    clickTab(highlight, .5, .5);
+    CHECK(act(font) && fontPanel.visible);
+    escapeKey(window);
+    CHECK(!fontPanel.visible && colorPanel.visible && window.visible);
+    escapeKey(window);
+    CHECK(!colorPanel.visible && window.visible);
+    escapeKey(window);
+    CHECK(window.visible);
     NSArray *colorFields = @[@"Color_Text", @"Color_Number", @"Color_Hilight", @"Color_Duration",
                         @"Color_Bkgnd", @"Color_Bkgnd2", @"Color_Select"];
     NSMutableDictionary *expectedColors = [NSMutableDictionary new];
@@ -366,33 +571,49 @@ int main(int argc, char **argv) {
       NSString *field = colorFields[i];
       NSColorWell *well = find(view, field);
       CHECK(well && well.enabled);
+      clickTab(well, .5, .5);
+      CHECK(well.active && colorPanel.visible && (well == highlight || !highlight.active));
       NSUInteger rgb = i + 1;
       NSColor *color = [NSColor colorWithSRGBRed:rgb & 1 green:(rgb >> 1) & 1 blue:rgb >> 2 alpha:1];
       expectedColors[field] = color;
-      well.color = color;
-      CHECK(act(well) && [skins.playlistView.listColors[field] isEqual:color]);
+      colorPanel.color = color;
+      CHECK([well.color isEqual:color] && [skins.playlistView.listColors[field] isEqual:color]);
       CHECK(![settings valuesInSection:@"PlayList"][field]);
     }
     CHECK(act(find(view, @"saveAll")));
     CHECK([[settings history:@"LastActivePage"] isEqual:@"5"]);
-    CHECK([settings playerValue:@"ShowElapsedTime" fallback:-1] == 0);
+    CHECK([settings playerValue:@"ShowElapsedTime" fallback:-1] == 1);
     CHECK([settings playerValue:@"PlayMode" fallback:-1] == 4);
-    CHECK(![settings valuesInSection:@"Playback"].count);
+    CHECK(([[saved valuesInSection:@"Playback"] isEqual:@{
+      @"AutoPlay":@"1", @"ContinuePlay":@"1", @"StopWhenFail":@"1",
+      @"TracksInterval":@"10",
+      @"Speed":@"2", @"SpeedCustom":@"1.35",
+      @"ReplayGainMode":@"1", @"ReplayGainPreamp":@"0"
+    }]));
     CHECK(![settings valuesInSection:@"Lyric"].count);
     CHECK([settings playerValue:@"AutoSwitchList" fallback:-1] == 1);
     NSString *external = skins.selectedName;
-    [segments selectTabViewItemAtIndex:0];
     CHECK([skins selectSkin:@""] && ![skins.playlistView.listColors[@"Color_Hilight"] isEqual:highlight.color]);
     [window update];
-    [segments selectTabViewItemAtIndex:1];
+    CHECK(!colorPanel.visible && skins.playlistView.rowHeightMultiplier == 1.);
     NSColorWell *current = find(view, @"Color_Hilight");
     CHECK(current && current != highlight && [current.color isEqual:skins.playlistView.listColors[@"Color_Hilight"]]);
     CHECK([skins selectSkin:external] && [skins.playlistView.listColors isEqual:expectedColors]);
+    CHECK(skins.playlistView.rowHeightMultiplier == 1.5);
     CHECK(skins.playlistView.listFont.pointSize == 15 && [skins.playlistView.listFont.familyName isEqual:@"Helvetica Neue"]);
     [controller selectPage:5];
     CHECK(!((NSButton *)find(view, @"TitleNumber")).state);
+    ignore = find(view, @"IgnoreBadFiles");
+    CHECK(ignore.state);
+    [ignore performClick:nil];
+    CHECK([[settings valuesInSection:@"PlayList"][@"IgnoreBadFiles"] isEqual:@"0"]);
     CHECK(!((NSButton *)find(view, @"EnableDragDrop")).state);
+    clickTab(find(view, @"Color_Number"), .5, .5);
+    CHECK(colorPanel.visible);
     [controller selectPage:13];
+    CHECK(!colorPanel.visible);
+    escapeKey(window);
+    CHECK(window.visible);
     CHECK(!(controller.window.styleMask & NSWindowStyleMaskTitled));
     CHECK(!(controller.window.styleMask & NSWindowStyleMaskMiniaturizable));
     NSButton *close = find(view, @"titleClose");
@@ -400,7 +621,7 @@ int main(int argc, char **argv) {
     NSPoint center = [close convertPoint:NSMakePoint(NSMidX(close.bounds), NSMidY(close.bounds)) toView:view.superview];
     CHECK([view hitTest:center] == close && act(close));
     CHECK(controller.window.contentView == view);
-    SettingsWindow *again = [[SettingsWindow alloc] initWithSettings:settings data:data portable:YES];
+    SettingsWindow *again = [[SettingsWindow alloc] initWithSettings:settings data:data];
     CHECK(again.page == 13);
     SkinController *restored = [[SkinController alloc] initWithData:data
       resources:[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES] settings:saved
@@ -413,11 +634,27 @@ int main(int argc, char **argv) {
     again.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     [again selectPage:1];
     CHECK(render(again.window.contentView, @"深色"));
-    [((NSTabView *)find(again.window.contentView, @"subpages")) selectTabViewItemAtIndex:1];
-    CHECK(render(again.window.contentView, @"深色窗口"));
+    CHECK([find(again.window.contentView, @"SnapDistance") integerValue] == 7);
+    CHECK([find(again.window.contentView, @"TitleSlideInterval") integerValue] == 1);
+    [again selectPage:2];
+    CHECK(render(again.window.contentView, @"深色播放"));
     [again selectPage:3];
     CHECK(render(again.window.contentView, @"深色快捷键"));
+    [again selectPage:5];
+    CHECK(render(again.window.contentView, @"深色播放列表"));
     [again.window close];
+    NSString *component = [@"目录" stringByPaddingToLength:70 withString:@"abc" startingAtIndex:0];
+    NSURL *nested = [[data URLByAppendingPathComponent:component] URLByAppendingPathComponent:component];
+    SettingsWindow *longPath = [[SettingsWindow alloc] initWithSettings:settings data:nested];
+    [longPath selectPage:1];
+    NSView *content = longPath.window.contentView;
+    NSTextField *wrapped = find(content, @"DataPath");
+    NSButton *folder = find(content, @"RevealDataFolder");
+    CHECK([wrapped.stringValue isEqual:nested.path] && !wrapped.editable && wrapped.selectable);
+    CHECK(NSHeight(wrapped.frame) > 40 && NSMaxY(wrapped.frame) <= NSHeight(wrapped.superview.bounds));
+    CHECK(NSMaxX(wrapped.frame) < NSMinX(folder.frame) && NSMaxX(folder.frame) <= NSWidth(folder.superview.bounds));
+    CHECK(render(content, @"长数据目录"));
+    [longPath.window close];
     [skins.window close];
     fs::remove_all(root);
   }

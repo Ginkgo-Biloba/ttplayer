@@ -2,6 +2,7 @@
 #import "PlayerDelegate.h"
 #import "AppearanceSettings.h"
 #import "SkinController.h"
+#import "Playback.h"
 #import "SettingsWindow.h"
 #import "SkinPanel.h"
 #import "StatusControls.h"
@@ -114,6 +115,7 @@ static std::filesystem::path userDirectory(NSSearchPathDirectory directory) {
   [self createMenu];
   if (_skins) {
     [_skins show];
+    [_skins.playback restoreStartupPlayback];
     if ([[_settings valuesInSection:@"General"][@"StartupMinimize"] boolValue])
       [_skins.window miniaturize:nil];
   } else {
@@ -126,7 +128,7 @@ static std::filesystem::path userDirectory(NSSearchPathDirectory directory) {
   _dataURL = [NSURL fileURLWithFileSystemRepresentation:paths.data.c_str()
                                            isDirectory:YES relativeToURL:nil];
   _settings = [[AppearanceSettings alloc] initWithDirectory:_dataURL];
-  _preferences = [[SettingsWindow alloc] initWithSettings:_settings data:_dataURL portable:paths.portable];
+  _preferences = [[SettingsWindow alloc] initWithSettings:_settings data:_dataURL];
   _window = _preferences.window;
 }
 

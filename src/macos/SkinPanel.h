@@ -14,7 +14,7 @@
 @interface SkinPanel : NSView
 + (NSDictionary<NSString *, SkinPanel *> *)panelsWithPackage:(NSURL *)url;
 @property(nonatomic, weak) id<SkinPanelDelegate> delegate;
-@property(nonatomic, readonly) NSString *author;
+@property(nonatomic, readonly) NSString *skinName, *author, *homepage, *email;
 @property(nonatomic, readonly) NSPoint offset;
 @property(nonatomic, readonly) NSRect listBounds;
 @property(nonatomic, readonly) NSRect lyricBounds;

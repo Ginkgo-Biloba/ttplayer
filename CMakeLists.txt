@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 project(TTPlayer VERSION 0.1.0 LANGUAGES C CXX OBJCXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -70,6 +71,21 @@ if(BUILD_TESTING)
   add_dependencies(playback_test TTPlayer)
   add_test(NAME playback COMMAND playback_test "${CMAKE_SOURCE_DIR}/workdir"
     "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Frameworks")
+
+  add_executable(audio_core_test tests/audio_core.cpp)
+  target_link_libraries(audio_core_test PRIVATE player_audio)
+  add_dependencies(audio_core_test TTPlayer)
+  add_test(NAME audio_core COMMAND audio_core_test "${CMAKE_SOURCE_DIR}/workdir")
+
+  add_executable(equalizer_test tests/equalizer.mm)
+  target_link_libraries(equalizer_test PRIVATE player_ui)
+  add_dependencies(equalizer_test TTPlayer)
+  add_test(NAME equalizer COMMAND equalizer_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources")
+
+  add_executable(continuation_test tests/continuation.mm)
+  target_link_libraries(continuation_test PRIVATE player_ui)
+  add_test(NAME continuation COMMAND continuation_test "${CMAKE_SOURCE_DIR}/workdir")
 
   add_executable(playlist_test tests/playlist.cpp)
   target_link_libraries(playlist_test PRIVATE player_audio)

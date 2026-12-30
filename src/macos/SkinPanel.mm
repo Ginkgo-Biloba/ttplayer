@@ -367,6 +367,11 @@ static NSCursor *resizeCursor(unsigned edges) {
   pugi::xml_document doc;
   if (!xml || !doc.load_string(xml.UTF8String)) return nil;
   auto root = doc.child("skin");
+  NSString *name = @(root.attribute("name").value());
+  NSString *author = @(root.attribute("author").value());
+  NSString *homepage = @(root.attribute("url").value());
+  NSString *email = @(root.attribute("email").value());
+  if ([email.lowercaseString hasPrefix:@"mailto:"]) email = [email substringFromIndex:7];
   unsigned key = 0xff00ff;
   sscanf(root.attribute("transparent_color").value(), "#%6x", &key);
   NSMutableDictionary *result = [NSMutableDictionary new];
@@ -388,7 +393,10 @@ static NSCursor *resizeCursor(unsigned edges) {
       size.height = MAX(size.height, layout.size.height);
     }
     SkinPanel *panel = [[self alloc] initWithFrame:{NSZeroPoint, size}];
-    panel->_author = @(root.attribute("author").value());
+    panel->_skinName = name;
+    panel->_author = author;
+    panel->_homepage = homepage;
+    panel->_email = email;
     panel->_background = background;
     panel->_resizable = stretchable && ([role isEqual:@"playlist"] || [role isEqual:@"lyric"]);
     if (panel->_resizable)
@@ -546,7 +554,7 @@ static NSCursor *resizeCursor(unsigned edges) {
       }
       if (bands) rect.origin.x += NSWidth(rect) + window.attribute("eq_interval").as_int();
       item.disabled = [@[@"play", @"stop", @"prev", @"next", @"progress", @"open",
-        @"enabled", @"profile", @"reset", @"desklrc"] containsObject:control] ||
+        @"desklrc"] containsObject:control] ||
         (item.slider && name != "volume");
       [_order removeObject:control];
       [_order addObject:control];

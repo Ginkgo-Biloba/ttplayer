@@ -10,9 +10,12 @@
 @end
 @interface SettingsCheck : NSButton
 @end
+@interface SettingsStepper : NSStepper
+@end
 @interface SettingsPopup : NSPopUpButton
 @end
 @interface SettingsColor : NSColorWell
+@property(nonatomic, copy) NSString *caption;
 @end
 @interface SettingsModes : NSSegmentedControl
 @end

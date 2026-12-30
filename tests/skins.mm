@@ -33,6 +33,8 @@
 // 不激活应用或抢占用户的键盘焦点。
 @interface PlaylistView (DrawingTest)
 - (NSInteger)capacity;
+- (void)trashConfirmedPaths:(NSArray<NSString *> *)paths;
+- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)p userData:(void *)data;
 - (NSRect)dividerRect;
 - (NSRect)dividerHitRect;
 - (void)draw:(NSString *)text in:(NSRect)rect color:(NSColor *)color right:(BOOL)right;
@@ -432,6 +434,29 @@ int main(int argc, char **argv) {
     auto z = [](NSWindow *window) {
       return [[NSWindow windowNumbersWithOptions:0] indexOfObject:@(window.windowNumber)];
     };
+    // 模拟从另一应用点入，AppKit 先把被点击的窗口移到遮挡窗前。
+    auto activate = [&](NSWindow *target) {
+      [cover orderFront:nil];
+      [target orderFront:nil];
+      [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+    };
+    NSArray *group = @[host, [controller windowForRole:@"playlist"], lyricPanel.window,
+                       [controller windowForRole:@"equalizer"], optionsWindow];
+    for (NSWindow *target in group) {
+      activate(target);
+      for (NSWindow *other in group) {
+        CHECK(z(other) < z(cover));
+        if (other != target) CHECK(z(target) < z(other));
+      }
+    }
+    click(lyricPanel, pinPoint);
+    activate(lyricPanel.window);
+    CHECK(lyricPanel.window.level == NSFloatingWindowLevel && host.level == NSNormalWindowLevel);
+    CHECK(z(host) < z(cover) && z(optionsWindow) < z(cover));
+    click(lyricPanel, pinPoint);
+    [cover orderFront:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification
+                                                     object:[controller windowForRole:@"playlist"]];
     CHECK(z(cover) < z(host) && z(host) != NSNotFound);
     click(main, {120, 10});
     CHECK(z(host) < z(optionsWindow) && z(optionsWindow) < z(cover));
@@ -440,6 +465,11 @@ int main(int argc, char **argv) {
       CHECK(z(host) < z(child) && z(child) < z(cover) && !child.parentWindow);
     }
     [optionsWindow orderOut:nil];
+    click(main, hitPoint(main, @"equalizer"));
+    activate([controller windowForRole:@"playlist"]);
+    CHECK(!optionsWindow.visible && ![controller windowForRole:@"equalizer"].visible);
+    CHECK(z(host) < z(cover) && z(lyricPanel.window) < z(cover));
+    click(main, hitPoint(main, @"equalizer"));
     [cover orderFront:nil];
     click(main, {120, 10});
     CHECK(!optionsWindow.visible && z([controller windowForRole:@"playlist"]) < z(cover));
@@ -450,12 +480,15 @@ int main(int argc, char **argv) {
     SkinPanel *miniPanel = (SkinPanel *)host.contentView;
     click(miniPanel, hitPoint(miniPanel, @"lyric"));
     CHECK(shown() == 1);
+    cover.level = NSFloatingWindowLevel;
     [cover orderFront:nil];
     [miniPanel.delegate panelMouseDown:miniPanel];
     CHECK(shown() == 1 && z([controller windowForRole:@"lyric"]) < z(cover));
+    NSWindow *miniLyric = [controller windowForRole:@"lyric"];
+    activate(miniLyric);
+    CHECK(z(miniLyric) < z(host) && z(host) < z(cover) && shown() == 1 && !optionsWindow.visible);
     [cover orderOut:nil];
     // 主窗带来的置顶不等于独立钉住。只有后者在最小化时保留迷你歌词。
-    NSWindow *miniLyric = [controller windowForRole:@"lyric"];
     auto minimize = [&] {
       [host.delegate windowWillMiniaturize:
         [NSNotification notificationWithName:NSWindowWillMiniaturizeNotification object:host]];
@@ -616,6 +649,25 @@ int main(int argc, char **argv) {
     };
     NSButton *prev = button(@"prev"), *toggle = button(@"toggle"), *next = button(@"next");
     CHECK(prev.image.symbolConfiguration && next.image.symbolConfiguration && toggle.image.symbolConfiguration && !toggle.enabled);
+    if (getenv("TT_TEST_TRASH_COPY")) {
+      auto original = fs::path(argv[1]).parent_path().parent_path() / "audio.m4a";
+      auto copy = root / ("TTPlayer-废纸篓测试-" + root.filename().string() + ".m4a");
+      CHECK(fs::copy_file(original, copy) && !fs::equivalent(original, copy));
+      auto list = playback.library.active();
+      list.insert(0, playlist::collect({copy, copy}, false));
+      CHECK([playback saveList:list]);
+      PlaylistView *v = music.playlistView;
+      [v selectRange:NSMakeRange(0, 1)];
+      CHECK(![v canRunMenuCommand:32535]);
+      CHECK([settings saveValues:@{@"DisableDelFile":@0} inSection:@"PlayList"]);
+      [v refreshStyle];
+      CHECK([v canRunMenuCommand:32535]);
+      [v trashConfirmedPaths:@[@(copy.c_str())]];
+      CHECK(fs::exists(original) && !fs::exists(copy) && playback.library.active().rows.empty());
+      NSLog(@"已移到废纸篓的测试副本：%@", @(copy.c_str()));
+      CHECK([settings saveValues:@{@"DisableDelFile":@1} inSection:@"PlayList"]);
+      [v refreshStyle];
+    }
     CHECK([playback openFiles:tracks]);
     [buttons menuWillOpen:[NSMenu new]];
     SkinPanel *playerPanel = (SkinPanel *)music.window.contentView;
@@ -627,7 +679,11 @@ int main(int argc, char **argv) {
     CHECK(![playerPanel valueForKey:@"infoTimer"]);
     [playback update:playerPanel];
     CHECK(playback.infoItems.count == 3 && [playback.infoItems.lastObject isEqual:@"长度：0:02"]);
-    CHECK([playback.infoItems[1] hasPrefix:@"格式：PCM"]);
+    CHECK([playback.infoItems[1] hasPrefix:@"格式：PCM"] && [playback.infoItems[1] hasSuffix:@"单声道"]);
+    auto tips = music.playlistView;
+    NSString *tip = [tips view:tips stringForToolTip:0 point:{120, 3} userData:nullptr];
+    CHECK([tip containsString:@"单声道"] && [tip containsString:@"0:02"] && [tip containsString:@(first.c_str())]);
+    CHECK(![tips view:tips stringForToolTip:0 point:NSMakePoint(3, 3) userData:nullptr]);
     CHECK(!prev.enabled && next.enabled && toggle.image.symbolConfiguration && [toggle.toolTip isEqual:@"暂停"]);
     CHECK(render(buttons, @"菜单栏控制"));
     [toggle performClick:nil];
@@ -647,7 +703,7 @@ int main(int argc, char **argv) {
     NSRect track = [main frameForControl:@"progress"];
     click(main, {NSMidX(track), NSMidY(track)});
     click(main, hitPoint(main, @"led"));
-    CHECK(!playback.elapsed);
+    CHECK(!playback.elapsed && [settings playerValue:@"ShowElapsedTime" fallback:-1] == 0);
     CHECK(render(main, @"暂停与定位"));
     click(main, hitPoint(main, @"play"));
     CHECK([playback canPerform:@"pause"]);
@@ -853,7 +909,20 @@ int main(int argc, char **argv) {
     click(probe, {4, 2});
     CHECK(solidRow(0));
     CHECK([probe.colors[catalogue] isEqual:selected] && ![probe.colors[@"1."] isEqual:selected]);
-    click(probe, {4, 35});
+    CGFloat base = NSHeight(probe.numbers[@"1."].rectValue);
+    std::ofstream(colors) << R"(<ttplayer><PlayList RowHeightMultiplier="2.0" Color_Hilight="#00ff00"
+      Color_SelText="#ff0000" Color_Select="#ff00ff" Color_Duration="#0000ff"/></ttplayer>)";
+    [probe refreshStyle];
+    click(probe, {124, base + 2});
+    snapshot(probe);
+    CHECK(NSMinY(probe.numbers[@"2."].rectValue) == 2 * base);
+    CHECK(render(probe, @"列表双倍行高"));
+    CHECK(probe.capacity == floor(NSHeight(probe.bounds) / (2 * base)));
+    CHECK([probe.colors[@"1."] isEqual:selected] && [probe.colors[@"2."] isEqual:highlight]);
+    click(probe, {4, base + 2});
+    snapshot(probe);
+    CHECK([probe.colors[catalogue] isEqual:selected]);
+    click(probe, {4, 2 * base + 3});
     snapshot(probe);
     CHECK([probe.colors[catalogue] isEqual:highlight] && [playback marked:1]);
     [playback perform:@"play"];
@@ -994,6 +1063,8 @@ int main(int argc, char **argv) {
     click(view(), {120, 3});
     CHECK(!editor() && playback.library.active().name == "后台测试");
     [catalogueWindow orderOut:nil];
+    CHECK([settings saveValues:@{@"ReadInfoMode":@1} inSection:@"PlayList"]);
+    [playback reloadListOptions];
     NSArray *bulk = @[tracks[0], tracks[1], tracks[0], tracks[1], tracks[0], tracks[1]];
     CHECK([playback openFiles:bulk]);
     CHECK([playback openFiles:@[tracks[0]]]);
@@ -1009,7 +1080,8 @@ int main(int argc, char **argv) {
       NSURL *samples = [NSURL fileURLWithPath:samplePath isDirectory:YES];
       CHECK([view() drop:@[samples] point:NSMakePoint(128, 1)]);
       limit = [NSDate dateWithTimeIntervalSinceNow:4];
-      while (!playback.library.active().rows.front().duration && limit.timeIntervalSinceNow > 0)
+      while (std::any_of(playback.library.active().rows.begin(), playback.library.active().rows.end(),
+                         [](const auto &t) { return !t.duration; }) && limit.timeIntervalSinceNow > 0)
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
       const auto &rows = playback.library.active().rows;
       CHECK(rows.size() == 6);
@@ -1028,7 +1100,8 @@ int main(int argc, char **argv) {
         CHECK([music selectSkin:@"TT601 for 5.0.1.skn"]);
         CHECK(render((SkinPanel *)music.window.contentView, @"TT601主面板"));
         SkinPanel *panel = playlistPanel();
-        TestPlaylist *list = testList(root / "Skin/TT601 for 5.0.1.skn.xml");
+        auto skinFile = root / "Skin/TT601 for 5.0.1.skn.xml";
+        TestPlaylist *list = testList(skinFile);
         CHECK([playback marked:sample] && render(panel, @"TT601播放高亮"));
         list.focused = YES;
         click(list, {122, 35});
@@ -1077,6 +1150,13 @@ int main(int argc, char **argv) {
         CHECK(render(panel, @"TT601列表100"));
         NSRect two = list.numbers[@"99."].rectValue, three = list.numbers[@"100."].rectValue;
         CHECK(NSWidth(two) > 0 && NSWidth(two) == NSWidth(three) && NSMaxX(two) == NSMaxX(three));
+        auto style = [[AppearanceSettings alloc] initWithFile:[NSURL fileURLWithPath:@(skinFile.c_str())]];
+        CHECK([style saveValues:@{@"RowHeightMultiplier":@"1.2"} inSection:@"PlayList"]);
+        [list refreshStyle];
+        CHECK(render(panel, @"TT601行高1.2"));
+        CHECK(NSHeight(list.numbers[@"100."].rectValue) == round(NSHeight(three) * 1.2));
+        CHECK([style saveValues:@{@"RowHeightMultiplier":@"1.0"} inSection:@"PlayList"]);
+        [list refreshStyle];
         [panel.window setFrame:original display:NO];
         for (int i = 0; i < 10; ++i)
           CHECK(([playback createList:[NSString stringWithFormat:@"滚动测试 %d", i]]));
@@ -1094,6 +1174,34 @@ int main(int argc, char **argv) {
         sendMouse(NSEventTypeLeftMouseUp, {gripX, NSHeight(list.bounds)});
         CHECK([[list valueForKey:@"listTop"] integerValue] == NSInteger(playback.library.lists().size()) - list.capacity);
         CHECK(playback.library.index() == 0);
+        auto cleanup = playback.library.active();
+        auto duplicate = cleanup.rows.front();
+        duplicate.id = cleanup.next++;
+        cleanup.rows.push_back(duplicate);
+        CHECK([playback saveList:cleanup]);
+        const auto withDuplicate = playback.library.active().rows.size();
+        [list runMenuCommand:32533];
+        CHECK(playback.library.active().rows.size() + 1 == withDuplicate);
+        cleanup = playback.library.active();
+        auto missing = cleanup.rows.front();
+        missing.id = cleanup.next++;
+        missing.path = root / "不存在的音频.mp3";
+        cleanup.rows.push_back(missing);
+        CHECK([playback saveList:cleanup]);
+        const auto withMissing = playback.library.active().rows.size();
+        [list runMenuCommand:32534];
+        CHECK(playback.library.active().rows.size() + 1 == withMissing);
+      auto beforeSort = playback.library.active();
+      CHECK(beforeSort.rows.size() >= 2);
+      auto sortable = beforeSort;
+      sortable.rows[0].title = "a-sort-test";
+      sortable.rows[1].title = "z-sort-test";
+      CHECK([playback saveList:sortable]);
+      [list runMenuCommand:32541];
+      CHECK(playback.library.active().rows[0].title == "a-sort-test");
+      [list runMenuCommand:32541];
+      CHECK(playback.library.active().rows[0].title == "z-sort-test");
+      CHECK([playback saveList:beforeSort]);
         [listWindow orderOut:nil];
       }
       [playback perform:@"stop"];

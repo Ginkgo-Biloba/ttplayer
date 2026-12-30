@@ -3,10 +3,11 @@
 namespace playlist { struct Track; }
 @class Playback, SkinPanel;
 
-@interface PlaylistView : NSView
+@interface PlaylistView : NSView <NSTextInputClient>
 - (instancetype)initWithPanel:(SkinPanel *)panel playback:(Playback *)playback
                        layout:(NSURL *)layout;
 @property(nonatomic, readonly) NSFont *listFont;
+@property(nonatomic, readonly) CGFloat rowHeightMultiplier;
 @property(nonatomic, readonly) NSDictionary<NSString *, NSColor *> *listColors;
 - (void)refreshStyle;
 - (NSMenu *)commands;

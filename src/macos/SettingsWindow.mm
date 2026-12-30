@@ -5,7 +5,9 @@
 #import "PlaylistView.h"
 #import "SkinController.h"
 #import "SkinPanel.h"
+#import <CoreAudio/CoreAudio.h>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 constexpr CGFloat width = 646, height = 474, sidebar = 128, titleHeight = 28;
@@ -75,6 +77,135 @@ NSString *hex(NSColor *color) {
   NSColor *rgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
   return [NSString stringWithFormat:@"#%02lX%02lX%02lX", lround(rgb.redComponent * 255),
       lround(rgb.greenComponent * 255), lround(rgb.blueComponent * 255)];
+}
+
+AudioDeviceID defaultOutputDevice() {
+  AudioDeviceID device = kAudioObjectUnknown;
+  UInt32 size = sizeof(device);
+  const AudioObjectPropertyAddress defaultOutput = {
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain
+  };
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultOutput, 0, nullptr,
+                                &size, &device) != noErr)
+    return kAudioObjectUnknown;
+  return device;
+}
+
+AudioDeviceID coreAudioDeviceForBassIndex(DWORD index) {
+  if (index == 0)
+    return defaultOutputDevice();
+  BASS_DEVICEINFO info{};
+  if (!BASS_GetDeviceInfo(index, &info) || !info.driver)
+    return kAudioObjectUnknown;
+  CFStringRef wanted = CFStringCreateWithCString(nullptr, info.driver, kCFStringEncodingUTF8);
+  if (!wanted)
+    return kAudioObjectUnknown;
+  const AudioObjectPropertyAddress devices = {
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain
+  };
+  UInt32 size = 0;
+  AudioDeviceID result = kAudioObjectUnknown;
+  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices, 0, nullptr, &size) == noErr && size) {
+    NSMutableData *data = [NSMutableData dataWithLength:size];
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devices, 0, nullptr, &size,
+                                   data.mutableBytes) == noErr) {
+      auto *list = static_cast<AudioDeviceID *>(data.mutableBytes);
+      NSUInteger count = size / sizeof(AudioDeviceID);
+      for (NSUInteger i = 0; i < count; ++i) {
+        CFStringRef uid = nullptr;
+        UInt32 uidSize = sizeof(uid);
+        const AudioObjectPropertyAddress uidAddress = {
+          kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
+          kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(list[i], &uidAddress, 0, nullptr, &uidSize, &uid) == noErr && uid) {
+          BOOL matches = CFEqual(uid, wanted);
+          CFRelease(uid);
+          if (matches) {
+            result = list[i];
+            break;
+          }
+        }
+      }
+    }
+  }
+  CFRelease(wanted);
+  return result;
+}
+
+NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
+  if (device == kAudioObjectUnknown)
+    return @[
+      @[@"设备名称", @"所选输出设备不可用"],
+      @[@"设备 UID", @"—"],
+      @[@"标称采样率", @"—"],
+      @[@"输出声道", @"—"],
+      @[@"缓冲帧数", @"—"],
+      @[@"设备状态", @"不可用"]
+    ];
+  UInt32 size = 0;
+  CFStringRef cfName = nullptr;
+  size = sizeof(cfName);
+  const AudioObjectPropertyAddress name = {
+    kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain
+  };
+  NSString *deviceName = @"未命名设备";
+  if (AudioObjectGetPropertyData(device, &name, 0, nullptr, &size, &cfName) == noErr && cfName) {
+    deviceName = [(__bridge NSString *)cfName copy];
+    CFRelease(cfName);
+  }
+  Float64 rate = 0;
+  size = sizeof(rate);
+  const AudioObjectPropertyAddress nominalRate = {
+    kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain
+  };
+  if (AudioObjectGetPropertyData(device, &nominalRate, 0, nullptr, &size, &rate) != noErr)
+    rate = 0;
+  UInt32 channels = 0;
+  size = 0;
+  const AudioObjectPropertyAddress streams = {
+    kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeOutput,
+    kAudioObjectPropertyElementMain
+  };
+  if (AudioObjectGetPropertyDataSize(device, &streams, 0, nullptr, &size) == noErr && size) {
+    NSMutableData *data = [NSMutableData dataWithLength:size];
+    if (AudioObjectGetPropertyData(device, &streams, 0, nullptr, &size, data.mutableBytes) == noErr) {
+      auto *list = static_cast<AudioBufferList *>(data.mutableBytes);
+      for (UInt32 index = 0; index < list->mNumberBuffers; ++index)
+        channels += list->mBuffers[index].mNumberChannels;
+    }
+  }
+  UInt32 frames = 0;
+  size = sizeof(frames);
+  const AudioObjectPropertyAddress buffer = {
+    kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyScopeOutput,
+    kAudioObjectPropertyElementMain
+  };
+  if (AudioObjectGetPropertyData(device, &buffer, 0, nullptr, &size, &frames) != noErr)
+    frames = 0;
+  CFStringRef cfUid = nullptr;
+  size = sizeof(cfUid);
+  const AudioObjectPropertyAddress uid = {
+    kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain
+  };
+  NSString *deviceUid = @"—";
+  if (AudioObjectGetPropertyData(device, &uid, 0, nullptr, &size, &cfUid) == noErr && cfUid) {
+    deviceUid = [(__bridge NSString *)cfUid copy];
+    CFRelease(cfUid);
+  }
+  return @[
+    @[@"设备名称", deviceName],
+    @[@"设备 UID", deviceUid],
+    @[@"标称采样率", rate > 0 ? [NSString stringWithFormat:@"%.0f Hz", rate] : @"—"],
+    @[@"输出声道", channels ? [NSString stringWithFormat:@"%u", unsigned(channels)] : @"—"],
+    @[@"缓冲帧数", frames ? [NSString stringWithFormat:@"%u", unsigned(frames)] : @"—"],
+    @[@"设备状态", @"可用"]
+  ];
 }
 }
 
@@ -207,10 +338,108 @@ NSString *hex(NSColor *color) {
 }
 @end
 
+// 每个数字框独立管理步进、范围和上次保存值，避免同一页的吸附间距与轮换间隔互相影响。
+@interface SettingsNumberField : NSTextField <NSTextFieldDelegate>
+@property(nonatomic, strong) NSStepper *stepper;
+@property(nonatomic) double savedValue;
+@end
+
+@implementation SettingsNumberField {
+  CGFloat _wheel;
+}
+
+- (NSInteger)decimalPlaces {
+  double step = _stepper.increment;
+  NSInteger places = 0;
+  while (places < 4 && std::abs(step - std::round(step)) > 1e-9) {
+    step *= 10;
+    ++places;
+  }
+  return places;
+}
+
+- (instancetype)initWithKey:(NSString *)key value:(double)value min:(double)low max:(double)high
+                  increment:(double)increment label:(NSString *)label {
+  if (!(self = [super initWithFrame:NSMakeRect(0, 0, 44, 22)])) return nil;
+  self.identifier = key;
+  self.bezeled = NO;
+  self.bordered = YES;
+  self.focusRingType = NSFocusRingTypeNone;
+  self.alignment = NSTextAlignmentCenter;
+  self.usesSingleLineMode = YES;
+  self.cell.sendsActionOnEndEditing = YES;
+  self.delegate = self;
+  self.accessibilityLabel = label;
+  _stepper = [SettingsStepper new];
+  _stepper.identifier = [key stringByAppendingString:@"Step"];
+  _stepper.accessibilityLabel = label;
+  _stepper.minValue = low;
+  _stepper.maxValue = high;
+  _stepper.valueWraps = NO;
+  _stepper.increment = increment;
+  _stepper.target = self;
+  _stepper.action = @selector(step:);
+  _savedValue = std::clamp(value, low, high);
+  [self displayValue:_savedValue];
+  return self;
+}
+
+- (void)displayValue:(double)value {
+  _stepper.doubleValue = value;
+  self.stringValue = [NSString stringWithFormat:@"%.*f", int(self.decimalPlaces), value];
+}
+
+- (double)validatedValue {
+  NSString *text = [self.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  NSScanner *scanner = [NSScanner scannerWithString:text];
+  double value;
+  if (_stepper.increment < 1) {
+    if (![scanner scanDouble:&value] || !std::isfinite(value)) return _savedValue;
+    const double factor = std::pow(10., self.decimalPlaces);
+    value = round(value * factor) / factor;
+  } else {
+    NSInteger integer;
+    if (![scanner scanInteger:&integer]) return _savedValue;
+    value = integer;
+  }
+  return scanner.isAtEnd ? std::clamp(value, _stepper.minValue, _stepper.maxValue) : _savedValue;
+}
+
+- (void)step:(NSStepper *)sender {
+  [self displayValue:sender.doubleValue];
+  [self sendAction:self.action to:self.target];
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+  _stepper.doubleValue = self.validatedValue;
+}
+
+- (void)adjust:(NSInteger)steps {
+  _stepper.doubleValue = std::clamp(self.validatedValue + steps * _stepper.increment,
+                                    _stepper.minValue, _stepper.maxValue);
+  [self step:_stepper];
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+  if (!self.enabled) return [super scrollWheel:event];
+  if (event.momentumPhase != NSEventPhaseNone) return;
+  if (event.phase == NSEventPhaseBegan) _wheel = 0;
+  _wheel += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 20. : event.scrollingDeltaY;
+  NSInteger steps = trunc(_wheel);
+  _wheel -= steps;
+  if (steps) [self adjust:steps];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+  if (command != @selector(moveUp:) && command != @selector(moveDown:)) return NO;
+  [self adjust:command == @selector(moveUp:) ? 1 : -1];
+  return YES;
+}
+@end
+
 @implementation SettingsWindow {
   AppearanceSettings *_settings;
   NSURL *_data;
-  BOOL _portable;
   NSMutableArray<SettingsTab *> *_tabs;
   NSTextField *_heading, *_status;
   NSScrollView *_scroll;
@@ -223,29 +452,34 @@ NSString *hex(NSColor *color) {
   SettingsCanvas *_group;
   CGFloat _margin, _used;
   BOOL _half;
-  NSButton *_snap, *_slide;
-  NSTextField *_alpha;
-  NSArray<NSButton *> *_windowChecks;
-  NSPopUpButton *_distance, *_interval, *_scale;
+  NSButton *_snap, *_slide, *_resume;
+  NSPopUpButton *_replayGainMode;
+  SettingsNumberField *_replayGainPreamp;
+  NSTextField *_tagTitle, *_defaultTitle;
+  SettingsNumberField *_distance, *_interval, *_rowHeight, *_speedCustom;
+  NSPopUpButton *_speedMenu;
+  NSPopUpButton *_deviceOutput, *_deviceChannels, *_deviceRate, *_deviceAlgorithm;
+  NSButton *_deviceNormalize;
+  SettingsNumberField *_deviceBuffer;
+  NSMutableArray<NSTextField *> *_deviceInfoValues;
+  NSMutableArray<SettingsColor *> *_listColors;
+  NSPopUpButton *_scale;
   CGFloat _y;
   NSInteger _subpage;
-  NSPopUpButton *_skinPicker, *_fontPicker, *_sizePicker;
+  NSPopUpButton *_skinPicker;
   NSImageView *_preview;
-  NSTextField *_author;
+  NSTextField *_skinFile, *_skinName, *_author, *_homepage, *_email;
   NSButton *_apply;
   NSString *_displayedSkin;
-  NSPopUpButton *_modePicker, *_clockPicker;
-  NSButton *_automatic, *_follow;
 }
 
-- (instancetype)initWithSettings:(AppearanceSettings *)settings data:(NSURL *)data portable:(BOOL)portable {
+- (instancetype)initWithSettings:(AppearanceSettings *)settings data:(NSURL *)data {
   NSWindow *window = [[SettingsFrame alloc] initWithContentRect:NSMakeRect(0, 0, width, height + titleHeight)
     styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskClosable
       backing:NSBackingStoreBuffered defer:NO];
   if (!(self = [super initWithWindow:window])) return nil;
   _settings = settings;
   _data = data;
-  _portable = portable;
   window.title = @"千千静听设置";
   window.releasedWhenClosed = NO;
   window.delegate = self;
@@ -320,16 +554,12 @@ NSString *hex(NSColor *color) {
   NSButton *close = button(@"关闭");
   close.target = self.window;
   close.action = @selector(performClose:);
-  close.keyEquivalent = @"\033";
   place(root, close, width - 86, height - 33, 76, 25);
 }
 
 - (void)setSkins:(SkinController *)skins {
-  _skins.windowOptionsChanged = nil;
   _skins = skins;
   skins.settingsWindow = self.window;
-  __weak SettingsWindow *weakSelf = self;
-  skins.windowOptionsChanged = ^{ [weakSelf syncWindowControls]; };
   [_scale selectItemWithTag:skins.skinScalePercent];
   if (_page == 2 || _page == 5 || _page == 12) [self reloadCategory];
 }
@@ -339,7 +569,7 @@ NSString *hex(NSColor *color) {
 }
 
 - (void)selectPage:(NSInteger)page {
-  [self finishAlphaEditing];
+  [self finishNumberEditing];
   SettingsTab *active = _tabs.firstObject;
   for (SettingsTab *tab in _tabs) if (tab.tag == page) active = tab;
   for (SettingsTab *tab in _tabs) {
@@ -359,8 +589,7 @@ NSString *hex(NSColor *color) {
   _pageButtons = nil;
   _subtabs = nil;
   [self clearPageControls];
-  NSArray *titles = @{@1:@[@"通用", @"窗口"], @2:@[@"播放行为", @"声音"],
-    @4:@[@"常规", @"频谱分析", @"示波显示"], @5:@[@"列表与标题", @"字体与颜色"],
+  NSArray *titles = @{@4:@[@"常规", @"频谱分析", @"示波显示"],
     @7:@[@"常规", @"窗口歌词", @"桌面歌词"], @13:@[@"布局", @"全屏歌词", @"梦幻星空"]}[@(_page)];
   NSRect frame = NSMakeRect(sidebar + inset, 36, width - sidebar - 2 * inset, height - 85);
   if (titles) {
@@ -410,7 +639,7 @@ NSString *hex(NSColor *color) {
 }
 
 - (void)changeTab:(NSButton *)tab {
-  [self finishAlphaEditing];
+  [self finishNumberEditing];
   if (tab.tag != _subpage) [_subtabs selectTabViewItemAtIndex:tab.tag];
 }
 
@@ -436,29 +665,25 @@ NSString *hex(NSColor *color) {
     [_settings saveValues:@{@"LastActivePage":@(_page)} inSection:@"Histroy"];
 }
 
-- (void)finishAlphaEditing {
-  if (_alpha.currentEditor) [self.window makeFirstResponder:nil];
+- (void)finishNumberEditing {
+  if (_distance.currentEditor || _interval.currentEditor || _rowHeight.currentEditor ||
+      _deviceBuffer.currentEditor ||
+      _replayGainPreamp.currentEditor ||
+      _tagTitle.currentEditor || _defaultTitle.currentEditor) [self.window makeFirstResponder:nil];
 }
 
-- (void)windowDidResignKey:(NSNotification *)note { [self finishAlphaEditing]; }
+- (void)windowDidResignKey:(NSNotification *)note { [self finishNumberEditing]; }
 
 - (void)windowWillClose:(NSNotification *)note {
-  [self finishAlphaEditing];
+  [self finishNumberEditing];
+  [self closeListPanels];
   [self rememberPage];
 }
 
 - (void)windowDidUpdate:(NSNotification *)note {
   if (!self.window.visible || !_skins) return;
-  // 设置窗口保持打开时，菜单和主面板也能修改这些值。
-  if ((_page == 5 || _page == 12) && ![_displayedSkin isEqual:_skins.selectedName]) {
+  if ((_page == 5 || _page == 12) && ![_displayedSkin isEqual:_skins.selectedName])
     [self reloadCategory];
-  } else if (_page == 2 && !_subpage) {
-    Playback *player = _skins.playback;
-    if (_modePicker.indexOfSelectedItem != player.mode) [_modePicker selectItemAtIndex:player.mode];
-    if (_automatic.state != player.autoSwitch) _automatic.state = player.autoSwitch;
-    if (_follow.state != player.playFollowCursor) _follow.state = player.playFollowCursor;
-    if (_clockPicker.indexOfSelectedItem != !player.elapsed) [_clockPicker selectItemAtIndex:!player.elapsed];
-  }
 }
 
 - (void)showError:(NSString *)text {
@@ -475,7 +700,7 @@ NSString *hex(NSColor *color) {
 }
 
 - (void)saveAll:(id)sender {
-  [self finishAlphaEditing];
+  [self finishNumberEditing];
   if (_skins && ![_skins saveSession]) {
     [self showError:_settings.warning ?: @"无法保存播放列表，请检查目录权限。"];
     return;
@@ -542,7 +767,8 @@ NSString *hex(NSColor *color) {
     [control setFrameSize:NSMakeSize(NSWidth(control.frame) + 6, 22)];
   }
   CGFloat w = NSWidth(control.frame), h = NSHeight(control.frame);
-  BOOL inlineLabel = control == _alpha || control == _scale || [control isKindOfClass:SettingsModes.class];
+  BOOL inlineLabel = control == _scale || control == _speedMenu || [control isKindOfClass:SettingsNumberField.class] ||
+                     [control isKindOfClass:SettingsModes.class];
   BOOL compact = (check && w < formWidth / 2 - 24) || [control isKindOfClass:NSColorWell.class] ||
                  inlineLabel;
   BOOL right = compact && _half;
@@ -554,7 +780,6 @@ NSString *hex(NSColor *color) {
   }
   CGFloat y = 10 + _used - rowHeight;
   CGFloat x = 10 + (right ? floor(formWidth / 2) : 0);
-  if (control == _scale) x = 280;
   CGFloat span = (compact ? floor(formWidth / 2) : formWidth) - 22;
   NSTextField *name = nil;
   if (!check) {
@@ -595,142 +820,259 @@ NSString *hex(NSColor *color) {
 }
 
 - (void)note:(NSString *)text {
-  NSTextField *hint = label(text, 12);
+  NSTextField *hint = [NSTextField wrappingLabelWithString:text];
+  hint.font = [NSFont systemFontOfSize:12];
   hint.textColor = NSColor.secondaryLabelColor;
   hint.toolTip = text;
-  place(_form, hint, _margin + 3, _y + 4, formWidth - 6, 20);
-  _y += 22;
+  hint.lineBreakMode = NSLineBreakByWordWrapping;
+  CGFloat width = formWidth - 6;
+  hint.preferredMaxLayoutWidth = width;
+  CGFloat height = ceil([hint.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
+  height = MAX(20, height);
+  place(_form, hint, _margin + 3, _y + 4, width, height);
+  _y += height + 4;
+}
+
+- (SettingsNumberField *)numberField:(NSString *)key value:(NSInteger)value min:(NSInteger)low max:(NSInteger)high
+                               title:(NSString *)title unit:(NSString *)unit after:(NSButton *)box action:(SEL)action {
+  NSString *name = [NSString stringWithFormat:@"%@（%@）", title, unit];
+  SettingsNumberField *field = [[SettingsNumberField alloc] initWithKey:key value:value min:low max:high
+                                                             increment:1 label:name];
+  field.toolTip = [NSString stringWithFormat:@"输入 %ld 至 %ld 的整数", low, high];
+  if (box) {
+    place(_group, field, NSMaxX(box.frame) + 2, NSMinY(box.frame), 44, 22);
+    field.target = self;
+    field.action = action;
+    field.enabled = box.state;
+  } else {
+    _half = NO;
+    [self row:title control:field action:action];
+  }
+  _half = NO;
+  field.accessibilityLabel = name;
+  NSStepper *stepper = field.stepper;
+  stepper.enabled = field.enabled;
+  place(_group, stepper, NSMaxX(field.frame), NSMinY(field.frame), 18, 22);
+  NSTextField *suffix = label(unit);
+  place(_group, suffix, NSMaxX(stepper.frame) + 5, NSMinY(field.frame) + 2, NSWidth(suffix.frame), 20);
+  return field;
 }
 
 - (void)general {
-  if (_subpage) {
-    [self group:@"吸附与外观"];
-    NSInteger snap = _settings.snapOption;
-    _snap = toggle((snap & 0x10000) != 0);
-    _snap.identifier = @"SnapEnabled";
-    [self row:@"窗口靠近时自动吸附" control:_snap action:@selector(changeSnap:)];
-    NSMutableArray *distances = [NSMutableArray new];
-    for (int i = 1; i <= 100; ++i) [distances addObject:@(i).stringValue];
-    _distance = choices(distances, (snap & 0xffff) - 1);
-    _distance.identifier = @"SnapDistance";
-    _distance.enabled = _snap.state;
-    [self row:@"吸附距离（逻辑点）" control:_distance action:@selector(changeSnap:)];
-    _alpha = [NSTextField textFieldWithString:@""];
-    _alpha.identifier = @"AlphaPercent";
-    _alpha.bezeled = NO;
-    _alpha.bordered = YES;
-    _alpha.focusRingType = NSFocusRingTypeNone;
-    _alpha.alignment = NSTextAlignmentCenter;
-    _alpha.usesSingleLineMode = YES;
-    _alpha.cell.sendsActionOnEndEditing = YES;
-    _alpha.toolTip = @"输入 0 至 90 的整数，0 表示不透明";
-    [_alpha setFrameSize:NSMakeSize(52, 22)];
-    [self row:@"窗口透明度（％）" control:_alpha action:@selector(changeAlpha:)];
-    NSArray *names = @[@"激活时不透明", @"主窗口", @"迷你窗口", @"歌词窗口", @"迷你歌词窗口"];
-    NSArray *keys = @[@"OpaqueWhenActive", @"TopMost", @"TopMost2", @"LyricTopMost", @"LyricTopMost2"];
-    NSMutableArray *checks = [NSMutableArray new];
-    for (NSUInteger i = 0; i < keys.count; ++i) {
-      if (i == 1) [self group:@"置顶"];
-      NSButton *box = toggle(NO);
-      box.identifier = keys[i];
-      [self row:names[i] control:box action:@selector(changeWindowCheck:)];
-      [checks addObject:box];
-    }
-    _windowChecks = checks;
-    [self syncWindowControls];
-    return;
-  }
   [self group:@"外观与启动"];
   NSSegmentedControl *appearance = [SettingsModes segmentedControlWithLabels:
-    @[@"跟随系统", @"浅色", @"深色"] trackingMode:NSSegmentSwitchTrackingSelectOne
+    @[@"系统", @"浅色", @"深色"] trackingMode:NSSegmentSwitchTrackingSelectOne
     target:self action:@selector(changeAppearance:)];
   appearance.identifier = @"MacAppearance";
   appearance.selectedSegment = _settings.mode;
-  for (NSInteger i = 0; i < 3; ++i) [appearance setWidth:64 forSegment:i];
-  [appearance setFrameSize:NSMakeSize(192, 22)];
-  [self row:@"系统主题" control:appearance action:@selector(changeAppearance:)];
-  _scale = [[SettingsPopup alloc] initWithFrame:NSMakeRect(0, 0, 116, 22) pullsDown:NO];
+  constexpr CGFloat segmentWidth = 56;
+  for (NSInteger i = 0; i < 3; ++i) [appearance setWidth:segmentWidth forSegment:i];
+  [appearance setFrameSize:NSMakeSize(3 * segmentWidth, 22)];
+  [self row:@"主题" control:appearance action:@selector(changeAppearance:)];
+  _scale = [[SettingsPopup alloc] initWithFrame:NSMakeRect(0, 0, 80, 22) pullsDown:NO];
   _scale.identifier = @"SkinScale";
   for (NSNumber *value in SkinController.skinScaleOptions) {
-    [_scale addItemWithTitle:[value.stringValue stringByAppendingString:@"％"]];
+    [_scale addItemWithTitle:[value.stringValue stringByAppendingString:@"%"]];
     _scale.lastItem.tag = value.integerValue;
   }
   [_scale selectItemWithTag:_skins ? _skins.skinScalePercent : 100];
   [self row:@"皮肤缩放" control:_scale action:@selector(changeScale:)];
+  // 首行的分段按钮和下拉框比复选框高，只在这两行之间多留一点空白。
+  _used += 4;
+  _y += 4;
   NSButton *minimize = toggle([[_settings valuesInSection:@"General"][@"StartupMinimize"] boolValue]);
   minimize.identifier = @"StartupMinimize";
   [self row:@"启动后最小化" control:minimize action:@selector(changeOption:)];
   NSButton *tray = toggle(_settings.trayIcon);
   tray.identifier = @"TrayIcon";
   [self row:@"在菜单栏显示播放器图标" control:tray action:@selector(changeOption:)];
+  NSInteger snap = _settings.snapOption;
+  _snap = toggle((snap & 0x10000) != 0);
+  _snap.identifier = @"SnapEnabled";
+  [self row:@"窗口靠近时自动吸附，吸附间距" control:_snap action:@selector(changeGeneralNumber:)];
+  _distance = [self numberField:@"SnapDistance" value:snap & 0xffff min:1 max:100
+                         title:@"吸附间距" unit:@"像素" after:_snap action:@selector(changeGeneralNumber:)];
+  _distance.toolTip = @"输入 1 至 100 的整数，按 macOS 逻辑像素计算";
   [self group:@"信息与提示"];
   NSInteger slide = _settings.titleSlideOption;
   _slide = toggle((slide & 0x10000) != 0);
   _slide.identifier = @"TitleSlideEnabled";
-  [self row:@"主面板自动切换歌曲信息" control:_slide action:@selector(changeSlide:)];
-  NSMutableArray *seconds = [NSMutableArray new];
-  for (int i = 1; i <= 100; ++i) [seconds addObject:@(i).stringValue];
-  _interval = choices(seconds, (slide & 0xffff) - 1);
-  _interval.identifier = @"TitleSlideInterval";
-  _interval.enabled = _slide.state;
-  [self row:@"切换间隔（秒）" control:_interval action:@selector(changeSlide:)];
+  [self row:@"主面板自动切换歌曲信息，间隔" control:_slide action:@selector(changeGeneralNumber:)];
+  _interval = [self numberField:@"TitleSlideInterval" value:slide & 0xffff min:1 max:100
+                         title:@"歌曲信息切换间隔" unit:@"秒" after:_slide action:@selector(changeGeneralNumber:)];
   [self pending:@"在工具提示中显示快捷键" on:YES];
   [self pending:@"显示菜单命令提示" on:YES];
   [self group:@"数据目录"];
-  [self row:_portable ? @"绿色版" : @"标准版" control:button(@"在访达中显示") action:@selector(openDataFolder:)];
-  [self note:_data.path];
-  NSTextField *path = (NSTextField *)_form.subviews.lastObject;
-  path.lineBreakMode = NSLineBreakByTruncatingMiddle;
+  NSButton *show = button(@"在访达中显示");
+  show.identifier = @"RevealDataFolder";
+  show.target = self;
+  show.action = @selector(openDataFolder:);
+  NSTextField *path = [NSTextField wrappingLabelWithString:_data.path];
+  path.identifier = @"DataPath";
   path.selectable = YES;
+  path.editable = NO;
+  path.lineBreakMode = NSLineBreakByWordWrapping;
+  CGFloat buttonX = formWidth - 12 - NSWidth(show.frame);
+  CGFloat pathWidth = buttonX - 20;
+  path.preferredMaxLayoutWidth = pathWidth;
+  CGFloat pathHeight = ceil([path.cell cellSizeForBounds:NSMakeRect(0, 0, pathWidth, CGFLOAT_MAX)].height);
+  _used = MAX(rowHeight, pathHeight + 4);
+  _y += _used;
+  [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  place(_group, path, 10, 10 + floor((_used - pathHeight) / 2), pathWidth, pathHeight);
+  place(_group, show, buttonX, 10 + floor((_used - NSHeight(show.frame)) / 2), NSWidth(show.frame), NSHeight(show.frame));
+}
+
+- (void)changePlayback:(NSControl *)sender {
+  if (sender == _speedMenu || sender == _speedCustom) {
+    double customSpeed = _speedCustom.validatedValue;
+    double speed = customSpeed;
+    if (sender == _speedCustom) [_speedCustom displayValue:customSpeed];
+    if (sender == _speedMenu) {
+      const NSInteger tag = _speedMenu.selectedTag;
+      NSArray<NSNumber *> *presets = @[@.5, @.8, @1., @1.2, @1.4, @1.5, @2.];
+      speed = tag > 0 && tag <= NSInteger(presets.count) ? presets[tag - 1].doubleValue : customSpeed;
+      _speedCustom.enabled = _speedCustom.stepper.enabled = tag == 0;
+    }
+    if (!(customSpeed >= .25 && customSpeed <= 4.) || !std::isfinite(customSpeed) ||
+        !(speed >= .25 && speed <= 4.) || !std::isfinite(speed)) {
+      [self reloadPage];
+      return;
+    }
+    if (![_settings saveValues:@{ @"Speed":@(speed), @"SpeedCustom":@(customSpeed) } inSection:@"Playback"]) {
+      [self reloadPage];
+      return;
+    }
+    [_skins.playback reloadPlaybackOptions];
+    [self status];
+    return;
+  }
+  NSInteger value = sender == _interval ? _interval.validatedValue : ((NSButton *)sender).state;
+  if (sender == _interval) {
+    _interval.integerValue = _interval.stepper.integerValue = value;
+    if (value == _interval.savedValue) return;
+  }
+  if (![_settings saveValues:@{sender.identifier:@(value)} inSection:@"Playback"]) {
+    [self reloadPage];
+    return;
+  }
+  if (sender == _interval) _interval.savedValue = value;
+  if ([sender.identifier isEqual:@"AutoPlay"]) _resume.enabled = value;
+  [_skins.playback reloadPlaybackOptions];
+  [self status];
+}
+
+- (void)changeReplayGain:(NSControl *)sender {
+  NSDictionary *values = [_settings valuesInSection:@"Playback"];
+  NSInteger oldMode = [values[@"ReplayGainMode"] integerValue];
+  NSInteger mode = oldMode;
+  if ([sender.identifier isEqual:@"ReplayGainEnabled"]) {
+    mode = ((NSButton *)sender).state ? (oldMode > 0 ? oldMode : 1) : 0;
+    _replayGainMode.enabled = mode > 0;
+    _replayGainPreamp.enabled = _replayGainPreamp.stepper.enabled = mode > 0;
+  } else if (sender == _replayGainMode) {
+    mode = _replayGainMode.indexOfSelectedItem + 1;
+    if (mode < 1 || mode > 2) mode = 1;
+  } else {
+    _replayGainPreamp.integerValue = _replayGainPreamp.stepper.integerValue =
+      _replayGainPreamp.validatedValue;
+  }
+  NSInteger preamp = sender == _replayGainPreamp ? _replayGainPreamp.validatedValue :
+    [values[@"ReplayGainPreamp"] integerValue];
+  NSDictionary *save = @{@"ReplayGainMode":@(mode), @"ReplayGainPreamp":@(preamp)};
+  if (![_settings saveValues:save inSection:@"Playback"]) {
+    [self reloadPage];
+    return;
+  }
+  if (sender == _replayGainPreamp)
+    _replayGainPreamp.savedValue = preamp;
+  [_skins.playback reloadPlaybackOptions];
+  [self status];
 }
 
 - (void)playbackPage {
-  if (_subpage) {
-    [self group:@"文件读取"];
-    [self pendingText:@"全文件缓冲（KB）" value:@"16"];
-    [self group:@"回放增益"];
-    [self pending:@"使用回放增益调节不同歌曲的音量" on:NO];
-    [self pending:@"自动扫描缺少增益信息的文件" on:NO];
-    [self pending:@"扫描时跳过已有增益信息的文件" on:NO];
-    [self pendingText:@"扫描线程数" value:@"2"];
-    [self group:@"均衡器"];
-    [self pending:@"启用十段均衡器" on:NO];
-    [self option:@"均衡器预设" values:@[@"平直", @"自定义"] index:0];
-    [self pendingText:@"前置放大（dB）" value:@"0"];
-    [self pendingText:@"左右声道平衡" value:@"0"];
-    [self pending:@"环绕音效" on:NO];
-    return;
-  }
-  [self group:@"启动与续播"];
-  [self pending:@"启动时自动播放" on:NO];
-  [self pending:@"继续上次的播放进度" on:NO];
-  [self group:@"播放顺序"];
+  NSDictionary *values = [_settings valuesInSection:@"Playback"];
   Playback *player = _skins.playback;
-  NSPopUpButton *mode = choices(@[@"单曲播放", @"单曲循环", @"顺序播放", @"循环播放", @"随机播放"],
-    player ? player.mode : 2);
-  _modePicker = mode;
-  mode.identifier = @"PlayMode";
-  [self row:@"播放模式" control:mode action:player ? @selector(changeOption:) : nullptr];
-  NSButton *automatic = toggle(player.autoSwitch);
-  _automatic = automatic;
-  automatic.identifier = @"AutoSwitchList";
-  [self row:@"自动切换列表" control:automatic action:player ? @selector(changeOption:) : nullptr];
-  _follow = toggle(player.playFollowCursor);
-  _follow.identifier = @"PlayFollowCursor";
-  [self row:@"播放跟随光标" control:_follow action:player ? @selector(changeOption:) : nullptr];
-  [self pending:@"遇到错误时停止连续播放" on:NO];
-  [self pendingText:@"连续播放间隔（秒）" value:@"0"];
-  [self group:@"时间显示"];
-  NSPopUpButton *clock = choices(@[@"已播放时间", @"剩余时间"], player && !player.elapsed);
-  _clockPicker = clock;
-  clock.identifier = @"ShowElapsedTime";
-  [self row:@"主面板时间" control:clock action:player ? @selector(changeOption:) : nullptr];
-}
-
-- (void)syncWindowControls {
-  if (!_alpha) return;
-  if (!_alpha.currentEditor) _alpha.integerValue = [_skins windowOption:@"AlphaPercent"];
-  for (NSButton *box in _windowChecks) box.state = [_skins windowOption:box.identifier];
+  SEL action = player ? @selector(changePlayback:) : nullptr;
+  auto check = [&](NSString *key, NSString *title) {
+    NSButton *box = toggle([values[key] boolValue]);
+    box.identifier = key;
+    [self row:title control:box action:action];
+    return box;
+  };
+  [self group:@"选项"];
+  NSButton *startup = check(@"AutoPlay", @"启动时自动播放");
+  _resume = check(@"ContinuePlay", @"继续上次的播放进度");
+  _resume.enabled = startup.enabled && startup.state;
+  check(@"StopWhenFail", @"遇到错误时停止连续播放");
+  const CGFloat intervalY = 10 + _used - rowHeight;
+  const CGFloat intervalX = floor(formWidth / 2);
+  place(_group, label(@"连续播放间隔", 13), intervalX, intervalY + 3, 92, 20);
+  _interval = [[SettingsNumberField alloc] initWithKey:@"TracksInterval"
+    value:[values[@"TracksInterval"] integerValue] min:0 max:10 increment:1 label:@"连续播放间隔（秒）"];
+  _interval.target = self;
+  _interval.action = action;
+  _interval.stepper.enabled = _interval.enabled;
+  place(_group, _interval, intervalX + 96, intervalY + 1, 44, 22);
+  place(_group, _interval.stepper, intervalX + 140, intervalY + 1, 18, 22);
+  place(_group, label(@"秒"), intervalX + 163, intervalY + 3, 20, 20);
+  _half = NO;
+  _used += rowHeight;
+  _y += rowHeight;
+  [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  double speed = [values[@"Speed"] doubleValue];
+  if (!(speed >= .25 && speed <= 4.) || !std::isfinite(speed)) speed = 1.;
+  double customSpeed = [values[@"SpeedCustom"] doubleValue];
+  if (!(customSpeed >= .25 && customSpeed <= 4.) || !std::isfinite(customSpeed)) customSpeed = speed;
+  NSArray *speedTitles = @[@"0.5 倍", @"0.8 倍", @"1.0 倍", @"1.2 倍", @"1.4 倍", @"1.5 倍", @"2.0 倍", @"自定义"];
+  NSArray<NSNumber *> *speedValues = @[@.5, @.8, @1., @1.2, @1.4, @1.5, @2., @0.];
+  _speedMenu = choices(speedTitles, speedTitles.count - 1);
+  _speedMenu.identifier = @"PlaybackSpeed";
+  for (NSInteger i = 0; i < 7; ++i) [_speedMenu itemAtIndex:i].tag = i + 1;
+  NSInteger selected = speedTitles.count - 1;
+  for (NSInteger i = 0; i < 7; ++i)
+    if (std::abs(speed - speedValues[i].doubleValue) < .0001) selected = i;
+  [_speedMenu selectItemAtIndex:selected];
+  _speedMenu.target = self;
+  _speedMenu.action = @selector(changePlayback:);
+  [_speedMenu setFrameSize:NSMakeSize(96, 22)];
+  [self row:@"播放速度" control:_speedMenu action:@selector(changePlayback:)];
+  const CGFloat speedY = 10 + _used - rowHeight;
+  _speedCustom = [[SettingsNumberField alloc] initWithKey:@"SpeedCustom" value:customSpeed min:.25 max:4 increment:.05 label:@"自定义播放速度"];
+  _speedCustom.target = self;
+  _speedCustom.action = @selector(changePlayback:);
+  _speedCustom.enabled = _speedCustom.stepper.enabled = selected == NSInteger(speedTitles.count) - 1;
+  const CGFloat customX = NSMaxX(_speedMenu.frame) + 8;
+  place(_group, _speedCustom, customX, speedY, 44, 22);
+  place(_group, _speedCustom.stepper, customX + 44, speedY, 18, 22);
+  [self group:@"回放增益"];
+  NSInteger modeValue = [values[@"ReplayGainMode"] integerValue];
+  NSButton *gain = toggle(modeValue > 0);
+  gain.identifier = @"ReplayGainEnabled";
+  [self row:@"使用回放增益调节不同歌曲的音量" control:gain action:@selector(changeReplayGain:)];
+  gain.accessibilityLabel = @"使用回放增益调节不同歌曲的音量";
+  _replayGainMode = choices(@[@"按音轨增益", @"按专辑增益"], modeValue == 2 ? 1 : 0);
+  _replayGainMode.identifier = @"ReplayGainMode";
+  _replayGainMode.enabled = gain.state;
+  _replayGainMode.target = self;
+  _replayGainMode.action = @selector(changeReplayGain:);
+  _replayGainMode.accessibilityLabel = @"增益模式";
+  const CGFloat gainGap = 6;
+  const CGFloat gainY = 10 + _used + gainGap;
+  place(_group, label(@"增益模式"), 10, gainY, 65, 20);
+  place(_group, _replayGainMode, 82, gainY - 2, 120, 22);
+  _replayGainPreamp = [[SettingsNumberField alloc] initWithKey:@"ReplayGainPreamp"
+    value:[values[@"ReplayGainPreamp"] doubleValue] min:-96 max:96 increment:1 label:@"前置增益（dB）"];
+  _replayGainPreamp.target = self;
+  _replayGainPreamp.action = @selector(changeReplayGain:);
+  _replayGainPreamp.enabled = _replayGainPreamp.stepper.enabled = gain.state;
+  place(_group, label(@"前置增益（dB）"), 225, gainY, 92, 20);
+  place(_group, _replayGainPreamp, 322, gainY - 2, 44, 22);
+  place(_group, _replayGainPreamp.stepper, 366, gainY - 2, 18, 22);
+  _used += gainGap + rowHeight;
+  _y += gainGap + rowHeight;
+  [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  [self note:@"每次播放都会重新读取当前文件的增益标签，支持音轨增益和专辑增益。缺少所选增益时回退到音轨增益，仍缺少时保持原音量。"];
 }
 
 - (void)changeScale:(NSPopUpButton *)sender {
@@ -738,62 +1080,33 @@ NSString *hex(NSColor *color) {
   [self status];
 }
 
-- (void)changeAlpha:(NSTextField *)field {
-  NSScanner *scanner = [NSScanner scannerWithString:
-    [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
-  NSInteger value;
-  if ([scanner scanInteger:&value] && scanner.isAtEnd)
-    [_skins setWindowOption:@"AlphaPercent" value:value];
-  field.integerValue = [_skins windowOption:@"AlphaPercent"];
-  [self status];
-}
-
-- (void)changeWindowCheck:(NSButton *)box {
-  [self finishAlphaEditing];
-  [_skins setWindowOption:box.identifier value:box.state];
-  [self status];
-}
-
-- (void)changeSlide:(NSControl *)sender {
-  NSInteger value = (_slide.state ? 0x10000 : 0) | (_interval.indexOfSelectedItem + 1);
-  if (![_settings saveValues:@{@"TitleSlideInterval":@(value)} inSection:@"General"]) {
+- (void)changeGeneralNumber:(NSControl *)sender {
+  BOOL snap = sender == _snap || sender == _distance;
+  SettingsNumberField *field = snap ? _distance : _interval;
+  NSButton *box = snap ? _snap : _slide;
+  if (sender == box) [self finishNumberEditing];
+  NSInteger number = field.validatedValue;
+  field.integerValue = field.stepper.integerValue = number;
+  if (sender == field && number == field.savedValue) return;
+  NSInteger value = (box.state ? 0x10000 : 0) | number;
+  NSString *key = snap ? @"Snap_Windows" : @"TitleSlideInterval";
+  if (![_settings saveValues:@{key:@(value)} inSection:@"General"]) {
     [self reloadPage];
     return;
   }
-  _interval.enabled = _slide.state;
-  _skins.playback.titleSlideOption = value;
+  field.savedValue = number;
+  field.enabled = field.stepper.enabled = box.state;
+  if (!snap) _skins.playback.titleSlideOption = value;
   [self status];
 }
 
-- (void)changeSnap:(NSControl *)sender {
-  NSInteger value = (_snap.state ? 0x10000 : 0) | (_distance.indexOfSelectedItem + 1);
-  if (![_settings saveValues:@{@"Snap_Windows":@(value)} inSection:@"General"]) {
-    [self reloadPage];
-    return;
-  }
-  _distance.enabled = _snap.state;
-  [self status];
-}
-
-- (void)changeOption:(NSControl *)control {
+- (void)changeOption:(NSButton *)control {
   NSString *key = control.identifier;
-  if ([key isEqual:@"PlayMode"]) {
-    [_skins selectMode:((NSPopUpButton *)control).indexOfSelectedItem];
-  } else if ([key isEqual:@"AutoSwitchList"]) {
-    _skins.playback.autoSwitch = ((NSButton *)control).state;
-  } else if ([key isEqual:@"PlayFollowCursor"]) {
-    _skins.playback.playFollowCursor = ((NSButton *)control).state;
-  } else if ([key isEqual:@"ShowElapsedTime"]) {
-    _skins.playback.elapsed = ((NSPopUpButton *)control).indexOfSelectedItem == 0;
-    [_settings savePlayerValue:_skins.playback.elapsed field:key];
-    [_skins.playback update:(SkinPanel *)_skins.window.contentView];
-  } else {
-    NSString *section = ([key isEqual:@"StartupMinimize"] || [key isEqual:@"TrayIcon"]) ? @"General" : @"PlayList";
-    if ([_settings saveValues:@{key:@(((NSButton *)control).state)} inSection:section]) {
-      if ([section isEqual:@"PlayList"]) [_skins.playlistView refreshStyle];
-      if ([key isEqual:@"TrayIcon"] && _showTrayIcon) _showTrayIcon(((NSButton *)control).state);
-    } else [self reloadPage];
-  }
+  NSString *section = ([key isEqual:@"StartupMinimize"] || [key isEqual:@"TrayIcon"]) ? @"General" : @"PlayList";
+  if ([_settings saveValues:@{key:@(control.state)} inSection:section]) {
+    if ([section isEqual:@"PlayList"] && ![key isEqual:@"IgnoreBadFiles"]) [_skins.playlistView refreshStyle];
+    if ([key isEqual:@"TrayIcon"] && _showTrayIcon) _showTrayIcon(control.state);
+  } else [self reloadPage];
   [self status];
 }
 
@@ -839,64 +1152,181 @@ NSString *hex(NSColor *color) {
 }
 
 - (void)playlist {
-  if (_subpage) {
-    PlaylistView *view = _skins.playlistView;
-    [self group:@"当前皮肤的列表字体"];
-    NSArray *families = [NSFontManager.sharedFontManager.availableFontFamilies
-      sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
-    _fontPicker = choices([@[@"系统字体"] arrayByAddingObjectsFromArray:families], 0);
-    _fontPicker.identifier = @"FontFamily";
-    NSString *family = view.listFont.familyName;
-    if (family && [families containsObject:family]) [_fontPicker selectItemWithTitle:family];
-    [_fontPicker setFrameSize:NSMakeSize(230, 22)];
-    [self row:@"字体" control:_fontPicker action:view ? @selector(changeStyle:) : nullptr];
-    NSMutableArray *sizes = [NSMutableArray new];
-    for (int i = 9; i <= 22; ++i) [sizes addObject:[NSString stringWithFormat:@"%d", i]];
-    _sizePicker = choices(sizes, view ? lround(view.listFont.pointSize) - 9 : 3);
-    _sizePicker.identifier = @"FontSize";
-    [self row:@"字号" control:_sizePicker action:view ? @selector(changeStyle:) : nullptr];
-    [self group:@"当前皮肤的列表颜色"];
-    NSArray *names = @[@"标题", @"高亮", @"序号", @"时长", @"背景", @"交替背景", @"选中背景"];
-    NSArray *keys = @[@"Text", @"Hilight", @"Number", @"Duration", @"Bkgnd", @"Bkgnd2", @"Select"];
-    for (NSUInteger i = 0; i < keys.count; ++i) {
-      NSString *field = [@"Color_" stringByAppendingString:keys[i]];
-      NSColorWell *w = well(view.listColors[field] ?: NSColor.controlAccentColor);
-      w.identifier = field;
-      [self row:names[i] control:w action:view ? @selector(changeStyle:) : nullptr];
-    }
-    [self note:@"字体和颜色随皮肤保存。高亮用于当前列表和播放曲目，选中背景为单色。"];
-    return;
-  }
+  // 原版对话框 254。三个分组共用同一页，读信息和标题格式按句子排版。
+  PlaylistView *view = _skins.playlistView;
   NSDictionary *options = [_settings valuesInSection:@"PlayList"];
-  [self group:@"列表操作"];
+  auto finishGroup = [&](CGFloat contentHeight) {
+    [_box setFrameSize:NSMakeSize(formWidth, 19 + contentHeight)];
+    _y += contentHeight - _used;
+  };
+  [self group:@"选项"];
   NSButton *drag = toggle(![options[@"EnableDragDrop"] isEqual:@"0"]);
   drag.identifier = @"EnableDragDrop";
-  [self row:@"允许在列表内拖动曲目排序" control:drag action:@selector(changeOption:)];
-  [self pending:@"悬停时提示文件信息" on:YES];
-  [self option:@"读取文件信息" values:@[@"显示时", @"添加时", @"播放时"] index:1];
-  [self pending:@"缓存已读取的文件信息" on:YES];
-  [self pending:@"加载时忽略不存在的文件" on:NO];
+  [self row:@"允许在播放列表上进行拖放操作" control:drag action:@selector(changeOption:)];
+  NSButton *protect = toggle(![options[@"DisableDelFile"] isEqual:@"0"]);
+  protect.identifier = @"DisableDelFile";
+  [self row:@"禁用物理文件删除功能" control:protect action:@selector(changeOption:)];
+  protect.toolTip = @"取消勾选后可使用「移到废纸篓…」。Delete 键仍只移除列表记录。";
+  NSButton *relative = toggle(NO);
+  relative.identifier = @"SaveRelativePath";
+  [self row:@"使用相对路径保存歌曲的文件名" control:relative action:nullptr];
+  relative.toolTip = @"当前仅支持绝对路径。";
+  NSButton *ignore = toggle([options[@"IgnoreBadFiles"] boolValue]);
+  ignore.identifier = @"IgnoreBadFiles";
+  [self row:@"加载列表时忽略不存在的文件" control:ignore action:@selector(changeOption:)];
+  ignore.toolTip = @"下次启动时生效。未挂载的外接盘上的曲目也会被跳过，列表写回后不再保留这些记录。";
+  NSButton *tips = toggle(![options[@"ItemTips"] isEqual:@"0"]);
+  tips.identifier = @"ItemTips";
+  [self row:@"在每个曲目上提示文件信息" control:tips action:@selector(changeOption:)];
+  NSPopUpButton *mode = choices(@[@"显示", @"添加", @"播放"], [options[@"ReadInfoMode"] integerValue]);
+  mode.identifier = @"ReadInfoMode";
+  mode.target = self;
+  mode.action = @selector(changeListFormat:);
+  mode.accessibilityLabel = @"读取文件信息";
+  place(_group, label(@"当"), 251, 63, 19, 20);
+  place(_group, mode, 272, 61, 75, 22);
+  place(_group, label(@"时读取文件信息"), 350, 63, 114, 20);
+  [self group:@"显示"];
+  place(_group, label(@"颜色"), 10, 14, 36, 20);
+  NSArray *names = @[@"标题", @"加亮", @"序号", @"长度", @"选择", @"背景", @"背景2"];
+  NSArray *keys = @[@"Text", @"Hilight", @"Number", @"Duration", @"Select", @"Bkgnd", @"Bkgnd2"];
+  _listColors = [NSMutableArray new];
+  for (NSUInteger i = 0; i < keys.count; ++i) {
+    NSString *field = [@"Color_" stringByAppendingString:keys[i]];
+    SettingsColor *color = (SettingsColor *)well(view.listColors[field] ?: NSColor.controlAccentColor);
+    color.identifier = field;
+    [_listColors addObject:color];
+    color.caption = names[i];
+    color.accessibilityLabel = names[i];
+    color.target = self;
+    color.action = @selector(changeStyle:);
+    color.enabled = view != nil;
+    place(_group, color, 50 + i % 4 * 70, 10 + i / 4 * 26, 66, 23);
+  }
+  NSButton *font = button(@"字体");
+  font.identifier = @"ListFont";
+  font.enabled = view != nil;
+  font.target = self;
+  font.action = @selector(chooseListFont:);
+  place(_group, font, 368, 10, 90, 23);
+  _rowHeight = [[SettingsNumberField alloc] initWithKey:@"RowHeightMultiplier" value:view.rowHeightMultiplier
+                                                   min:1 max:2 increment:.1 label:@"行高倍数"];
+  _rowHeight.target = self;
+  _rowHeight.action = @selector(changeRowHeight:);
+  _rowHeight.toolTip = @"基础行高的 1.0 至 2.0 倍，可用滚轮或上下箭头调节。";
+  _rowHeight.enabled = _rowHeight.stepper.enabled = view != nil;
+  place(_group, label(@"行高"), 368, 39, 32, 20);
+  place(_group, _rowHeight, 400, 36, 40, 22);
+  place(_group, _rowHeight.stepper, 440, 36, 18, 22);
+  finishGroup(52);
+
   [self group:@"标题格式"];
   NSButton *numbers = toggle(![options[@"TitleNumber"] isEqual:@"0"]);
   numbers.identifier = @"TitleNumber";
-  [self row:@"显示歌曲序号" control:numbers action:@selector(changeOption:)];
-  [self pending:@"优先使用标签格式" on:YES];
-  [self pendingText:@"有标签时的格式" value:@"%A - %T"];
-  [self pendingText:@"默认格式" value:@"%F"];
-  [self note:@"%A 艺术家　%T 标题　%L 专辑　%F 文件名　%E 扩展名　%P 上级目录"];
+  [self row:@"在歌曲标题前显示序号" control:numbers action:@selector(changeOption:)];
+  _half = NO;
+  NSButton *useTags = toggle(![options[@"TagFormat"] isEqual:@"0"]);
+  useTags.identifier = @"TagFormat";
+  [self row:@"有标签时的格式" control:useTags action:@selector(changeListFormat:)];
+  _tagTitle = [NSTextField textFieldWithString:options[@"TagTitleFormat"] ?: @"%A - %T"];
+  _defaultTitle = [NSTextField textFieldWithString:options[@"DefTitleFormat"] ?: @"%F"];
+  _tagTitle.identifier = @"TagTitleFormat";
+  _defaultTitle.identifier = @"DefTitleFormat";
+  _tagTitle.enabled = useTags.state;
+  for (NSTextField *field in @[_tagTitle, _defaultTitle]) {
+    field.target = self;
+    field.action = @selector(changeListFormat:);
+    field.cell.sendsActionOnEndEditing = YES;
+    field.cell.scrollable = YES;
+    field.usesSingleLineMode = YES;
+  }
+  place(_group, _tagTitle, 134, 36, 119, 22);
+  place(_group, label(@"默认格式"), 272, 38, 65, 20);
+  place(_group, _defaultTitle, 339, 36, 119, 22);
+  NSArray *fields = @[@"%F：文件名", @"%E：扩展名", @"%P：上级路径", @"%C：编码", @"%B：码率",
+                      @"%A：艺术家", @"%T：标题", @"%L：专辑", @"%G：流派", @"%I：音轨号",
+                      @"%Y：年代", @"%D：备注", @"%R：星级", @"%(字段名)：其它标签字段"];
+  const CGFloat columns[] = {10, 100, 190, 294, 378};
+  for (NSUInteger i = 0; i < fields.count; ++i) {
+    NSTextField *item = label(fields[i], 12);
+    place(_group, item, columns[i % 5], 65 + i / 5 * 18, NSWidth(item.frame) + 2, 18);
+  }
+  finishGroup(112);
 }
 
-- (void)changeStyle:(NSControl *)sender {
-  if (![_displayedSkin isEqual:_skins.selectedName] || sender.window != self.window) return;
-  NSString *field = @"Font";
-  NSString *value;
-  if ([sender isKindOfClass:NSColorWell.class]) {
-    field = sender.identifier;
-    value = hex(((NSColorWell *)sender).color);
-  } else {
-    NSString *family = _fontPicker.indexOfSelectedItem ? _fontPicker.titleOfSelectedItem : @"";
-    value = [NSString stringWithFormat:@"-%@,0,0,0,400,0,0,0,0,0,0,0,0,%@", _sizePicker.titleOfSelectedItem, family];
+- (void)changeListFormat:(NSControl *)sender {
+  id value = sender.stringValue;
+  if ([sender isKindOfClass:NSPopUpButton.class]) value = @([(NSPopUpButton *)sender indexOfSelectedItem]);
+  else if ([sender isKindOfClass:NSButton.class]) value = @([(NSButton *)sender state]);
+  if (![_settings saveValues:@{sender.identifier:value} inSection:@"PlayList"]) {
+    [self reloadPage];
+    return;
   }
+  if ([sender.identifier isEqual:@"TagFormat"]) _tagTitle.enabled = [value boolValue];
+  [_skins.playback reloadListOptions];
+  [_skins.playlistView refreshStyle];
+  [self status];
+}
+
+- (void)chooseListFont:(id)sender {
+  NSFontManager *manager = NSFontManager.sharedFontManager;
+  manager.target = self;
+  [manager setSelectedFont:_skins.playlistView.listFont isMultiple:NO];
+  [manager orderFrontFontPanel:sender];
+}
+
+- (void)cancelOperation:(id)sender {
+  // 拖动系统面板的滑块后，键盘焦点可能仍在设置窗口。
+  NSFontManager *manager = NSFontManager.sharedFontManager;
+  NSFontPanel *font = manager.target == self ? [manager fontPanel:NO] : nil;
+  NSColorPanel *picker = nil;
+  for (SettingsColor *color in _listColors) {
+    if (color.active) picker = NSColorPanel.sharedColorPanel;
+  }
+  NSPanel *front = picker.visible ? picker : font;
+  if (picker.visible && font.visible) {
+    // 应用的 orderedWindows 不包含这些浮动面板。
+    NSArray *order = [NSWindow windowNumbersWithOptions:0];
+    if ([order indexOfObject:@(font.windowNumber)] < [order indexOfObject:@(picker.windowNumber)]) front = font;
+  }
+  if (front.visible) [front performClose:self];
+}
+
+- (void)closeListPanels {
+  for (SettingsColor *color in _listColors) {
+    if (!color.active) continue;
+    [color deactivate];
+    [NSColorPanel.sharedColorPanel orderOut:nil];
+  }
+  NSFontManager *manager = NSFontManager.sharedFontManager;
+  if (manager.target != self) return;
+  manager.target = nil;
+  [[manager fontPanel:NO] orderOut:nil];
+}
+
+- (void)changeFont:(NSFontManager *)sender {
+  if (_page != 5 || ![_displayedSkin isEqual:_skins.selectedName]) return;
+  NSFont *font = [sender convertFont:_skins.playlistView.listFont];
+  if (!font) return;
+  NSString *value = [NSString stringWithFormat:@"-%g,0,0,0,400,0,0,0,0,0,0,0,0,%@", font.pointSize, font.fontName];
+  [self saveListStyle:@"Font" value:value];
+}
+
+- (void)changeRowHeight:(SettingsNumberField *)sender {
+  if (sender != _rowHeight || ![_displayedSkin isEqual:_skins.selectedName]) return;
+  double value = sender.validatedValue;
+  [sender displayValue:value];
+  if (value == sender.savedValue) return;
+  sender.savedValue = value;
+  [self saveListStyle:sender.identifier value:sender.stringValue];
+}
+
+- (void)changeStyle:(NSColorWell *)sender {
+  if (![_displayedSkin isEqual:_skins.selectedName] || sender.window != self.window) return;
+  [self saveListStyle:sender.identifier value:hex(sender.color)];
+}
+
+- (void)saveListStyle:(NSString *)field value:(NSString *)value {
   NSString *file = _displayedSkin.length ? [_displayedSkin stringByAppendingString:@".xml"] : @"Default.xml";
   NSURL *folder = [_data URLByAppendingPathComponent:@"Skin"];
   AppearanceSettings *layout = [[AppearanceSettings alloc] initWithFile:[folder URLByAppendingPathComponent:file]];
@@ -973,18 +1403,188 @@ NSString *hex(NSColor *color) {
   [self row:@"选中的目录" control:button(@"移除目录") action:nullptr];
 }
 
+- (void)changeDevice:(NSControl *)sender {
+  NSString *key = sender.identifier;
+  id value = nil;
+  if ([sender isKindOfClass:NSPopUpButton.class])
+    value = @(((NSPopUpButton *)sender).selectedItem.tag ?: ((NSPopUpButton *)sender).indexOfSelectedItem);
+  else if (sender == _deviceBuffer) {
+    NSInteger number = std::clamp<NSInteger>(_deviceBuffer.validatedValue, 100, 5000);
+    _deviceBuffer.integerValue = _deviceBuffer.stepper.integerValue = number;
+    _deviceBuffer.savedValue = number;
+    value = @(number);
+  }
+  else if ([sender isKindOfClass:NSButton.class])
+    value = @(((NSButton *)sender).state);
+  if (!key || !value || ![_settings saveValues:@{key:value} inSection:@"Device"]) {
+    [self reloadPage];
+    return;
+  }
+  if (sender == _deviceChannels)
+    _deviceNormalize.enabled = _deviceChannels.indexOfSelectedItem != 0;
+  if (sender == _deviceRate)
+    _deviceAlgorithm.enabled = _deviceRate.selectedItem.tag > 0;
+  if (sender == _deviceOutput)
+    [self reloadDeviceInfoTable];
+  [_skins.playback reloadDeviceOptions];
+  [self status];
+}
+
+- (void)reloadDeviceInfoTable {
+  if (!_deviceInfoValues || !_deviceOutput) return;
+  NSArray<NSArray<NSString *> *> *info = outputInfoForDevice(
+    coreAudioDeviceForBassIndex(static_cast<DWORD>(_deviceOutput.selectedItem.tag)));
+  NSUInteger count = MIN(_deviceInfoValues.count, info.count);
+  for (NSUInteger index = 0; index < count; ++index) {
+    NSTextField *value = _deviceInfoValues[index];
+    value.stringValue = info[index][1];
+    value.toolTip = info[index][1];
+  }
+}
+
 - (void)device {
-  [self group:@"音频输出"];
-  [self option:@"输出设备" values:@[@"跟随系统默认设备"] index:0];
-  [self pendingText:@"缓冲长度（毫秒）" value:@"1000"];
-  [self note:@"当前跟随系统默认输出。正在使用的设备断开时，播放器会请求暂停。"];
-  [self group:@"音频处理"];
-  [self option:@"PCM 模式" values:@[@"原始模式", @"高精度处理", @"不处理 PCM"] index:0];
-  [self option:@"输出位深" values:@[@"自动", @"16 位", @"24 位", @"32 位"] index:0];
-  [self pending:@"启用采样频率转换" on:NO];
-  [self option:@"采样频率" values:@[@"44.1 kHz", @"48 kHz", @"88.2 kHz", @"96 kHz", @"192 kHz"] index:0];
-  [self option:@"重采样模式" values:@[@"快速", @"高质量"] index:1];
-  [self pending:@"启用抖动处理" on:NO];
+  NSDictionary *values = [_settings valuesInSection:@"Device"];
+  NSInteger (^integer)(NSString *, NSInteger) = ^NSInteger(NSString *key, NSInteger fallback) {
+    NSInteger value = [values[key] integerValue];
+    return values[key] ? value : fallback;
+  };
+  [self group:@"选项"];
+  NSMutableArray<NSString *> *deviceTitles = [NSMutableArray arrayWithObject:@"跟随系统默认设备"];
+  NSMutableArray<NSNumber *> *deviceTags = [NSMutableArray arrayWithObject:@0];
+  for (DWORD index = 1;; ++index) {
+    BASS_DEVICEINFO info{};
+    if (!BASS_GetDeviceInfo(index, &info)) break;
+    if (!(info.flags & BASS_DEVICE_ENABLED) || !info.name) continue;
+    [deviceTitles addObject:[NSString stringWithUTF8String:info.name] ?: @"未命名设备"];
+    [deviceTags addObject:@(index)];
+  }
+  NSInteger selectedDevice = integer(@"OutputDevice", 0);
+  NSInteger selectedIndex = [deviceTags indexOfObject:@(selectedDevice)];
+  if (selectedIndex == NSNotFound) selectedIndex = 0;
+  _deviceOutput = choices(deviceTitles, selectedIndex);
+  _deviceOutput.identifier = @"OutputDevice";
+  for (NSInteger index = 0; index < NSInteger(deviceTags.count); ++index)
+    [_deviceOutput itemAtIndex:index].tag = deviceTags[index].integerValue;
+
+  NSArray *channels = @[@"源输入", @"单声道", @"立体声"];
+  _deviceChannels = choices(channels, std::clamp<NSInteger>(integer(@"OutputChannels", 0), 0, 2));
+  _deviceChannels.identifier = @"OutputChannels";
+  _deviceNormalize = toggle([values[@"NormalizeMatrix"] boolValue]);
+  _deviceNormalize.identifier = @"NormalizeMatrix";
+  _deviceNormalize.enabled = _deviceChannels.indexOfSelectedItem != 0;
+  NSArray *rates = @[@"源输入", @"跟随设备", @"8000 Hz", @"11025 Hz", @"16000 Hz",
+                     @"22050 Hz", @"24000 Hz", @"32000 Hz", @"44100 Hz", @"48000 Hz",
+                     @"64000 Hz", @"88200 Hz", @"96000 Hz"];
+  NSArray<NSNumber *> *rateTags = @[@0, @-1, @8000, @11025, @16000, @22050, @24000,
+                                    @32000, @44100, @48000, @64000, @88200, @96000];
+  NSInteger savedRate = integer(@"ResampleRate", 0);
+  NSInteger rateIndex = [rateTags indexOfObject:@(savedRate)];
+  if (rateIndex == NSNotFound) rateIndex = 0;
+  _deviceRate = choices(rates, rateIndex);
+  _deviceRate.identifier = @"ResampleRate";
+  for (NSInteger index = 0; index < NSInteger(rateTags.count); ++index)
+    [_deviceRate itemAtIndex:index].tag = rateTags[index].integerValue;
+  NSArray *algorithms = @[@"线性（最低）", @"8 点 sinc", @"16 点 sinc（默认）", @"32 点 sinc", @"64 点 sinc（最高）"];
+  _deviceAlgorithm = choices(algorithms, std::clamp<NSInteger>(integer(@"ResampleQuality", 2), 0, 4));
+  _deviceAlgorithm.identifier = @"ResampleQuality";
+  _deviceAlgorithm.enabled = _deviceRate.selectedItem.tag > 0;
+
+  auto single = [&](NSString *title, NSControl *control, CGFloat controlWidth = 260.) {
+    const CGFloat y = 10 + _used;
+    if ([control isKindOfClass:SettingsCheck.class]) {
+      NSButton *button = (NSButton *)control;
+      button.title = title;
+      [button sizeToFit];
+      place(_group, button, 10, y + 1, NSWidth(button.frame) + 6, 22);
+    } else {
+      NSTextField *name = label(title);
+      place(_group, name, 10, y + 3, 74, 20);
+      place(_group, control, 90, y + 1, controlWidth, 22);
+    }
+    control.accessibilityLabel = title;
+    control.target = self;
+    control.action = @selector(changeDevice:);
+    _used += rowHeight;
+    _y += rowHeight;
+    [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  };
+  single(@"输出设备", _deviceOutput, 260);
+  _deviceBuffer = [[SettingsNumberField alloc] initWithKey:@"BufferDuration" value:integer(@"BufferDuration", 500)
+    min:100 max:5000 increment:50 label:@"输出缓冲（毫秒）"];
+  _deviceBuffer.target = self;
+  _deviceBuffer.action = @selector(changeDevice:);
+  _deviceBuffer.toolTip = @"输入 100 至 5000 毫秒，步长 50";
+  _deviceBuffer.savedValue = integer(@"BufferDuration", 500);
+  place(_group, label(@"输出缓冲"), 10, 10 + _used + 3, 74, 20);
+  place(_group, _deviceBuffer, 90, 10 + _used + 1, 44, 22);
+  place(_group, _deviceBuffer.stepper, 134, 10 + _used + 1, 18, 22);
+  place(_group, label(@"毫秒"), 157, 10 + _used + 3, 40, 20);
+  _used += rowHeight;
+  _y += rowHeight;
+  [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  _half = NO;
+
+  auto pair = [&](NSString *leftTitle, NSControl *left, CGFloat leftWidth,
+                  NSString *rightTitle, NSControl *right, CGFloat rightWidth) {
+    const CGFloat y = 10 + _used;
+    NSTextField *leftName = label(leftTitle);
+    place(_group, leftName, 10, y + 3, 74, 20);
+    place(_group, left, 90, y + 1, leftWidth, 22);
+    left.accessibilityLabel = leftTitle;
+    left.target = self;
+    left.action = @selector(changeDevice:);
+    if ([right isKindOfClass:SettingsCheck.class]) {
+      NSButton *check = (NSButton *)right;
+      check.title = rightTitle;
+      [check sizeToFit];
+      check.accessibilityLabel = rightTitle;
+      check.target = self;
+      check.action = @selector(changeDevice:);
+      place(_group, check, 250, y + 1, MAX(rightWidth, NSWidth(check.frame)), 22);
+    } else {
+      NSTextField *rightName = label(rightTitle);
+      place(_group, rightName, 250, y + 3, 72, 20);
+      place(_group, right, 328, y + 1, rightWidth, 22);
+      right.accessibilityLabel = rightTitle;
+      right.target = self;
+      right.action = @selector(changeDevice:);
+    }
+    _used += rowHeight;
+    _y += rowHeight;
+    [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  };
+  pair(@"输出声道", _deviceChannels, 120, @"标准化矩阵", _deviceNormalize, 120);
+  pair(@"重采样率", _deviceRate, 120, @"采样品质", _deviceAlgorithm, 145);
+  _half = NO;
+
+  [self group:@"设备信息"];
+  NSArray<NSArray<NSString *> *> *info = outputInfoForDevice(
+    coreAudioDeviceForBassIndex(static_cast<DWORD>(_deviceOutput.selectedItem.tag)));
+  _deviceInfoValues = [NSMutableArray arrayWithCapacity:info.count];
+  const CGFloat tableWidth = formWidth - 20;
+  const CGFloat row = 23;
+  NSBox *table = [NSBox new];
+  table.boxType = NSBoxCustom;
+  table.cornerRadius = 0;
+  table.borderColor = NSColor.separatorColor;
+  table.fillColor = NSColor.clearColor;
+  place(_group, table, 10, 10, tableWidth, row * info.count);
+  for (NSUInteger index = 0; index < info.count; ++index) {
+    CGFloat y = row * index;
+    if (index) rule(_group, 10, 10 + y, tableWidth, 1);
+    NSTextField *name = label(info[index][0]);
+    NSTextField *value = label(info[index][1]);
+    name.textColor = NSColor.secondaryLabelColor;
+    value.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    value.toolTip = info[index][1];
+    place(_group, name, 20, 10 + y + 2, 105, 20);
+    place(_group, value, 135, 10 + y + 2, tableWidth - 145, 20);
+    [_deviceInfoValues addObject:value];
+  }
+  _used = row * info.count + 20;
+  _y += _used;
+  [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
+  [self note:@"输出设备由 macOS 系统管理。设备断开时，播放器会请求暂停。"];
 }
 
 - (void)skin {
@@ -995,27 +1595,49 @@ NSString *hex(NSColor *color) {
     [_skinPicker.menu addItemWithTitle:item.title action:nil keyEquivalent:@""].representedObject = item.representedObject;
     if (item.state) [_skinPicker selectItem:_skinPicker.lastItem];
   }
-  [_skinPicker setFrameSize:NSMakeSize(300, 22)];
+  [_skinPicker setFrameSize:NSMakeSize(formWidth - 102, 22)];
   _skinPicker.identifier = @"PackageName";
   [self row:@"选择皮肤" control:_skinPicker action:items.count ? @selector(preview:) : nullptr];
-  NSButton *folder = button(@"在访达中显示");
+  NSButton *folder = button(@"打开皮肤目录");
   folder.identifier = @"Skin";
-  [self row:@"皮肤目录" control:folder action:@selector(openDataFolder:)];
+  folder.toolTip = [_data URLByAppendingPathComponent:@"Skin"].path;
+  [self row:@"皮肤文件" control:folder action:@selector(openDataFolder:)];
+  _skinFile = label(@"");
+  _skinFile.identifier = @"SkinFile";
+  _skinFile.accessibilityLabel = @"皮肤文件";
+  _skinFile.selectable = YES;
+  _skinFile.lineBreakMode = NSLineBreakByTruncatingMiddle;
+  CGFloat x = NSMinX(_skinPicker.frame);
+  place(_group, _skinFile, x, NSMinY(folder.frame) + 2, NSMinX(folder.frame) - x - 8, 20);
   [self group:@"主面板预览"];
   _preview = [NSImageView new];
   _preview.imageScaling = NSImageScaleProportionallyDown;
-  [_box setFrameSize:NSMakeSize(formWidth, 19 + 195)];
-  place(_group, _preview, 12, 8, formWidth - 24, 190);
-  _y += 195;
-  _author = label(@"");
-  _author.textColor = NSColor.secondaryLabelColor;
-  place(_form, _author, _margin + 4, _y + 10, formWidth - 116, 21);
+  constexpr CGFloat previewHeight = 178;
+  [_box setFrameSize:NSMakeSize(formWidth, previewHeight + 16)];
+  place(_group, _preview, 12, 8, formWidth - 24, previewHeight);
+  _y = NSMaxY(_box.frame);
+  auto info = [&](NSString *title, NSString *key, NSInteger row) {
+    CGFloat y = _y + 8 + 21 * row;
+    NSTextField *caption = label(title);
+    caption.textColor = NSColor.secondaryLabelColor;
+    place(_form, caption, _margin + 10, y, 36, 20);
+    NSTextField *value = label(@"");
+    value.identifier = key;
+    value.accessibilityLabel = title;
+    value.selectable = YES;
+    place(_form, value, _margin + 52, y, formWidth - 160, 20);
+    return value;
+  };
+  _skinName = info(@"名称", @"SkinName", 0);
+  _author = info(@"作者", @"SkinAuthor", 1);
+  _homepage = info(@"主页", @"SkinHomepage", 2);
+  _email = info(@"邮箱", @"SkinEmail", 3);
   _apply = button(@"应用皮肤");
   _apply.identifier = @"applySkin";
   _apply.target = self;
   _apply.action = @selector(applySkin:);
   place(_form, _apply, _margin + formWidth - 100, _y + 6, 100, 26);
-  _y += 34;
+  _y += 8 + 4 * 21;
   [self preview:nil];
 }
 
@@ -1024,16 +1646,21 @@ NSString *hex(NSColor *color) {
   SkinPanel *panel = [_skins previewSkin:name];
   _preview.image = nil;
   _apply.enabled = panel && ![name isEqual:_skins.selectedName];
-  if (!panel) {
-    _author.stringValue = @"无法读取此皮肤，已保留当前皮肤。";
-    return;
-  }
+  auto show = [](NSTextField *field, NSString *text) {
+    field.stringValue = text.length ? text : @"—";
+    field.toolTip = text.length ? text : nil;
+  };
+  show(_skinFile, name.length ? name : @"Default.skn（内置）");
+  show(_skinName, panel ? panel.skinName : @"无法读取此皮肤，已保留当前皮肤。");
+  show(_author, panel.author);
+  show(_homepage, panel.homepage);
+  show(_email, panel.email);
+  if (!panel) return;
   NSBitmapImageRep *rep = [panel bitmapImageRepForCachingDisplayInRect:panel.bounds];
   [panel cacheDisplayInRect:panel.bounds toBitmapImageRep:rep];
   NSImage *image = [[NSImage alloc] initWithSize:panel.bounds.size];
   [image addRepresentation:rep];
   _preview.image = image;
-  _author.stringValue = panel.author.length ? [@"作者　" stringByAppendingString:panel.author] : @"未注明作者";
 }
 
 - (void)applySkin:(id)sender {
@@ -1069,22 +1696,22 @@ NSString *hex(NSColor *color) {
 }
 
 - (void)clearPageControls {
-  _alpha = nil;
   _scale = nil;
-  _windowChecks = nil;
-  _slide = nil;
-  _interval = nil;
-  _snap = nil;
-  _distance = nil;
-  _modePicker = _clockPicker = nil;
-  _automatic = _follow = nil;
-  _skinPicker = _fontPicker = _sizePicker = nil;
+  _snap = _slide = _resume = nil;
+  _distance = _interval = _rowHeight = nil;
+  _speedMenu = nil;
+  _speedCustom = nil;
+  [self closeListPanels];
+  _listColors = nil;
+  _skinPicker = nil;
+  _tagTitle = _defaultTitle = nil;
   _preview = nil;
-  _author = nil;
+  _skinFile = _skinName = _author = _homepage = _email = nil;
   _apply = nil;
 }
 
 - (void)reloadPage {
+  if (_page == 5) [self closeListPanels];
   _displayedSkin = _skins.selectedName;
   _form = [SettingsForm new];
   _margin = MAX(0, floor((_scroll.contentSize.width - formWidth) / 2));

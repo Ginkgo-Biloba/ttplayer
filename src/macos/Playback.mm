@@ -4,8 +4,11 @@
 #import <CoreAudio/CoreAudio.h>
 #include "Player.hpp"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <memory>
 #include <unordered_map>
+#include <set>
 
 namespace {
 using audio::State;
@@ -27,6 +30,56 @@ bool alive(AudioObjectID id) {
   return property(id, {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
                        kAudioObjectPropertyElementMain}) != 0;
 }
+
+using EqPreset = std::array<float, 10>;
+constexpr std::array<EqPreset, 13> eqPresets{{
+  {{4, 2, 0, -3, -6, -6, -3, 0, 3, 5}},
+  {{3, 1, 0, -2, -4, -4, -2, 0, 1, 2}},
+  {{-2, 0, 2, 4, -2, -2, 0, 0, 4, 4}},
+  {{-6, 0, 0, 0, 0, 0, 4, 0, 4, 0}},
+  {{-2, 3, 4, 1, -2, -2, 0, 0, 4, 4}},
+  {{-6, 1, 4, -2, -2, -4, 0, 0, 6, 6}},
+  {{-2, 0, 0, 2, 2, 0, 0, 0, 4, 4}},
+  {{0, 0, 0, 4, 4, 4, 0, 2, 3, 4}},
+  {{0, 8, 8, 4, 0, 0, 0, 0, 2, 2}},
+  {{-2, 0, 2, 1, 0, 0, 0, 0, -2, -4}},
+  {{-4, 0, 2, 1, 0, 0, 0, 0, -4, -6}},
+  {{0, 0, 0, 4, 5, 3, 6, 3, 0, 0}},
+  {{-4, 0, 2, 1, 0, 0, 0, 0, -4, -6}}
+}};
+
+bool parseNumber(NSString *text, float &value) {
+  NSScanner *scanner = [NSScanner scannerWithString:text ?: @""];
+  double number = 0;
+  if (![scanner scanDouble:&number] || !scanner.isAtEnd || !std::isfinite(number)) return NO;
+  value = static_cast<float>(number);
+  return YES;
+}
+
+audio::EqualizerState parseCurve(NSString *text, const audio::EqualizerState &fallback) {
+  audio::EqualizerState result = fallback;
+  NSArray<NSString *> *parts = [text componentsSeparatedByString:@":"];
+  if (parts.count != 2) return result;
+  float preamp = 0;
+  if (!parseNumber(parts[0], preamp)) return result;
+  NSArray<NSString *> *bands = [parts[1] componentsSeparatedByString:@","];
+  if (bands.count != 10) return result;
+  std::array<float, 10> values{};
+  for (NSUInteger i = 0; i < bands.count; ++i)
+    if (!parseNumber(bands[i], values[i])) return result;
+  result.preamp_db = std::clamp(preamp, -12.f, 12.f);
+  result.bands_db = values;
+  return result;
+}
+
+NSString *curveString(const audio::EqualizerState &state) {
+  NSMutableString *result = [NSMutableString stringWithFormat:@"%.3g:", state.preamp_db];
+  for (NSUInteger i = 0; i < state.bands_db.size(); ++i) {
+    if (i) [result appendString:@","];
+    [result appendFormat:@"%.3g", state.bands_db[i]];
+  }
+  return result;
+}
 }
 
 @implementation Playback {
@@ -35,8 +88,18 @@ bool alive(AudioObjectID id) {
   AppearanceSettings *_settings;
   playlist::Shuffle _shuffle;
   dispatch_queue_t _tags;
+  NSInteger _readInfoMode;
+  std::string _tagFormat, _defaultFormat;
+  std::set<std::string> _fields;
+  NSUInteger _formatRevision;
+  std::set<std::pair<std::string, playlist::Id>> _pendingTags;
   std::string _sourceList;
-  NSString *_lastPath;
+  NSString *_lastPath, *_lastMember;
+  BOOL _stopWhenFail;
+  NSInteger _tracksInterval;
+  NSTimer *_transition;
+  std::set<std::pair<std::string, playlist::Id>> _failed;
+  NSString *_failureMessage;
   NSInteger _lastSubTrack, _lastTime;
   playlist::Id _sourceRow;
   NSUInteger _session;
@@ -45,6 +108,9 @@ bool alive(AudioObjectID id) {
   AudioObjectID _output;
   BOOL _muted, _silent;
   double _preview;
+  audio::EqualizerState _equalizer, _equalizerCustom;
+  NSInteger _equalizerProfile, _equalizerProfileLast;
+  BOOL _locateAfterOpen;
 }
 
 - (instancetype)initSilent:(BOOL)silent {
@@ -59,6 +125,7 @@ bool alive(AudioObjectID id) {
 
 - (void)dealloc {
   [_timer invalidate];
+  [_transition invalidate];
   if (_listener) {
     for (const auto &address : {output, devices})
       AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &address,
@@ -81,9 +148,9 @@ bool alive(AudioObjectID id) {
 - (void)outputChanged {
   AudioObjectID previous = _output;
   _output = property(kAudioObjectSystemObject, output);
-  if (_player->state() != State::playing || !previous) return;
+  if ((_player->state() != State::playing && !_transition) || !previous) return;
   if (!_output || !alive(previous)) {
-    [self perform:@"pause"];
+    [self perform:_transition ? @"stop" : @"pause"];
   } else if (previous != _output) {
     // 有些蓝牙设备先切走默认输出，稍后才从设备列表消失。
     NSUInteger session = _session;
@@ -91,7 +158,8 @@ bool alive(AudioObjectID id) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
       dispatch_get_main_queue(), ^{
         Playback *host = weakSelf;
-        if (host && session == host->_session && !alive(previous)) [host perform:@"pause"];
+        if (host && session == host->_session && !alive(previous))
+          [host perform:host->_transition ? @"stop" : @"pause"];
       });
   }
 }
@@ -115,14 +183,207 @@ bool alive(AudioObjectID id) {
   _settings = settings;
   _titleSlideOption = settings.titleSlideOption;
   _lastPath = [settings playerString:@"PlayingFileName"];
+  _lastMember = [settings playerString:@"PlayingFileMember"];
   _lastSubTrack = [settings playerValue:@"PlayingFileSubTrack" fallback:0];
   _lastTime = [settings playerValue:@"PlayingTime" fallback:0];
   _library = std::make_unique<playlist::Library>(data.fileSystemRepresentation,
     [settings playerValue:@"PlayLists" fallback:100], [settings playerValue:@"ActiveList" fallback:0],
-    _lastPath.UTF8String, _lastSubTrack);
+    _lastPath.UTF8String, _lastSubTrack, _lastMember.UTF8String,
+    [[settings valuesInSection:@"PlayList"][@"IgnoreBadFiles"] boolValue]);
+  [self reloadPlaybackOptions];
+  [self reloadDeviceOptions];
+  [self reloadEqualizerOptions];
+  [self reloadListOptions];
   _playFollowCursor = [settings playerValue:@"PlayFollowCursor" fallback:0] != 0;
   _autoSwitch = [settings playerValue:@"AutoSwitchList" fallback:0] != 0;
   [self rebuildOrder];
+}
+
+- (void)reloadPlaybackOptions {
+  NSDictionary *values = [_settings valuesInSection:@"Playback"];
+  _stopWhenFail = [values[@"StopWhenFail"] boolValue];
+  _tracksInterval = std::clamp<NSInteger>([values[@"TracksInterval"] integerValue], 0, 10);
+  double speed = [values[@"Speed"] doubleValue];
+  if (!(speed > 0) || !std::isfinite(speed)) speed = 1.;
+  _player->setSpeed(speed);
+  NSInteger mode = [values[@"ReplayGainMode"] integerValue];
+  float preamp = [values[@"ReplayGainPreamp"] floatValue];
+  _player->setReplayGainOptions({static_cast<int>(std::clamp(mode, 0L, 2L)),
+                                 std::clamp(preamp, -96.f, 96.f)});
+  if (_stopWhenFail && _transition && !_failed.empty()) {
+    [self cancelTransition];
+    [self notify];
+  }
+}
+
+- (void)reloadDeviceOptions {
+  NSDictionary *values = [_settings valuesInSection:@"Device"];
+  NSInteger rate = [values[@"ResampleRate"] integerValue];
+  if (rate == -1) {
+    AudioDeviceID device = property(kAudioObjectSystemObject, output);
+    Float64 nominal = 0;
+    UInt32 size = sizeof(nominal);
+    const AudioObjectPropertyAddress address = {
+      kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+      kAudioObjectPropertyElementMain
+    };
+    if (device && AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &nominal) == noErr &&
+        std::isfinite(nominal) && nominal >= 1000.0 && nominal <= 768000.0)
+      rate = lround(nominal);
+    else
+      rate = 0; // 查询失败时交给 Player 按源输入采样率创建混音流
+  }
+  if (rate < 0) rate = 0;
+  audio::ChannelMixOptions options;
+  const NSInteger buffer = std::clamp<NSInteger>(
+    [values[@"BufferDuration"] integerValue] ?: 500, 100, 5000);
+  BASS_SetConfig(BASS_CONFIG_BUFFER, static_cast<DWORD>(buffer));
+  _player->setOutputDevice(std::max<NSInteger>(0, [values[@"OutputDevice"] integerValue]));
+  options.channels = static_cast<audio::OutputChannels>(
+    std::clamp<NSInteger>([values[@"OutputChannels"] integerValue], 0, 2));
+  options.normalize_matrix = [values[@"NormalizeMatrix"] boolValue];
+  options.resample_rate = static_cast<int>(rate);
+  options.resample_quality = std::clamp<NSInteger>(
+    [values[@"ResampleQuality"] integerValue], 0, 4);
+  _player->setChannelMixOptions(options);
+}
+
+- (void)reloadEqualizerOptions {
+  NSDictionary *values = [_settings valuesInSection:@"Equalizer"];
+  _equalizerProfile = values[@"Profile"] ? [values[@"Profile"] integerValue] : -2;
+  if (_equalizerProfile < -2 || _equalizerProfile > 12) _equalizerProfile = -2;
+  _equalizerProfileLast = values[@"ProfileLast"] ? [values[@"ProfileLast"] integerValue] : 0;
+  if (_equalizerProfileLast < -1 || _equalizerProfileLast > 12) _equalizerProfileLast = 0;
+
+  audio::EqualizerState fallback;
+  fallback.bands_db = eqPresets[0];
+  if (_equalizerProfile >= 0)
+    fallback.bands_db = eqPresets[static_cast<size_t>(_equalizerProfile)];
+  _equalizer = parseCurve(values[@"Current"], fallback);
+  _equalizerCustom = parseCurve(values[@"Custom"], _equalizer);
+  _equalizer.surround = std::clamp<NSInteger>([values[@"Surround"] integerValue], 0, 16);
+  _equalizer.balance = std::clamp<NSInteger>([_settings playerValue:@"Balance" fallback:0],
+                                             -100, 100) / 100.f;
+  _equalizer.enabled = _equalizerProfile != -2;
+  _equalizerCustom.surround = _equalizer.surround;
+  _equalizerCustom.balance = _equalizer.balance;
+  _player->setEqualizer(_equalizer);
+}
+
+- (BOOL)equalizerEnabled { return _equalizerProfile != -2; }
+- (NSInteger)equalizerProfile { return _equalizerProfile; }
+- (NSInteger)equalizerBand:(NSInteger)band {
+  return band >= 0 && band < 10 ? lround(_equalizer.bands_db[static_cast<size_t>(band)]) : 0;
+}
+- (NSInteger)equalizerPreamp { return lround(_equalizer.preamp_db); }
+- (NSInteger)equalizerBalance { return lround(_equalizer.balance * 10); }
+- (NSInteger)equalizerSurround { return _equalizer.surround; }
+
+- (void)saveEqualizer {
+  BOOL ok = [_settings saveValues:@{
+    @"Profile":@(_equalizerProfile), @"ProfileLast":@(_equalizerProfileLast),
+    @"Current":curveString(_equalizer), @"Custom":curveString(_equalizerCustom),
+    @"Surround":@(_equalizer.surround)
+  } inSection:@"Equalizer"];
+  [_settings savePlayerValue:lround(_equalizer.balance * 100) field:@"Balance"];
+  ok = ok && !_settings.warning.length;
+  if (!ok && _settings.warning.length) [self error:_settings.warning];
+}
+
+- (void)applyEqualizer:(BOOL)save {
+  _equalizer.enabled = _equalizerProfile != -2;
+  _player->setEqualizer(_equalizer);
+  if (save) [self saveEqualizer];
+  if (_refresh) _refresh();
+  if (_changed) _changed();
+}
+
+- (void)setEqualizerEnabled:(BOOL)enabled {
+  if (enabled == self.equalizerEnabled) return;
+  if (enabled) {
+    _equalizerProfile = _equalizerProfileLast == -2 ? -1 : _equalizerProfileLast;
+    if (_equalizerProfile < -1 || _equalizerProfile > 12) _equalizerProfile = -1;
+  } else {
+    _equalizerProfileLast = _equalizerProfile;
+    _equalizerProfile = -2;
+  }
+  [self applyEqualizer:YES];
+}
+
+- (void)selectEqualizerProfile:(NSInteger)profile {
+  if (profile < 0 || profile >= NSInteger(eqPresets.size())) return;
+  _equalizer.bands_db = eqPresets[static_cast<size_t>(profile)];
+  _equalizerProfile = profile;
+  [self applyEqualizer:YES];
+}
+
+- (void)selectEqualizerCustom {
+  _equalizer.preamp_db = _equalizerCustom.preamp_db;
+  _equalizer.bands_db = _equalizerCustom.bands_db;
+  _equalizerProfile = -1;
+  [self applyEqualizer:YES];
+}
+
+- (void)resetEqualizer {
+  _equalizer.preamp_db = 0;
+  _equalizer.bands_db.fill(0);
+  if (self.equalizerEnabled) {
+    _equalizerProfileLast = _equalizerProfile;
+    _equalizerProfile = -1;
+  }
+  [self applyEqualizer:YES];
+}
+
+- (void)toggleEqualizerSurround {
+  _equalizer.surround = _equalizer.surround ? 0 : 8;
+  [self applyEqualizer:YES];
+}
+
+- (void)changeEqualizerControl:(NSString *)control value:(NSInteger)value final:(BOOL)final {
+  NSInteger number = 0;
+  NSScanner *scanner = [NSScanner scannerWithString:[control substringFromIndex:
+    [control hasPrefix:@"eqfactor"] ? 8 : control.length]];
+  if ([control hasPrefix:@"eqfactor"] && [scanner scanInteger:&number] &&
+      number >= 0 && number < 10) {
+    if (!self.equalizerEnabled) return;
+    _equalizer.bands_db[static_cast<size_t>(number)] =
+      std::clamp<NSInteger>(value - 12, -12, 12);
+    if (_equalizerProfile != -1) {
+      _equalizerProfileLast = _equalizerProfile;
+      _equalizerProfile = -1;
+    }
+    _equalizerCustom = _equalizer;
+  } else if ([control isEqual:@"preamp"]) {
+    if (!self.equalizerEnabled) return;
+    _equalizer.preamp_db = std::clamp<NSInteger>(value - 12, -12, 12);
+    if (_equalizerProfile != -1) {
+      _equalizerProfileLast = _equalizerProfile;
+      _equalizerProfile = -1;
+    }
+    _equalizerCustom = _equalizer;
+  } else if ([control isEqual:@"balance"]) {
+    _equalizer.balance = std::clamp<NSInteger>(value - 10, -10, 10) / 10.f;
+  } else if ([control isEqual:@"surround"]) {
+    _equalizer.surround = std::clamp<NSInteger>(value, 0, 16);
+  } else {
+    return;
+  }
+  [self applyEqualizer:final];
+}
+
+- (void)restoreStartupPlayback {
+  NSDictionary *values = [_settings valuesInSection:@"Playback"];
+  if (![values[@"AutoPlay"] boolValue] || !_lastPath.length || _sourceRow || _transition) return;
+  size_t index = _library->playing();
+  const auto &list = _library->lists()[index];
+  size_t row = list.find(list.current);
+  if (row == list.rows.size() || list.rows[row].path != _lastPath.UTF8String ||
+      list.rows[row].subTrack != _lastSubTrack || list.rows[row].member != _lastMember.UTF8String) {
+    [self clearLastTrack];
+    return;
+  }
+  double seconds = [values[@"ContinuePlay"] boolValue] ? _lastTime / 1000. : 0;
+  [self openList:index row:row resetOrder:YES resume:seconds];
 }
 
 - (AppearanceSettings *)settings { return _settings; }
@@ -148,35 +409,98 @@ bool alive(AudioObjectID id) {
   if (_changed) _changed();
 }
 
-// 与原版一致，消费一次选中焦点。选中的正是当前曲目时继续正常切歌。
-- (BOOL)followCursor {
-  if (!_playFollowCursor || !_takeSelectedCursor) return NO;
+// 焦点只消费一次。选中的正是当前曲目时继续按模式切歌。
+- (NSUInteger)followRow {
+  if (!_playFollowCursor || !_takeSelectedCursor) return NSNotFound;
   NSUInteger row = _takeSelectedCursor();
   const auto &list = _library->active();
-  if (row >= list.rows.size() || list.rows[row].id == list.current) return NO;
-  [self playRow:row];
-  return YES;
+  return row < list.rows.size() && list.rows[row].id != list.current ? row : NSNotFound;
+}
+
+- (void)cancelTransition {
+  [_transition invalidate];
+  _transition = nil;
+  _failed.clear();
+}
+
+// 两类等待共用一个可取消的计时器。错误只等三秒，不再叠加曲间间隔。
+- (void)waitSeconds:(NSInteger)seconds action:(void (^)(Playback *))action {
+  [_transition invalidate];
+  __weak Playback *weakSelf = self;
+  _transition = [NSTimer timerWithTimeInterval:seconds repeats:NO block:^(NSTimer *timer) {
+    Playback *host = weakSelf;
+    if (!host || timer != host->_transition) return;
+    host->_transition = nil;
+    action(host);
+  }];
+  [NSRunLoop.mainRunLoop addTimer:_transition forMode:NSRunLoopCommonModes];
+}
+
+// 先确定目标行，让等待期间的「下一首」从该行继续。到时按行标识重新查找，防止排序后播错。
+- (void)advanceAfterFailure:(BOOL)failed {
+  const auto &list = _library->active();
+  auto count = list.rows.size();
+  size_t index = _library->index();
+  size_t row = _mode ? [self followRow] : NSNotFound;
+  BOOL reset = YES;
+  if (row == NSNotFound) {
+    if (!_mode) return;
+    if (_mode == 1) {
+      if (failed || !self.currentTrack) return;
+      index = _library->playing();
+      row = _library->lists()[index].find(_sourceRow);
+    } else {
+      size_t next = list.current ? list.find(list.current) + 1 : 0;
+      bool last = _mode == 4 ? _shuffle.last() : next >= count;
+      if (_autoSwitch && (!count || last)) {
+        if (++index == _library->lists().size()) {
+          if (_mode == 2) return;
+          index = 0;
+        }
+        [self selectList:index];
+        if (_library->active().rows.empty()) return;
+        row = 0;
+      } else {
+        if (!count || (_mode == 2 && last)) return;
+        reset = NO;
+        row = _mode == 4 ? _shuffle.move(1) : next % count;
+      }
+    }
+  }
+  const auto &target = _library->lists()[index];
+  auto id = target.rows[row].id;
+  if (_failed.contains({target.id, id})) return;
+  if (failed || !_tracksInterval) {
+    [self openList:index row:row resetOrder:reset resume:0];
+    return;
+  }
+  auto listID = target.id;
+  [self persisted:_library->mark(index, id)];
+  if (reset) [self rebuildOrder];
+  [self waitSeconds:_tracksInterval action:^(Playback *host) {
+    const auto &lists = host->_library->lists();
+    auto it = std::find_if(lists.begin(), lists.end(), [&](const auto &l) { return l.id == listID; });
+    if (it != lists.end()) {
+      auto pos = it->find(id);
+      if (pos < it->rows.size()) {
+        [host openList:it - lists.begin() row:pos resetOrder:NO resume:0];
+        return;
+      }
+    }
+    [host notify];
+  }];
 }
 
 - (void)tick {
-  if (_player->pollEnd()) {
+  auto completion = _player->pollCompletion();
+  if (completion != audio::Completion::none) {
     _preview = -1;
-    if (_mode != 0 && [self followCursor]) return;
-    const auto &list = _library->active();
-    auto count = list.rows.size();
-    bool last = _mode == 4 ? _shuffle.last() :
-      list.current && list.find(list.current) + 1 == count;
-    if (_mode == 1) _player->play();
-    else if (_mode >= 2 && _autoSwitch && (!count || last)) {
-      size_t next = _library->index() + 1;
-      if (next < _library->lists().size() || _mode != 2) {
-        [self selectList:next % _library->lists().size()];
-        if (!_library->active().rows.empty()) [self playRow:0];
-      }
-    } else if (_mode >= 2 && [self canPerform:@"next"]) {
-      [self perform:@"next"];
+    if (completion == audio::Completion::failed && self.currentTrack) {
+      auto index = _library->playing();
+      [self playbackFailedInList:index row:_library->lists()[index].find(_sourceRow) resetOrder:NO];
       return;
     }
+    if (completion == audio::Completion::ended) [self advanceAfterFailure:NO];
     if (_changed) _changed();
   }
   [self notify];
@@ -210,7 +534,7 @@ bool alive(AudioObjectID id) {
   if (_sourceRow) _lastTime = lround(_player->position() * 1000);
   NSMutableDictionary *values = [@{
     @"ActiveList":@(_library->active().slot), @"PlayLists":@(_library->lists().size()),
-    @"PlayingFileName":_lastPath, @"PlayingFileSubTrack":@(_lastSubTrack), @"PlayingTime":@(_lastTime),
+    @"PlayingFileName":_lastPath, @"PlayingFileMember":_lastMember, @"PlayingFileSubTrack":@(_lastSubTrack), @"PlayingTime":@(_lastTime),
     @"AutoSwitchList":@(_autoSwitch), @"PlayFollowCursor":@(_playFollowCursor),
     @"PlayMode":@(_mode), @"ShowElapsedTime":@(_elapsed)
   } mutableCopy];
@@ -234,14 +558,56 @@ bool alive(AudioObjectID id) {
 }
 
 // 只在曲目、标签或列表顺序变化时重建，播放进度刷新不会重置滚动。
+- (void)reloadListOptions {
+  NSDictionary *options = [_settings valuesInSection:@"PlayList"];
+  _readInfoMode = std::clamp<NSInteger>([options[@"ReadInfoMode"] integerValue], 0, 2);
+  _tagFormat = [options[@"TagFormat"] isEqual:@"0"] ? "" : [options[@"TagTitleFormat"] ?: @"%A - %T" UTF8String];
+  _defaultFormat = [options[@"DefTitleFormat"] ?: @"%F" UTF8String];
+  _fields = playlist::formatFields(_tagFormat);
+  _fields.merge(playlist::formatFields(_defaultFormat));
+  ++_formatRevision;
+  _pendingTags.clear();
+  if (self.currentTrack) {
+    size_t index = _library->playing();
+    if (_library->lists()[index].id == _sourceList)
+      [self readBatch:index start:_library->lists()[index].find(_sourceRow) count:1];
+  }
+  [self rebuildInfo];
+  if (_refresh) _refresh();
+  if (_refreshStatus) _refreshStatus();
+}
+
+- (NSString *)displayTitle:(const playlist::Track &)row {
+  return @(row.display(_tagFormat, _defaultFormat).c_str()) ?: @"";
+}
+
+- (NSString *)trackTip:(NSUInteger)index {
+  const auto &rows = _library->active().rows;
+  if (index >= rows.size()) return nil;
+  const auto &row = rows[index];
+  NSString *title = row.title.empty() ? [self displayTitle:row] : @(row.title.c_str());
+  NSMutableString *tip = [NSMutableString stringWithFormat:@"标　题：%@", title];
+  if (!row.artist.empty()) [tip appendFormat:@"\n艺术家：%@", @(row.artist.c_str())];
+  if (!row.album.empty()) [tip appendFormat:@"\n专　辑：%@", @(row.album.c_str())];
+  auto info = &row == self.currentTrack ? _player->format() :
+    playlist::formatInfo(row.fileType(), row.sampleRate, row.bitrate, row.channels);
+  if (!info.empty()) [tip appendFormat:@"\n格　式：%@", @(info.c_str())];
+  NSInteger seconds = row.duration / 1000;
+  if (&row == self.currentTrack) seconds = _player->duration();
+  if (seconds) [tip appendFormat:@"\n长　度：%ld:%02ld", seconds / 60, seconds % 60];
+  [tip appendFormat:@"\n文件名：%@", @(row.path.c_str())];
+  if (!row.member.empty()) [tip appendFormat:@"\n压缩包成员：%@", @(row.member.c_str())];
+  return tip;
+}
+
 - (void)rebuildInfo {
   if (!_sourceRow) {
-    _infoItems = nil;
+    _infoItems = _failureMessage ? @[_failureMessage] : nil;
     return;
   }
   const auto *track = self.currentTrack;
   if (!track) return;
-  NSString *name = @(track->label().c_str()) ?: @(_player->title().c_str());
+  NSString *name = [self displayTitle:*track];
   for (const auto &list : _library->lists()) {
     if (list.id == _sourceList) {
       name = [NSString stringWithFormat:@"%zu.%@", list.find(_sourceRow) + 1, name];
@@ -300,35 +666,78 @@ bool alive(AudioObjectID id) {
   return ok;
 }
 
+- (void)clearLastTrack {
+  _lastPath = _lastMember = @"";
+  _lastSubTrack = _lastTime = 0;
+  _sourceList.clear();
+  _sourceRow = 0;
+  _failureMessage = nil;
+  _infoItems = nil;
+}
+
 - (BOOL)startList:(NSUInteger)index row:(NSUInteger)row resetOrder:(BOOL)reset {
+  [self cancelTransition];
+  return [self openList:index row:row resetOrder:reset resume:0];
+}
+
+- (void)playbackFailedInList:(NSUInteger)index row:(NSUInteger)row resetOrder:(BOOL)reset {
+  const auto &list = _library->lists()[index];
+  const auto &track = list.rows[row];
+  _player->close();
+  [self clearLastTrack];
+  _failureMessage = [NSString stringWithFormat:@"无法播放「%@」", @(track.label().c_str())];
+  _infoItems = @[_failureMessage];
+  [self persisted:_library->mark(index, track.id)];
+  if (reset) [self rebuildOrder];
+  // 单曲模式不自动重试，同一轮失败不能在循环列表间无限往复。
+  if (!_stopWhenFail && _mode >= 2) {
+    _failed.emplace(list.id, track.id);
+    [self waitSeconds:3 action:^(Playback *host) {
+      [host advanceAfterFailure:YES];
+      if (!host->_transition) host->_failed.clear();
+      [host notify];
+    }];
+  }
+  if (_changed) _changed();
+  [self notify];
+}
+
+- (BOOL)openList:(NSUInteger)index row:(NSUInteger)row resetOrder:(BOOL)reset resume:(double)seconds {
   if (index >= _library->lists().size()) return NO;
   const auto &list = _library->lists()[index];
   if (row >= list.rows.size()) return NO;
   const auto &track = list.rows[row];
   [self observeOutput];
-  if (!_player->open(track)) {
-    [self error:[NSString stringWithFormat:@"无法播放「%@」，请检查文件和音频输出设备。",
-                 @(track.label().c_str())]];
-    [self notify];
+  ++_session;
+  _preview = -1;
+  if (!_player->open(track, seconds)) {
+    [self playbackFailedInList:index row:row resetOrder:reset];
     return NO;
   }
+  _failed.clear();
+  _failureMessage = nil;
   _lastPath = @(track.path.c_str());
+  _lastMember = @(track.member.c_str());
   _lastSubTrack = track.subTrack;
   _sourceRow = track.id;
   _sourceList = list.id;
-  ++_session;
-  _preview = -1;
   [self persisted:_library->mark(index, track.id)];
+  [self readBatch:index start:row count:1];
   _infoItems = nil;
   [self rebuildInfo];
   if (reset) [self rebuildOrder];
   if (_changed) _changed();
+  if (_locateAfterOpen && _currentChanged) _currentChanged();
   [self notify];
   return YES;
 }
 
 - (BOOL)playRow:(NSUInteger)row {
-  return [self startList:_library->index() row:row resetOrder:YES];
+  const auto &list = _library->active();
+  const bool sameItem = row < list.rows.size() && list.current &&
+    list.rows[row].id == list.current && _sourceList == list.id &&
+    _sourceRow == list.current && _player->state() != State::stopped;
+  return [self startList:_library->index() row:row resetOrder:!sameItem];
 }
 
 - (BOOL)openFiles:(NSArray<NSURL *> *)files {
@@ -337,38 +746,61 @@ bool alive(AudioObjectID id) {
 
 // 标签回到主线程时，用户可能已排序、删行、改标签或切换列表。
 - (void)readBatch:(NSUInteger)index start:(size_t)start count:(size_t)count {
-  if (count <= 5) return;
+  if (!count) return;
   const auto &list = _library->lists()[index];
   auto listID = list.id;
-  auto batch = std::make_shared<std::vector<playlist::Track>>(
-    list.rows.begin() + start, list.rows.begin() + start + count);
+  auto initial = std::make_shared<std::vector<playlist::Track>>();
+  for (size_t i = start; i < start + count && i < list.rows.size(); ++i) {
+    const auto &row = list.rows[i];
+    if (!row.subTrack && row.member.empty() && _pendingTags.emplace(listID, row.id).second)
+      initial->push_back(row);
+  }
+  if (initial->empty()) return;
+  auto fields = _fields;
+  NSUInteger revision = _formatRevision;
   __weak Playback *weakSelf = self;
   dispatch_async(_tags, ^{
-    for (auto &track : *batch) playlist::readTags(track);
+    using Result = std::pair<size_t, playlist::Track>;
+    auto changes = std::make_shared<std::unordered_map<playlist::Id, Result>>();
+    for (size_t i = 0; i < initial->size(); ++i) {
+      auto track = (*initial)[i];
+      if (playlist::refreshTags(track, fields))
+        changes->emplace(track.id, Result{i, std::move(track)});
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
       Playback *host = weakSelf;
-      if (!host) return;
+      if (!host || revision != host->_formatRevision) return;
+      for (const auto &row : *initial) host->_pendingTags.erase({listID, row.id});
+      if (changes->empty()) return;
       const auto &lists = host->_library->lists();
       auto it = std::find_if(lists.begin(), lists.end(), [&](const auto &l) { return l.id == listID; });
       if (it == lists.end()) return;
-      std::unordered_map<playlist::Id, const playlist::Track *> tags;
-      for (const auto &track : *batch) tags.emplace(track.id, &track);
       auto updated = *it;
       bool changed = false;
       for (auto &row : updated.rows) {
-        auto result = tags.find(row.id);
-        if (result == tags.end() || row.path != result->second->path || row.duration ||
-            !row.artist.empty() || !row.album.empty() || !row.title.empty()) continue;
-        row = *result->second;
+        auto result = changes->find(row.id);
+        if (result == changes->end() || row != (*initial)[result->second.first]) continue;
+        row = std::move(result->second.second);
         changed = true;
       }
       if (!changed) return;
-      [host persisted:host->_library->save(it - lists.begin(), std::move(updated))];
+      if (!host->_library->save(it - lists.begin(), std::move(updated))) {
+        [host error:@"无法保存播放列表中的文件信息。"];
+        return;
+      }
       [host rebuildInfo];
       if (host.refresh) host.refresh();
+      if (host.refreshStatus) host.refreshStatus();
       if (host.changed) host.changed();
     });
   });
+}
+
+- (void)refreshVisibleRows:(NSRange)range {
+  if (_readInfoMode == 2) return;
+  size_t count = _library->active().rows.size();
+  if (range.location < count)
+    [self readBatch:_library->index() start:range.location count:MIN(range.length, count - range.location)];
 }
 
 - (BOOL)importFiles:(NSArray<NSURL *> *)files list:(NSUInteger)index
@@ -387,13 +819,15 @@ bool alive(AudioObjectID id) {
   if (index == NSNotFound) {
     size_t count = rows.size();
     BOOL ok = [self persisted:_library->create(newName.UTF8String, std::move(rows))];
-    if (ok) [self readBatch:_library->index() start:0 count:count];
+    if (ok && _readInfoMode == 1) [self readBatch:_library->index() start:0 count:count];
     [self reload];
     return ok;
   }
   if (index >= _library->lists().size()) return NO;
   auto list = _library->lists()[index];
-  bool play = replace || (!list.current && _player->state() == State::stopped);
+  // 外部拖放只负责添加文件。Sonic 的拖放路径不会因为播放器处于停止状态
+  // 就自动播放第一首，只有「打开文件」这种明确的替换操作才会起播。
+  bool play = replace;
   if (replace) {
     list.rows.clear();
     list.current = 0;
@@ -402,13 +836,11 @@ bool alive(AudioObjectID id) {
   auto count = rows.size();
   list.insert(at, std::move(rows));
   if (!_library->save(index, std::move(list))) return [self persisted:NO];
-  [self readBatch:index start:at count:count];
+  if (_readInfoMode == 1) [self readBatch:index start:at count:count];
   if (replace) {
     _player->stop();
-    _lastPath = @"";
-    _lastSubTrack = _lastTime = 0;
-    _sourceList.clear();
-    _sourceRow = 0;
+    [self cancelTransition];
+    [self clearLastTrack];
   }
   [self reload];
   if (index == _library->index() && _selected) _selected(NSMakeRange(at, replace ? 1 : count));
@@ -464,6 +896,7 @@ bool alive(AudioObjectID id) {
   auto count = list.rows.size();
   if ([command isEqual:@"play"]) return (count || _player->state() == State::paused) && _player->state() != State::playing;
   if ([command isEqual:@"pause"]) return _player->state() == State::playing;
+  if ([command isEqual:@"stop"] && _transition) return YES;
   if ([command isEqual:@"stop"] || [command isEqual:@"progress"]) return _player->state() != State::stopped;
   if (count && ([command isEqual:@"prev"] || [command isEqual:@"next"])) {
     if (_mode == 1 || _mode == 3 || _mode == 4) return YES;
@@ -480,17 +913,14 @@ bool alive(AudioObjectID id) {
     [self chooseFiles:command];
     return;
   }
+  [self cancelTransition];
   ++_session;
   _preview = -1;
   const auto &list = _library->active();
   if ([command isEqual:@"closeFile"]) {
     _player->close();
     bool cleared = !self.currentTrack || _library->mark(_library->playing(), 0);
-    _lastPath = @"";
-    _lastSubTrack = _lastTime = 0;
-    _sourceRow = 0;
-    _infoItems = nil;
-    _sourceList.clear();
+    [self clearLastTrack];
     [self persisted:cleared];
   } else if ([command isEqual:@"back5"] || [command isEqual:@"forward5"]) {
     double target = _player->position() + ([command isEqual:@"back5"] ? -5 : 5);
@@ -505,14 +935,22 @@ bool alive(AudioObjectID id) {
     if (!_player->pause()) _player->stop();
   } else if ([command isEqual:@"stop"]) {
     _player->stop();
+    if (_failureMessage) [self clearLastTrack];
   } else if ([command isEqual:@"prev"] || [command isEqual:@"next"]) {
     int step = [command isEqual:@"next"] ? 1 : -1;
-    if (step > 0 && [self followCursor]) return;
+    NSUInteger cursor = step > 0 ? [self followRow] : NSNotFound;
+    if (cursor != NSNotFound) {
+      _locateAfterOpen = YES;
+      [self playRow:cursor];
+      _locateAfterOpen = NO;
+      return;
+    }
     auto count = list.rows.size();
     auto pos = list.current ? list.find(list.current) : (step > 0 ? count - 1 : 0);
     auto next = _mode == 4 ? _shuffle.move(step) : (pos + count + step) % count;
-    if (![self startList:_library->index() row:next resetOrder:NO] && _mode == 4)
-      _shuffle.move(-step);
+    _locateAfterOpen = YES;
+    [self startList:_library->index() row:next resetOrder:NO];
+    _locateAfterOpen = NO;
     return;
   }
   if (_changed) _changed();
@@ -549,7 +987,7 @@ bool alive(AudioObjectID id) {
   }
   [panel setText:playing ? @"播放" : _player->state() == State::paused ? @"暂停" : @"停止"
       forControl:@"status"];
-  [panel setText:_muted ? @"静音" : _player->channels() == 1 ? @"单声道" : @"立体声"
+  [panel setText:_muted ? @"静音" : @(playlist::channelLabel(_player->channels()).c_str())
       forControl:@"stereo"];
 }
 @end

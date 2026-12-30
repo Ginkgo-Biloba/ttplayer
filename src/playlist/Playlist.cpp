@@ -39,7 +39,7 @@ bool write(const fs::path &file, pugi::xml_document &doc) {
   return false;
 }
 
-bool loadList(const fs::path &path, List &list) {
+bool loadList(const fs::path &path, List &list, bool ignoreBadFiles) {
   pugi::xml_document doc;
   if (!read(path, doc, "PlayList")) return false;
   auto root = doc.document_element();
@@ -60,15 +60,53 @@ bool loadList(const fs::path &path, List &list) {
     t.artist = row.child_value("Artist");
     t.album = row.child_value("Album");
     t.duration = row.child("DurationMs").text().as_llong();
+    t.sampleRate = row.child("SampleRate").text().as_int();
+    t.bitrate = row.child("Bitrate").text().as_int();
+    t.channels = row.child("Channels").text().as_int();
+    // 旧版或不完整的缓存仍能先显示，缺少任何基础字段都需要重新读取。
+    if (row.child("Title") && row.child("Artist") && row.child("Album") && row.child("DurationMs") &&
+        row.child("SampleRate") && row.child("Bitrate") && row.child("Channels"))
+      t.revision = row.attribute("revision").value();
+    for (auto field : row.children("Tag"))
+      t.extraTags[field.attribute("name").value()] = field.child_value();
     t.subTrack = row.child("SubTrack").text().as_int();
     t.member = row.child_value("Member");
     if (t.duration < 0 || t.subTrack < 0) return false;
     list.next = std::max(list.next, t.id + 1);
+    if (ignoreBadFiles) {
+      // 只检查外层路径。权限不足等错误不能证明文件已丢失。
+      std::error_code ec;
+      const auto status = fs::status(t.path, ec);
+      if (status.type() == fs::file_type::not_found || (!ec && !fs::is_regular_file(status))) continue;
+    }
     list.rows.push_back(std::move(t));
   }
   if (list.find(list.current) == list.rows.size()) list.current = 0;
   return true;
 }
+}
+
+std::string channelLabel(int channels) {
+  if (channels == 1) return "单声道";
+  if (channels == 2) return "立体声";
+  return channels > 2 ? std::to_string(channels) + " 声道" : "";
+}
+
+std::string formatInfo(std::string type, int rate, int kbps, int channels) {
+  auto append = [&](const std::string &part) {
+    if (!part.empty()) type += (type.empty() ? "" : " ") + part;
+  };
+  if (rate > 0) {
+    auto khz = std::to_string(rate / 1000);
+    if (rate % 1000) {
+      khz += "." + std::to_string(1000 + rate % 1000).substr(1);
+      while (khz.back() == '0') khz.pop_back();
+    }
+    append(khz + "kHz");
+  }
+  if (kbps > 0) append(std::to_string(kbps) + "Kbps");
+  append(channelLabel(channels));
+  return type;
 }
 
 std::string Track::label() const {
@@ -88,14 +126,15 @@ void List::insert(size_t at, std::vector<Track> tracks) {
 }
 
 Library::Library(const fs::path &data, int scanHint, int activeSlot,
-                 const fs::path &lastFile, int subTrack) : root_(data / "PlayList") {
+                 const fs::path &lastFile, int subTrack, const std::string &member, bool ignoreBadFiles)
+    : root_(data / "PlayList") {
   try {
     int limit = std::clamp(scanHint, 100, maxSlots);
     for (int slot = 0; slot < limit; ++slot) {
       const auto file = slotPath(root_, slot);
       if (!fs::exists(file)) continue;
       List list;
-      if (!fs::is_regular_file(file) || !loadList(file, list)) {
+      if (!fs::is_regular_file(file) || !loadList(file, list, ignoreBadFiles)) {
         warning = "部分列表无法读取，已跳过并保留原文件。";
         continue;
       }
@@ -118,7 +157,7 @@ Library::Library(const fs::path &data, int scanHint, int activeSlot,
       for (size_t pass = 0; pass < lists_.size(); ++pass) {
         size_t index = !pass ? active_ : pass <= active_ ? pass - 1 : pass;
         auto &list = lists_[index];
-        auto matches = [&](const Track &t) { return t.path == lastFile && t.subTrack == subTrack; };
+        auto matches = [&](const Track &t) { return t.path == lastFile && t.subTrack == subTrack && t.member == member; };
         size_t row = list.find(list.current);
         if (row == list.rows.size() || !matches(list.rows[row])) {
           auto it = std::find_if(list.rows.begin(), list.rows.end(), matches);
@@ -187,10 +226,22 @@ bool Library::writeList(const List &list) {
     row.append_child("Path").text() = t.path.c_str();
     if (!t.member.empty()) row.append_child("Member").text() = t.member.c_str();
     if (t.subTrack) row.append_child("SubTrack").text() = t.subTrack;
-    if (!t.title.empty()) row.append_child("Title").text() = t.title.c_str();
-    if (!t.artist.empty()) row.append_child("Artist").text() = t.artist.c_str();
-    if (!t.album.empty()) row.append_child("Album").text() = t.album.c_str();
-    if (t.duration) row.append_child("DurationMs").text() = t.duration;
+    bool cached = !t.revision.empty();
+    if (cached) {
+      row.append_attribute("revision") = t.revision.c_str();
+      row.append_child("SampleRate").text() = t.sampleRate;
+      row.append_child("Bitrate").text() = t.bitrate;
+      row.append_child("Channels").text() = t.channels;
+      for (const auto &[key, value] : t.extraTags) {
+        auto tag = row.append_child("Tag");
+        tag.append_attribute("name") = key.c_str();
+        tag.text() = value.c_str();
+      }
+    }
+    if (cached || !t.title.empty()) row.append_child("Title").text() = t.title.c_str();
+    if (cached || !t.artist.empty()) row.append_child("Artist").text() = t.artist.c_str();
+    if (cached || !t.album.empty()) row.append_child("Album").text() = t.album.c_str();
+    if (cached || t.duration) row.append_child("DurationMs").text() = t.duration;
   }
   return write(slotPath(root_, list.slot), doc);
 }

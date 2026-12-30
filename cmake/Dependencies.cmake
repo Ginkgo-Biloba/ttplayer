@@ -65,6 +65,15 @@ foreach(name bass bassmix bassflac bassape bassopus basswv)
   list(APPEND bassLibraries "${dylib}")
   configure_file("${source}/${name}.txt" "${notices}/${name}.txt" COPYONLY)
 endforeach()
+# BASS_FX 官方 macOS 包同时包含旧 i386、x86_64 和 arm64 切片。首版只取当前构建架构。
+set(bassFxSource "${deps}/universal2/bassfx")
+set(bassFxDylib "${bassDir}/libbass_fx.dylib")
+if(NOT EXISTS "${bassFxDylib}" OR "${bassFxSource}/libbass_fx.dylib" IS_NEWER_THAN "${bassFxDylib}")
+  execute_process(COMMAND /usr/bin/lipo "${bassFxSource}/libbass_fx.dylib" -thin arm64 -output "${bassFxDylib}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND /usr/bin/codesign --force --sign - "${bassFxDylib}" COMMAND_ERROR_IS_FATAL ANY)
+endif()
+list(APPEND bassLibraries "${bassFxDylib}")
 # BASSmix 使用独立 API，不交给 BASS_PluginLoad 当解码器加载。
 foreach(name bass bassmix)
   add_library(${name} SHARED IMPORTED)
@@ -72,10 +81,14 @@ foreach(name bass bassmix)
     INTERFACE_INCLUDE_DIRECTORIES "${deps}/universal2/${name}/c")
 endforeach()
 target_link_libraries(bassmix INTERFACE bass)
+add_library(bass_fx SHARED IMPORTED)
+set_target_properties(bass_fx PROPERTIES IMPORTED_LOCATION "${bassFxDylib}"
+  INTERFACE_INCLUDE_DIRECTORIES "${bassFxSource}/c")
+target_link_libraries(bass_fx INTERFACE bass)
 
 add_library(player_audio STATIC src/audio/AudioSupport.cpp src/audio/Player.cpp
   src/playlist/Playlist.cpp src/playlist/Import.cpp)
 target_include_directories(player_audio PUBLIC src/audio src/playlist)
 target_include_directories(player_audio SYSTEM PUBLIC
   "${taglib}/taglib" "${taglib}/taglib/toolkit" "${CMAKE_BINARY_DIR}/taglib")
-target_link_libraries(player_audio PUBLIC tag bass pugixml miniz "-framework CoreFoundation")
+target_link_libraries(player_audio PUBLIC tag bass bassmix bass_fx pugixml miniz "-framework CoreFoundation")

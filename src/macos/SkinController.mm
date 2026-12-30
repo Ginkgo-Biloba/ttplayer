@@ -168,6 +168,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 }
 
 - (void)activationChanged:(NSNotification *)note {
+  if ([note.name isEqual:NSApplicationDidBecomeActiveNotification]) [self raiseVisibleWindows];
   if (![self windowOption:@"OpaqueWhenActive"] || ![self windowOption:@"AlphaPercent"]) return;
   if ([note.name isEqual:NSWindowDidBecomeKeyNotification]) [self applyOpacityForKeyWindow:note.object];
   else if ([note.name isEqual:NSApplicationDidBecomeActiveNotification]) [self applyOpacityForKeyWindow:NSApp.keyWindow];
@@ -188,7 +189,6 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
       if (_window.miniaturized) [self updateWindows];
     }
   } else [self warnIfNeeded:_settings];
-  if (_windowOptionsChanged) _windowOptionsChanged();
 }
 
 - (void)show {
@@ -383,20 +383,39 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   [self positionWindows];
 }
 
+- (void)raiseVisibleWindows {
+  // 仅在应用重新激活时整组前置。按原顺序从后往前移动，不抢被点击窗口的键盘焦点。
+  if (NSApp.modalWindow) return;
+  NSArray *panels = _windows.allValues;
+  NSWindow *settings = self.settingsWindow;
+  NSWindow *key = NSApp.keyWindow;
+  if (key && key != _window && key != settings && ![panels containsObject:key]) return;
+  for (NSWindow *window in NSApp.orderedWindows.reverseObjectEnumerator) {
+    if (window != _window && window != settings && ![panels containsObject:window]) continue;
+    if (window.visible && !window.miniaturized) [window orderFront:nil];
+  }
+}
+
 - (void)panelMouseDown:(SkinPanel *)panel {
   if (panel.window != _window || !_window.visible || _window.miniaturized) return;
-  // 前后顺序与几何吸附独立。只调整已显示的窗口，不建立父子关系或转移键盘焦点。
+  // 前后顺序与几何吸附独立。先把面板按主面板的原有规则排列，
+  // 再把设置窗口放到所有同层面板下面，避免拖动主面板后面板被设置窗口盖住。
+  NSWindow *settings = self.settingsWindow;
+  NSWindow *bottomPanel = nil;
   [_window orderFront:nil];
   for (NSString *role in self.panelRoles) {
     NSWindow *child = _windows[role];
     if (!child.visible || child.miniaturized) continue;
-    if (child.level == _window.level)
+    if (child.level == _window.level) {
       [child orderWindow:NSWindowBelow relativeTo:_window.windowNumber];
-    else [child orderFront:nil];
+      if (!bottomPanel) bottomPanel = child;
+    } else {
+      [child orderFront:nil];
+    }
   }
-  NSWindow *settings = self.settingsWindow;
-  if (settings.visible && !settings.miniaturized)
-    [settings orderWindow:NSWindowBelow relativeTo:_window.windowNumber];
+  if (settings.visible && !settings.miniaturized && bottomPanel &&
+      settings.level == _window.level)
+    [settings orderWindow:NSWindowBelow relativeTo:bottomPanel.windowNumber];
 }
 
 - (void)hidePanels {
@@ -439,6 +458,26 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     [panel setControl:@"volume" value:_volume];
     [panel setControl:@"minimode" enabled:_panels[@"mini"] != nil checked:NO];
     [panel setPlaybackMode:_mode];
+  }
+  SkinPanel *equalizer = _panels[@"equalizer"];
+  if (equalizer) {
+    BOOL enabled = _playback.equalizerEnabled;
+    [equalizer setControl:@"enabled" enabled:YES checked:enabled];
+    [equalizer setControl:@"profile" enabled:YES checked:NO];
+    [equalizer setControl:@"reset" enabled:YES checked:NO];
+    [equalizer setControl:@"preamp" enabled:enabled checked:NO];
+    [equalizer setControl:@"balance" enabled:YES checked:NO];
+    [equalizer setControl:@"surround" enabled:YES
+                  checked:_playback.equalizerSurround != 0];
+    for (NSInteger i = 0; i < 10; ++i)
+      [equalizer setControl:[NSString stringWithFormat:@"eqfactor%ld", i]
+                    enabled:enabled checked:NO];
+    [equalizer setControl:@"preamp" value:_playback.equalizerPreamp + 12];
+    [equalizer setControl:@"balance" value:_playback.equalizerBalance + 10];
+    [equalizer setControl:@"surround" value:_playback.equalizerSurround];
+    for (NSInteger i = 0; i < 10; ++i)
+      [equalizer setControl:[NSString stringWithFormat:@"eqfactor%ld", i]
+                      value:[_playback equalizerBand:i] + 12];
   }
 }
 
@@ -519,7 +558,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   for (NSString *role in _panels) {
     SkinPanel *panel = _panels[role];
     panel.delegate = self;
-    panel.menu = context;
+    panel.menu = [role isEqual:@"equalizer"] ? [self popupForResource:144] : context;
     if ([role isEqual:@"playlist"]) {
       (void)[[PlaylistView alloc] initWithPanel:panel playback:_playback
                                   layout:[_directory URLByAppendingPathComponent:file]];
@@ -582,6 +621,10 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     }
   } else if ([control isEqual:@"progress"]) {
     [_playback seek:value final:final];
+  } else if ([control isEqual:@"preamp"] || [control isEqual:@"balance"] ||
+             [control isEqual:@"surround"] || [control hasPrefix:@"eqfactor"]) {
+    [_playback changeEqualizerControl:control value:value final:final];
+    [self refreshControls];
   }
 }
 
@@ -620,10 +663,32 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     _playback.elapsed = !_playback.elapsed;
     [_settings savePlayerValue:_playback.elapsed field:@"ShowElapsedTime"];
     [self updatePlayback];
+  } else if ([control isEqual:@"enabled"]) {
+    [_playback setEqualizerEnabled:!_playback.equalizerEnabled];
+    [self refreshControls];
+  } else if ([control isEqual:@"profile"]) {
+    NSMenu *menu = [self popupForResource:144];
+    NSRect rect = [panel frameForControl:control];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(rect), NSMaxY(rect))
+                           inView:panel];
+  } else if ([control isEqual:@"reset"]) {
+    [_playback resetEqualizer];
+    [self refreshControls];
   } else {
     [_playback perform:control];
   }
 }
+
+- (BOOL)equalizerEnabled { return _playback.equalizerEnabled; }
+- (NSInteger)equalizerProfile { return _playback.equalizerProfile; }
+- (void)toggleEqualizer { [_playback setEqualizerEnabled:!_playback.equalizerEnabled]; [self refreshControls]; }
+- (void)selectEqualizerProfile:(NSInteger)profile {
+  [_playback selectEqualizerProfile:profile];
+  [self refreshControls];
+}
+- (void)selectEqualizerCustom { [_playback selectEqualizerCustom]; [self refreshControls]; }
+- (void)resetEqualizer { [_playback resetEqualizer]; [self refreshControls]; }
+- (void)toggleEqualizerSurround { [_playback toggleEqualizerSurround]; [self refreshControls]; }
 
 - (void)selectMode:(NSInteger)mode {
   _mode = mode;

@@ -40,6 +40,50 @@ int main(int argc, char **argv) {
   auto batch = collect({wav, wav, root / "离线.flac"}, true);
   CHECK(batch.size() == 3 && batch[1].artist == tags.artist && batch[0].title == tags.title);
 
+  CHECK(formatInfo("FLAC", 44100, 830, 6) == "FLAC 44.1kHz 830Kbps 6 声道");
+  CHECK(formatInfo("WAV", 48000, 0, 2) == "WAV 48kHz 立体声");
+  CHECK(formatInfo("", 0, 0, 0).empty());
+  {
+    auto track = batch.front();
+    CHECK(track.channels == 1 && track.sampleRate == 8000);
+    CHECK(track.extraTags.contains("TRACKNUMBER") && track.extraTags.contains("DATE"));
+    CHECK(!refreshTags(track, formatFields("%A %T %L %G %I %Y %D %R")));
+    auto fields = formatFields("%(Conductor) %T");
+    CHECK(refreshTags(track, fields) && track.extraTags.contains("CONDUCTOR"));
+    CHECK(!refreshTags(track, fields));
+    CHECK(track.display("%(Conductor)", "%F%E") == wav.filename().string());
+    track.extraTags["TRACKNUMBER"] = "07";
+    track.extraTags["DATE"] = "2025";
+    track.extraTags["CONDUCTOR"] = "指挥";
+    CHECK(track.display("%Y / %I / %(conductor)", "%F") == "2025 / 07 / 指挥");
+    CHECK(track.display("%(Album)", "%F") == tags.album);
+    CHECK(track.display("%(没有闭合", "%P") == folder.filename().string());
+    auto cache = root / "缓存";
+    Library db(cache);
+    auto saved = db.active();
+    saved.insert(0, {track});
+    CHECK(db.save(0, saved));
+    auto xmlFile = cache / "PlayList/0000.xml";
+    auto loaded = Library(cache).active().rows.front();
+    CHECK(loaded == saved.rows.front() && !refreshTags(loaded, fields));
+    // 模拟修改格式后未保存列表，以及老版本只写入部分字段的情况。
+    CHECK(refreshTags(loaded, formatFields("%(Arranger)")));
+    auto data = read(xmlFile);
+    auto begin = data.find("<Album>");
+    CHECK(begin != data.npos);
+    data.erase(begin, data.find("</Album>") + 8 - begin);
+    std::ofstream(xmlFile) << data;
+    loaded = Library(cache).active().rows.front();
+    CHECK(loaded.album.empty() && loaded.duration > 0 && refreshTags(loaded));
+    CHECK(loaded.album == tags.album && !refreshTags(loaded));
+    auto external = tags;
+    external.artist = "测试乙";
+    CHECK(updateTags(external) && refreshTags(loaded) && loaded.artist == "测试乙");
+    fs::rename(wav, root / "暂离.wav");
+    CHECK(!refreshTags(loaded) && loaded.artist == "测试乙");
+    fs::rename(root / "暂离.wav", wav);
+    CHECK(updateTags(tags));
+  }
   Library lib(root);
   CHECK(!fs::exists(xml));
   auto list = lib.active();
@@ -116,13 +160,43 @@ int main(int argc, char **argv) {
   CHECK(extra.save(0, list));
   Library stored(root / "子曲目");
   CHECK(stored.active().rows[1].subTrack == 2 && stored.active().rows[2].member == members[0].member);
+  Library remembered(root / "子曲目", 100, 0, archive, 0, members[0].member);
+  CHECK(remembered.active().current == stored.active().rows[2].id);
+  Library missingMember(root / "子曲目", 100, 0, archive, 0, "另一个.wav");
+  CHECK(!missingMember.active().current);
+  {
+    const auto data = root / "忽略缺失";
+    Library db(data);
+    auto mixed = db.active();
+    Track directory, member = members[0];
+    directory.path = folder;
+    member.member = "不存在.wav";
+    mixed.insert(0, {batch[2], batch[0], batch[1], parts[0], member, directory, batch[2]});
+    mixed.current = 3;
+    CHECK(db.save(0, mixed));
+    CHECK(db.create("全部离线", {batch[2]}) && db.mark(1, 1));
+    const auto file = data / "PlayList/0000.xml";
+    const auto before = read(file);
+    Library filtered(data, 100, 0, wav, 0, {}, true);
+    CHECK(filtered.warning.empty() && filtered.lists().size() == 2);
+    const auto &live = filtered.active();
+    CHECK(live.rows.size() == 4 && live.next == 8 && live.current == 3);
+    CHECK(live.rows[0].id == 2 && live.rows[1].id == 3);
+    CHECK(live.rows[2].path == cue && live.rows[3].member == member.member);
+    CHECK(filtered.lists()[1].rows.empty() && !filtered.lists()[1].current);
+    CHECK(filtered.flush() && read(file) == before);
+    CHECK(Library(data).active().rows.size() == 7);
+    CHECK(filtered.rename(0, "写回") && Library(data).active().rows.size() == 4);
+  }
   audio::Player player(true);
+  player.setReplayGainOptions({1, 0});
   for (const auto &track : stored.active().rows) {
-    CHECK(player.open(track));
+    CHECK(player.open(track, 1000) && player.position() < .2);
+    CHECK(player.open(track, .45) && std::abs(player.position() - .45) < .15);
     auto len = track.subTrack ? 1 : 2;
     CHECK(std::abs(player.duration() - len) < 0.01);
     CHECK(player.seek(len - 0.2));
-    for (int i = 0; i < 45 && !player.pollEnd(); ++i) std::this_thread::sleep_for(20ms);
+    for (int i = 0; i < 45 && player.pollCompletion() == audio::Completion::none; ++i) std::this_thread::sleep_for(20ms);
     CHECK(player.state() == audio::State::stopped && player.play());
     CHECK(player.position() < .2);
     player.stop();
