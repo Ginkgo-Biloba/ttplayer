@@ -18,3 +18,7 @@
 - BASSmix 使用独立 API。打包 `libbassmix.dylib` 和 `bassmix.txt`，不加入解码插件列表。仅依赖测试链接 `bassmix` 目标，从应用包的 `Contents/Frameworks` 加载。实际设备与播放器接入进度见[音频设备差异表](SETTINGS_DIFF.md#device)。
 - miniz、pugixml、utfcpp、TagLib 的许可文件及 BASS 各包的说明随应用放入 `Contents/Resources/Licenses`。本地构建成功不代表获得所有分发许可。发布前按所用版本和发行方式核对。
 - Debug、Release 的路径、窗口和依赖测试均通过。另对复制到中文目录的 Release 包进行隐藏启动与退出验证。测试无需真实输出设备，也不播放用户音乐。
+
+## 梦幻星空
+
+`src/visual/dream` 收录工作区 Dream、DreamMetal 和 VisualLab 的控制器与 Metal 着色器。TTPlayer 构建不依赖仓库外的源文件。Goom 1.9.3 的[原作者声明和来源](../resources/Licenses/GOOM-NOTICES.txt)及 [LGPL 文本](../resources/Licenses/LGPL-2.0.txt)一并安装到应用包 `Contents/Resources/Licenses`。

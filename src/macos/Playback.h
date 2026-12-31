@@ -1,5 +1,8 @@
 #pragma once
 #import <AppKit/AppKit.h>
+#import "AudioOutput.h"
+
+extern NSNotificationName const PlaybackOutputsChanged;
 
 #include "Playlist.hpp"
 #include "Player.hpp"
@@ -19,8 +22,17 @@
 @property(nonatomic, readonly) AppearanceSettings *settings;
 - (void)configure:(NSURL *)data settings:(AppearanceSettings *)settings;
 - (void)restoreStartupPlayback;
+- (audio::State)visualState;
+@property(nonatomic,readonly) NSUInteger trackRevision;
+- (int64_t)positionMs;
+- (int64_t)durationMs;
+- (void)seekToMs:(int64_t)time;
+- (void)readVisual:(NSInteger)mode count:(int)count samples:(std::vector<float> &)data;
 - (void)reloadPlaybackOptions;
 - (void)reloadDeviceOptions;
+@property(nonatomic, readonly) NSString *outputUID;
+- (NSArray<AudioOutput *> *)outputChoices;
+- (BOOL)selectOutputUID:(NSString *)uid;
 - (void)reloadEqualizerOptions;
 - (void)reloadListOptions;
 - (void)refreshVisibleRows:(NSRange)range;

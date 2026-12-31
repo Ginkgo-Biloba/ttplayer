@@ -7,7 +7,7 @@
 ## 现有基础
 
 - [播放器](../src/audio/Player.cpp)使用 Float32 解码源和 BASSmix 输出流播放本地文件或内存中的 ZIP 成员，已有音量、静音、曲目回放增益、CUE 相对进度、均衡器、平衡、环绕、矩阵和重采样。BASS_FX 的 macOS arm64 动态库已纳入依赖和 App 打包。
-- [设备监听](../src/macos/Playback.mm)跟踪默认输出和设备列表。默认输出消失或原设备离线时请求暂停，默认输出切换后延迟 300 毫秒复查原设备。主动切换到另一个可用输出与耳机断连要分开测试。尚未验证蓝牙断开瞬间是否会短暂外放。
+- [设备监听](../src/macos/Playback.mm)跟踪默认输出、所选设备的在线状态和设备列表。跟随系统时，默认输出改变后延迟 300 毫秒复查原设备，再决定是否切换。原设备离线则停止。主动切换到另一个可用输出与耳机断连要分开测试。尚未验证蓝牙断开瞬间是否会短暂外放。
 - [皮肤解析](../src/macos/SkinPanel.mm)已有均衡器按钮、十段滑块、前置、平衡和环绕。[皮肤控制器](../src/macos/SkinController.mm)和[右键菜单](../src/macos/PlayerMenus.mm)共用启用状态、预设、重设和环绕命令。[音频设备页](../src/macos/SettingsWindow.mm)按 dev 布局提供 BASS 软件输出缓冲和重采样设置。硬件缓冲帧数只读。
 - 播放速度使用 `BASS_FX_TempoCreate` 创建解码源的 Tempo 流，速度范围为 0.25 至 4.0 倍，音高属性固定为零。Tempo 流先进入 BASSmix，再经过均衡器、平衡和环绕处理。播放位置继续按源音频时间轴计算，修改速度时直接更新当前 Tempo 流，不重开歌曲。
 
@@ -45,7 +45,7 @@
 
 ## 音频设备页
 
-对照 [Windows 设备页 260](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/app/options_dialog.cpp#L2895-L2948)。页面已按紧凑单页接入，上半部分排列选项，下半部分显示当前默认设备信息。设备缓冲保留原位置并明确提示不支持，未生效的输出格式字段见[逐项进度](SETTINGS_DIFF.md#device)。
+对照 [Windows 设备页 260](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/app/options_dialog.cpp#L2895-L2948)。页面已按紧凑单页接入，上半部分排列选项，下半部分显示所选设备信息。硬件缓冲只读，具体字段见[逐项进度](SETTINGS_DIFF.md#device)。
 
 | 条目 | Windows `dev` | macOS 建议 |
 | --- | --- | --- |
@@ -63,17 +63,17 @@
 
 ### macOS 可补充的能力与边界
 
-- **按设备 UID 恢复，待接入。** [BASS_DEVICEINFO](https://www.un4seen.com/doc/bass/BASS_DEVICEINFO.html)在 macOS 的 `driver` 对应 Core Audio UID。跟随系统单独保存，手选设备保存 UID，启动、插拔时重新映射到 BASS 编号。不按名字或上次枚举顺序恢复，不修改系统默认输出。
-- **断连保护。** 跟随系统时，原设备仍在线的主动切换允许继续播放。指定设备时忽略无关的默认输出变化。目标设备消失或启动时找不到时，建议保留目标、曲目和进度，禁止自动外放。重新连接后由用户恢复。需验证系统自动改路由和应用收到通知的时间差。
+- **按设备 UID 恢复。** [BASS_DEVICEINFO](https://www.un4seen.com/doc/bass/BASS_DEVICEINFO.html)在 macOS 的 `driver` 对应 Core Audio UID。跟随系统单独保存，手选设备保存 UID，启动、插拔时重新映射到 BASS 编号。不按名字或上次枚举顺序恢复，不修改系统默认输出。
+- **断连保护。** 跟随系统时，原设备仍在线的主动切换允许继续播放。指定设备时忽略无关的默认输出变化。目标设备消失、启动时找不到或初始化失败时，停止并取消切歌，保留指定 UID，不标为坏歌，不改用其他输出。重新连接后由用户手动播放。需验证系统自动改路由和应用收到通知的时间差。
 - **显示真实设备信息。** 通过 [Core Audio 设备属性](https://developer.apple.com/documentation/coreaudio/audiohardwaredevice)按可读性展示输出连接类型、当前与支持的采样率、输出声道、缓冲帧数和延迟。沿用项目的 HAL 属性查询。共享模式下不主动改硬件频率。[BASS_Init](https://www.un4seen.com/doc/bass/BASS_Init.html)传入 44100 不等于设备已切到 44.1 kHz。
 - **分开三种缓冲概念。** [BASS 播放缓冲](https://www.un4seen.com/doc/bass/BASS_CONFIG_BUFFER.html)影响新播放流和效果调整响应。最终设备缓冲不能用 [BASS_CONFIG_DEV_BUFFER](https://www.un4seen.com/doc/bass/BASS_CONFIG_DEV_BUFFER.html)在 macOS 直接设置。设备更新周期可能间接影响系统缓冲，但会受系统取整和设备限制，不把它伪装成毫秒设备缓冲设置。单个缓冲的时长也不等于端到端延迟。
 - **独占另行验证。** Core Audio 提供 [Hog Mode](https://developer.apple.com/documentation/coreaudio/kaudiodevicepropertyhogmode)。属性可写只说明能尝试申请。独占所有权、实际输出格式和逐位一致要分别验证，首版不改系统设备状态。
 
 ### 生效时机与混音
 
-`dev` 页面写着设备等更改下次播放生效，但[保存逻辑](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/app/player_app.cpp#L4024)会调用[设备切换](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/audio/bass_engine.cpp#L1158)，可能释放当前流。macOS 主面板菜单和设置页共用 `Device/OutputDevice`。值为 0 时跟随系统，其他值为 BASS 设备编号。[切换命令](../src/macos/Playback.mm)记下当前曲目、位置和播放状态，释放旧输出后尝试重新打开。成功时恢复进度及暂停或停止状态。失败时尚不能自动恢复旧输出。缓冲、声道和采样率设置在新建播放流时生效。属性表显示所选设备的信息。
+`dev` 页面写着设备等更改下次播放生效，但[保存逻辑](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/app/player_app.cpp#L4024)会调用[设备切换](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/audio/bass_engine.cpp#L1158)，可能释放当前流。macOS 主面板菜单和设置页共用 `Device/OutputDeviceUID`，空字符串表示跟随系统。[切换命令](../src/macos/Playback.mm)记下当前曲目、位置和播放状态，释放旧输出后尝试重新打开。成功时恢复进度及播放或暂停状态，停止时不启动播放。旧版指定编号需手动重选一次，详见[存储规则](STORAGE.md#设置归属)。缓冲、声道和采样率设置在新建播放流时生效。属性表显示所选设备的信息。
 
-首版所有曲目统一通过 [BASSmix 混音流](https://www.un4seen.com/doc/bassmix/BASS_Mixer_StreamCreate.html)和[混音矩阵](https://www.un4seen.com/doc/bassmix/BASS_Mixer_ChannelSetMatrix.html)，即使目标采样率和源采样率相同也保持同一条 Float32 链路，避免直放与混音两套时钟和效果行为分叉。「跟随设备」目前查询 Core Audio 系统默认输出的标称采样率，读取失败时回退到源输入。手选设备与系统默认设备不同时，仍需改为查询实际选中的输出。源频率不同时由 BASSmix 完成采样率转换，质量通过源流的 `BASS_ATTRIB_SRC` 设置，创建前用 `BASS_CONFIG_SRC` 设定默认值。BASS 支持线性、8、16、32、64 点 sinc，初版默认 16 点。只有用户明确选择固定采样率时才使用固定目标频率，避免 Core Audio 和应用重复重采样。对照 [Windows 混音实现](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/audio/bass_engine.cpp#L1464)，5.1 下混左右各保留同侧前置，叠加约 0.707 倍中置和同侧后置，忽略低频效果声道。单声道取左右平均。标准化时每行除以该行系数绝对值之和与 1 的较大值。`dev` 的矩阵在选择「立体声」或「单声道」时才建立，顺序基本正确。输出仍是「源输入」且原文件是多声道时，它的环绕 DSP 假定双声道，不能直接照搬。macOS 应在最终输出已经确定为立体声后再施加平衡和环绕，单声道只施加适合单声道的处理，多声道源输入则先旁路这两项或明确要求下混。以实际通道顺序验证，不仅凭声道数推断布局。定位时清掉旧缓冲，按已播放位置计算时间，避免解码预读造成提前切歌。
+首版所有曲目统一通过 [BASSmix 混音流](https://www.un4seen.com/doc/bassmix/BASS_Mixer_StreamCreate.html)和[混音矩阵](https://www.un4seen.com/doc/bassmix/BASS_Mixer_ChannelSetMatrix.html)，即使目标采样率和源采样率相同也保持同一条 Float32 链路，避免直放与混音两套时钟和效果行为分叉。「跟随设备」在打开歌曲或切换设备时查询所选 Core Audio 设备的标称采样率。仅在输出选择跟随系统时查询默认设备。设备在线但读取采样率失败时按源输入处理。手选设备与系统默认设备不同时，仍需改为查询实际选中的输出。源频率不同时由 BASSmix 完成采样率转换，质量通过源流的 `BASS_ATTRIB_SRC` 设置，创建前用 `BASS_CONFIG_SRC` 设定默认值。BASS 支持线性、8、16、32、64 点 sinc，初版默认 16 点。只有用户明确选择固定采样率时才使用固定目标频率，避免 Core Audio 和应用重复重采样。对照 [Windows 混音实现](https://github.com/Ginkgo-Biloba/ttplayer/blob/dfc1d020963c7a86d29fd46e91e22c5cae6c2e6b/src/audio/bass_engine.cpp#L1464)，5.1 下混左右各保留同侧前置，叠加约 0.707 倍中置和同侧后置，忽略低频效果声道。单声道取左右平均。标准化时每行除以该行系数绝对值之和与 1 的较大值。`dev` 的矩阵在选择「立体声」或「单声道」时才建立，顺序基本正确。输出仍是「源输入」且原文件是多声道时，它的环绕 DSP 假定双声道，不能直接照搬。macOS 应在最终输出已经确定为立体声后再施加平衡和环绕，单声道只施加适合单声道的处理，多声道源输入则先旁路这两项或明确要求下混。以实际通道顺序验证，不仅凭声道数推断布局。定位时清掉旧缓冲，按已播放位置计算时间，避免解码预读造成提前切歌。
 
 <a id="verify"></a>
 ## 验证记录与验收
@@ -82,6 +82,7 @@
 | --- | --- |
 | 本机独立无声试验 | arm64、BASS 2.4.18.3、BASS_FX macOS arm64、无输出设备、浮点双声道。单段 BFX_PEAKEQ ＋6 dB 频响测试通过，BASSmix 44.1 kHz 转 48 kHz 及六声道矩阵测试通过。仅验证库能力和核心链路，未做真实扬声器听测 |
 | 本机只读设备查询 | 默认输出 UID 在 BASS 中匹配一项。设备当时为 44.1 kHz、双声道、512 帧，每缓冲约 11.61 毫秒。BASS 播放缓冲读值 500 毫秒。独占属性报告可写，未申请独占，未修改设备 |
+| 输出设备 | [无声测试](../tests/output.mm)覆盖同名设备、编号变化、冷启动缺失、播放与暂停时离线、取消错误切歌、重连和采样率读取。另用无效编号验证 BASS 初始化失败。本机两台输出的 UID 已通过 Core Audio 反查核对。使用合成静音 WAV，在实际默认设备上分别验证跟随系统和指定同一 UID，两种方式均能播放、暂停和恢复 |
 | 已有回归测试 | arm64 Release 的 `dependencies` 与 `playback` 通过。[依赖测试](../tests/dependencies.cpp)覆盖六声道 44.1 kHz 到立体声 48 kHz 的前左、前右和中置脉冲，尚未覆盖整套矩阵 |
 | M9 已验 | `audio_core` 覆盖 BASS_FX 版本、单段峰值响应、44.1 kHz 到 48 kHz 重采样、六声道到立体声矩阵、Float32 播放器链路、十段均衡、前置、平衡、环绕和暂停恢复。预设 XML 往返、真实扬声器听测、低采样率边界和整套矩阵仍待后续补充 |
-| M10 已验部分 | 内置及 TT601 皮肤上核对滑块、菜单勾选、启用恢复、预设、重设、环绕、换肤和 XML 往返。蓝牙断连、USB 拔插、切换失败回退、同名设备和系统默认变更仍待验。未做真实扬声器听测或独占验证 |
+| M10 已验部分 | 内置及 TT601 皮肤上核对滑块、菜单勾选、启用恢复、预设、重设、环绕、换肤和 XML 往返。蓝牙断连、USB 拔插和系统默认变更仍待实机验收。未做真实扬声器听测或独占验证 |

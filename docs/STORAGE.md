@@ -51,7 +51,10 @@ TTPlayer/
 | --- | --- |
 | 程序默认值 | C++ 成员初始值或构造函数。逐项核对重制版，不维护第二套完整 XML 默认模板 |
 | 全局选项 | `TTPlayer.xml`。包括外观模式、当前皮肤、音量、播放模式、播放位置、视觉类型和帧率 |
+| 音频输出 | `TTPlayer.xml` 的 `Device/OutputDeviceUID` 保存 Core Audio UID，空字符串表示跟随系统。没有新字段时，旧 `OutputDevice` 缺省或为 0 仍跟随系统。旧版正整数编号无法确认原设备，需手动重选一次，保存时移除旧字段 |
 | 窗口透明度和置顶 | 全局 `TTPlayer.xml` 的 `Player` 节点保存 `AlphaPercent`、`OpaqueWhenActive`、`TopMost`、`TopMost2`、`LyricTopMost` 和 `LyricTopMost2`。普通与迷你歌词分别记忆独立置顶状态，默认均为关。激活时的临时不透明和随主窗置顶的实际层级不写回。皮肤旁的 XML 不覆盖这些值 |
+| 视觉和全屏 | `TTPlayer.xml` 中的 `visual` 保存类型、帧率、逻辑像素档、频带、峰值开关、示波点数及线宽。`fullscreen` 保存显示模式、渲染比例和歌词设置。布局用 `rel_` 和 `pct_` 加 `all`、`star`、`spec`、`wave`、`album` 分别记忆。启用统一布局不覆盖各效果的值 |
+| 视觉配色 | 先读皮肤包内的 `Visual.xml`，再用皮肤旁 XML 的 `Visual` 节点覆盖配色及示波消逝速度 |
 | 全局颜色 | 桌面歌词、全屏歌词等不随皮肤切换的用户颜色写回 `TTPlayer.xml` |
 | 内置皮肤 | 应用资源中的 `Default.skn` 提供基准，用户覆盖写入外部 `Skin/Default.xml` |
 | 外置皮肤 | `Skin/Classic.skn` 对应 `Skin/Classic.skn.xml`。窗口歌词、列表字体、行高与配色、视觉配色、窗口位置按皮肤分别保存 |

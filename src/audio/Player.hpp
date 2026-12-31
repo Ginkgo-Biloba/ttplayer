@@ -54,8 +54,13 @@ public:
   void setReplayGainOptions(const ReplayGainOptions &options);
   void setEqualizer(const EqualizerState &state);
   void setChannelMixOptions(const ChannelMixOptions &options);
-  void setOutputDevice(int device);
+  void setOutputDevice(int device, const std::string &uid);
+  void releaseOutput();
+  bool outputFailed() const;
   float channelVolume() const;
+  // 仅从播放流的已缓冲数据采样，不推进解码流。
+  void visualSamples(std::vector<float> &samples, int frames, bool stereo) const;
+  bool visualSpectrum(std::vector<float> &bins, int count);
   // 手动停止不触发切歌。每次结束或通道失效只报告一次。
   Completion pollCompletion();
   double position() const;
@@ -66,8 +71,21 @@ public:
   const std::string &title() const { return title_; }
 
 private:
+  struct MelBandWeights {
+    int start_bin = 1;
+    std::vector<float> weights;
+  };
+  struct MelFilterBank {
+    int sample_rate = 0;
+    int band_count = 0;
+    std::vector<MelBandWeights> bands;
+  };
+  static MelFilterBank buildMelFilterBank(int sample_rate, int band_count);
+  MelFilterBank melBank_;
   bool silent_;
   int outputDevice_{};
+  std::string outputUID_;
+  bool outputFailed_{};
   bool initialized_{};
   unsigned stream_{};
   State state_{State::stopped};

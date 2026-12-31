@@ -1,5 +1,4 @@
 #import "SettingsControls.h"
-#include <initializer_list>
 
 namespace {
 void fill(NSRect rect, NSColor *color) {
@@ -102,25 +101,6 @@ NSColor *ink(NSControl *control) {
 - (void)scrollWheel:(NSEvent *)event {
   if ([self.target isKindOfClass:NSTextField.class]) [self.target scrollWheel:event];
   else [super scrollWheel:event];
-}
-
-- (void)drawRect:(NSRect)dirty {
-  fill(self.bounds, NSColor.controlBackgroundColor);
-  frame(self.bounds, NSColor.separatorColor);
-  CGFloat x = NSMidX(self.bounds), mid = NSMidY(self.bounds);
-  fill(NSMakeRect(0, mid, NSWidth(self.bounds), 1), NSColor.separatorColor);
-  for (int direction : {-1, 1}) {
-    CGFloat dy = self.isFlipped ? -direction : direction;
-    CGFloat y = mid + dy * mid / 2;
-    NSBezierPath *arrow = [NSBezierPath bezierPath];
-    [arrow moveToPoint:NSMakePoint(x - 3, y - dy)];
-    [arrow lineToPoint:NSMakePoint(x, y + 2 * dy)];
-    [arrow lineToPoint:NSMakePoint(x + 3, y - dy)];
-    arrow.lineWidth = 1.4;
-    [ink(self) setStroke];
-    [arrow stroke];
-  }
-  focus(self);
 }
 @end
 

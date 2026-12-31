@@ -21,6 +21,8 @@
 @property(nonatomic, readonly) NSSize minimumPanelSize, scaledPanelSize, scaledMinimumSize;
 @property(nonatomic) CGFloat skinScale;
 - (unsigned)resizeEdgesAt:(NSPoint)point;
+@property(nonatomic, readonly) NSRect visualBounds;
+@property(nonatomic, readonly) NSDictionary *visualStyle;
 @property(nonatomic, readonly) NSDictionary *listStyle;
 @property(nonatomic, readonly) NSImage *toolbarHot;
 @property(nonatomic, readonly) CGFloat scrollbarWidth;

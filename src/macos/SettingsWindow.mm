@@ -1,4 +1,5 @@
 #import "SettingsControls.h"
+#import "VisualController.h"
 #import "SettingsWindow.h"
 #import "AppearanceSettings.h"
 #import "Playback.h"
@@ -14,6 +15,7 @@ namespace {
 constexpr CGFloat width = 646, height = 474, sidebar = 128, titleHeight = 28;
 constexpr CGFloat inset = 10, formWidth = width - sidebar - 2 * inset - 16;
 constexpr CGFloat rowHeight = 25;
+constexpr CGFloat visualTabsTop = 132, visualTabsHeight = 130;
 
 NSScrollView *pageScroll() {
   NSScrollView *scroll = [NSScrollView new];
@@ -80,67 +82,12 @@ NSString *hex(NSColor *color) {
       lround(rgb.greenComponent * 255), lround(rgb.blueComponent * 255)];
 }
 
-AudioDeviceID defaultOutputDevice() {
-  AudioDeviceID device = kAudioObjectUnknown;
-  UInt32 size = sizeof(device);
-  const AudioObjectPropertyAddress defaultOutput = {
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyElementMain
-  };
-  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultOutput, 0, nullptr,
-                                &size, &device) != noErr)
-    return kAudioObjectUnknown;
-  return device;
-}
-
-AudioDeviceID coreAudioDeviceForBassIndex(DWORD index) {
-  if (index == 0)
-    return defaultOutputDevice();
-  BASS_DEVICEINFO info{};
-  if (!BASS_GetDeviceInfo(index, &info) || !info.driver)
-    return kAudioObjectUnknown;
-  CFStringRef wanted = CFStringCreateWithCString(nullptr, info.driver, kCFStringEncodingUTF8);
-  if (!wanted)
-    return kAudioObjectUnknown;
-  const AudioObjectPropertyAddress devices = {
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyElementMain
-  };
-  UInt32 size = 0;
-  AudioDeviceID result = kAudioObjectUnknown;
-  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices, 0, nullptr, &size) == noErr && size) {
-    NSMutableData *data = [NSMutableData dataWithLength:size];
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devices, 0, nullptr, &size,
-                                   data.mutableBytes) == noErr) {
-      auto *list = static_cast<AudioDeviceID *>(data.mutableBytes);
-      NSUInteger count = size / sizeof(AudioDeviceID);
-      for (NSUInteger i = 0; i < count; ++i) {
-        CFStringRef uid = nullptr;
-        UInt32 uidSize = sizeof(uid);
-        const AudioObjectPropertyAddress uidAddress = {
-          kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
-          kAudioObjectPropertyElementMain
-        };
-        if (AudioObjectGetPropertyData(list[i], &uidAddress, 0, nullptr, &uidSize, &uid) == noErr && uid) {
-          BOOL matches = CFEqual(uid, wanted);
-          CFRelease(uid);
-          if (matches) {
-            result = list[i];
-            break;
-          }
-        }
-      }
-    }
-  }
-  CFRelease(wanted);
-  return result;
-}
-
-NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
+NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioOutput *output) {
+  AudioDeviceID device = output.deviceID;
   if (device == kAudioObjectUnknown)
     return @[
       @[@"设备名称", @"所选输出设备不可用"],
-      @[@"设备 UID", @"—"],
+      @[@"设备 UID", output.uid ?: @"—"],
       @[@"标称采样率", @"—"],
       @[@"输出声道", @"—"],
       @[@"缓冲帧数", @"—"],
@@ -158,14 +105,7 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
     deviceName = [(__bridge NSString *)cfName copy];
     CFRelease(cfName);
   }
-  Float64 rate = 0;
-  size = sizeof(rate);
-  const AudioObjectPropertyAddress nominalRate = {
-    kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyElementMain
-  };
-  if (AudioObjectGetPropertyData(device, &nominalRate, 0, nullptr, &size, &rate) != noErr)
-    rate = 0;
+  int rate = output.sampleRate;
   UInt32 channels = 0;
   size = 0;
   const AudioObjectPropertyAddress streams = {
@@ -188,21 +128,10 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   };
   if (AudioObjectGetPropertyData(device, &buffer, 0, nullptr, &size, &frames) != noErr)
     frames = 0;
-  CFStringRef cfUid = nullptr;
-  size = sizeof(cfUid);
-  const AudioObjectPropertyAddress uid = {
-    kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyElementMain
-  };
-  NSString *deviceUid = @"—";
-  if (AudioObjectGetPropertyData(device, &uid, 0, nullptr, &size, &cfUid) == noErr && cfUid) {
-    deviceUid = [(__bridge NSString *)cfUid copy];
-    CFRelease(cfUid);
-  }
   return @[
     @[@"设备名称", deviceName],
-    @[@"设备 UID", deviceUid],
-    @[@"标称采样率", rate > 0 ? [NSString stringWithFormat:@"%.0f Hz", rate] : @"—"],
+    @[@"设备 UID", output.uid ?: @"—"],
+    @[@"标称采样率", rate > 0 ? [NSString stringWithFormat:@"%d Hz", rate] : @"—"],
     @[@"输出声道", channels ? [NSString stringWithFormat:@"%u", unsigned(channels)] : @"—"],
     @[@"缓冲帧数", frames ? [NSString stringWithFormat:@"%u", unsigned(frames)] : @"—"],
     @[@"设备状态", @"可用"]
@@ -460,6 +389,11 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   NSTextField *_listFont;
   SettingsNumberField *_distance, *_interval, *_rowHeight, *_speedCustom;
   SettingsNumberField *_listFontSize;
+  NSMutableArray<SettingsNumberField *> *_visualNumbers;
+  NSMutableArray<NSButton *> *_fullscreenChecks;
+  NSPopUpButton *_displayMode;
+  NSPopUpButton *_visualMode, *_layoutMode, *_layoutPosition, *_layoutPercent;
+  NSTextField *_fpsLabel, *_fsFont;
   NSPopUpButton *_speedMenu;
   NSPopUpButton *_deviceOutput, *_deviceChannels, *_deviceRate, *_deviceAlgorithm;
   NSButton *_deviceNormalize;
@@ -561,10 +495,14 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 }
 
 - (void)setSkins:(SkinController *)skins {
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  [center removeObserver:self name:PlaybackOutputsChanged object:_skins.playback];
   _skins = skins;
+  [center addObserver:self selector:@selector(outputsChanged:) name:PlaybackOutputsChanged object:skins.playback];
   skins.settingsWindow = self.window;
   [_scale selectItemWithTag:skins.skinScalePercent];
-  if (_page == 2 || _page == 5 || _page == 12) [self reloadCategory];
+  if (_page == 4 || _page == 13) [self selectPage:_page];
+  else if (_page == 2 || _page == 5 || _page == 12) [self reloadCategory];
 }
 
 - (void)navigate:(NSButton *)sender {
@@ -592,24 +530,30 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   _pageButtons = nil;
   _subtabs = nil;
   [self clearPageControls];
-  NSArray *titles = @{@4:@[@"常规", @"频谱分析", @"示波显示"],
-    @7:@[@"常规", @"窗口歌词", @"桌面歌词"], @13:@[@"布局", @"全屏歌词", @"梦幻星空"]}[@(_page)];
+  NSArray *titles = @{@4:@[@"梦幻星空", @"频谱分析", @"示波显示"],
+    @7:@[@"常规", @"窗口歌词", @"桌面歌词"]}[@(_page)];
   NSRect frame = NSMakeRect(sidebar + inset, 36, width - sidebar - 2 * inset, height - 85);
   if (titles) {
     _book = [[SettingsCanvas alloc] initWithFrame:frame];
     [_root addSubview:_book];
+    CGFloat top = 0, h = NSHeight(frame);
+    if (_page == 4) {
+      [self visualCommon];
+      top = visualTabsTop;
+      h = visualTabsHeight;
+    }
     NSBox *body = [NSBox new];
     body.boxType = NSBoxCustom;
     body.cornerRadius = 0;
     body.borderColor = NSColor.separatorColor;
     body.fillColor = NSColor.controlBackgroundColor;
     body.titlePosition = NSNoTitle;
-    place(_book, body, 0, 26, NSWidth(frame), NSHeight(frame) - 26);
+    place(_book, body, 0, top + 26, NSWidth(frame), h - 26);
     _subtabs = [NSTabView new];
     _subtabs.identifier = @"subpages";
     _subtabs.tabViewType = NSNoTabsNoBorder;
     _subtabs.drawsBackground = NO;
-    place(_book, _subtabs, 2, 31, NSWidth(frame) - 4, NSHeight(frame) - 34);
+    place(_book, _subtabs, 2, top + 31, NSWidth(frame) - 4, h - 34);
     _pageButtons = [NSMutableArray new];
     CGFloat x = 0;
     for (NSString *title in titles) {
@@ -626,7 +570,7 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
       tab.target = self;
       tab.action = @selector(changeTab:);
       CGFloat w = MAX(72u, title.length * 14 + 24);
-      place(_book, tab, x, 0, w, 27);
+      place(_book, tab, x, top, w, 27);
       x += w + 2;
       [_pageButtons addObject:tab];
     }
@@ -643,6 +587,7 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 
 - (void)changeTab:(NSButton *)tab {
   [self finishNumberEditing];
+  if (_page == 4) [self closeListPanels];
   if (tab.tag != _subpage) [_subtabs selectTabViewItemAtIndex:tab.tag];
 }
 
@@ -669,6 +614,8 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 }
 
 - (void)finishNumberEditing {
+  for (SettingsNumberField *field in _visualNumbers)
+    if (field.currentEditor) [self.window makeFirstResponder:nil];
   if (_distance.currentEditor || _interval.currentEditor || _rowHeight.currentEditor ||
       _deviceBuffer.currentEditor ||
       _replayGainPreamp.currentEditor ||
@@ -685,6 +632,20 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 
 - (void)windowDidUpdate:(NSNotification *)note {
   if (!self.window.visible || !_skins) return;
+  if (_page == 4) {
+    if (![_displayedSkin isEqual:_skins.selectedName]) [self selectPage:4];
+    else if (_visualMode.selectedTag != _skins.visual.mode) [_visualMode selectItemWithTag:_skins.visual.mode];
+  }
+  if (_page == 13) {
+    // 画面右键菜单也能改动这些选项。只同步对应控件，保留尚未保存的字体输入。
+    NSDictionary *fs = _skins.visual.fullscreen;
+    for (NSButton *box in _fullscreenChecks) {
+      BOOL checked = [fs[box.identifier] boolValue];
+      if (box.state != checked) box.state = checked;
+    }
+    NSInteger mode = [fs[@"display_mode"] integerValue];
+    if (_displayMode.selectedTag != mode) [_displayMode selectItemWithTag:mode];
+  }
   if ((_page == 5 || _page == 12) && ![_displayedSkin isEqual:_skins.selectedName])
     [self reloadCategory];
 }
@@ -704,6 +665,11 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 
 - (void)saveAll:(id)sender {
   [self finishNumberEditing];
+  if (_page == 13 && _fsFont) {
+    NSString *name = TTNormalizedFontFamilyList(_fsFont.stringValue);
+    if (![_skins.visual save:@{@"lyric_font_family":name} section:@"fullscreen"]) return [self showError:@"无法保存全屏字体"];
+    _fsFont.stringValue = name;
+  }
   if (_page == 5 && _listFont && [_displayedSkin isEqual:_skins.selectedName]) {
     NSString *family = TTNormalizedFontFamilyList(_listFont.stringValue);
     CGFloat size = _listFontSize ? _listFontSize.validatedValue : _skins.playlistView.listFont.pointSize;
@@ -1135,29 +1101,168 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   [self row:@"全局快捷键" control:button(@"录制按键") action:nullptr];
 }
 
-- (void)visual {
-  if (_subpage == 1) {
-    [self group:@"频谱分析"];
-    [self pending:@"使用较粗的频带" on:YES];
-    [self row:@"配色方案" control:button(@"选择方案…") action:nullptr];
-    for (NSString *name in @[@"高峰", @"顶端", @"中间", @"底端"])
-      [self row:name control:well(NSColor.controlAccentColor) action:nullptr];
-  } else if (_subpage == 2) {
-    [self group:@"示波显示"];
-    [self row:@"波形颜色" control:well(NSColor.controlAccentColor) action:nullptr];
-    [self pending:@"波形逐渐消逝" on:YES];
-    [self pendingText:@"消逝速度" value:@"3"];
-  } else {
-    [self group:@"主面板"];
-    [self option:@"视觉效果" values:@[@"不显示", @"梦幻星空", @"频谱分析", @"示波显示", @"专辑封面"] index:2];
-    [self pendingText:@"每秒帧数" value:@"25"];
-    [self pending:@"单击切换视觉效果" on:YES];
-    [self pending:@"双击进入全屏" on:NO];
-    [self group:@"文字显示"];
-    [self row:@"字体" control:button(@"选择字体…") action:nullptr];
-    [self row:@"颜色" control:well(NSColor.labelColor) action:nullptr];
-    [self row:@"配置文件" control:button(@"管理方案…") action:nullptr];
+- (void)visualGroupHeight:(CGFloat)height {
+  [_box setFrameSize:NSMakeSize(formWidth,19+height)];
+  _y += height;
+}
+
+- (void)visualPlace:(NSControl *)control key:(NSString *)key x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
+  control.identifier = key;
+  control.target = self;
+  control.action = @selector(visualChanged:);
+  place(_group,control,x,y,w,22);
+}
+
+- (NSPopUpButton *)visualPopup:(NSString *)key titles:(NSArray *)titles values:(NSArray *)values
+                         value:(NSInteger)value x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
+  NSPopUpButton *popup = choices(titles,0);
+  for (NSInteger i = 0; i < popup.numberOfItems; ++i) {
+    NSInteger tag = values ? [values[i] integerValue] : i;
+    [popup itemAtIndex:i].tag = tag;
+    if (tag == value) [popup selectItemAtIndex:i];
   }
+  [self visualPlace:popup key:key x:x y:y width:w];
+  return popup;
+}
+
+- (void)visualCheck:(NSString *)key title:(NSString *)title value:(BOOL)value x:(CGFloat)x y:(CGFloat)y {
+  NSButton *box = toggle(value);
+  box.title = title;
+  if ([key isEqual:@"lyric_transparent"])
+    box.toolTip = @"仅对「歌词全屏」生效。鼠标点击会落到下方窗口，可从「窗口 → 全屏显示 → 退出全屏」关闭。";
+  [box sizeToFit];
+  [self visualPlace:box key:key x:x y:y width:NSWidth(box.frame)+3];
+  [_fullscreenChecks addObject:box];
+}
+
+- (void)visualColor:(NSString *)key title:(NSString *)title value:(NSString *)value
+                  x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
+  SettingsColor *control = (SettingsColor *)well(TTVisualColor(value));
+  control.caption = control.accessibilityLabel = title;
+  if (!_listColors) _listColors = [NSMutableArray new];
+  [_listColors addObject:control];
+  [self visualPlace:control key:key x:x y:y width:w];
+}
+
+- (void)visualNumber:(NSString *)key title:(NSString *)title values:(NSDictionary *)values
+                 min:(double)min max:(double)max step:(double)step x:(CGFloat)x y:(CGFloat)y {
+  auto field = [[SettingsNumberField alloc] initWithKey:key value:[values[key] doubleValue]
+    min:min max:max increment:step label:title];
+  if (!_visualNumbers) _visualNumbers = [NSMutableArray new];
+  [_visualNumbers addObject:field];
+  [self visualPlace:field key:key x:x y:y width:44];
+  place(_group,field.stepper,x+44,y,18,22);
+}
+
+- (void)syncLayoutSlot {
+  NSDictionary *fs = _skins.visual.fullscreen;
+  _layoutMode.enabled = ![fs[@"unified"] boolValue];
+  NSString *slot = TTLayoutSlot(fs,_layoutMode.selectedTag);
+  [_layoutPosition selectItemWithTag:[fs[[@"rel_" stringByAppendingString:slot]] integerValue]];
+  [_layoutPercent selectItemWithTag:[(fs[[@"pct_" stringByAppendingString:slot]] ?: @100) integerValue]];
+}
+
+- (void)visualChanged:(NSControl *)sender {
+  NSString *key = sender.identifier;
+  NSString *section = _page == 13 ? @"fullscreen" : @"visual";
+  id value = nil;
+  if ([sender isKindOfClass:NSColorWell.class]) {
+    if (_page == 4) section = @"Visual";
+    value = hex(((NSColorWell *)sender).color);
+  } else if ([sender isKindOfClass:NSPopUpButton.class]) {
+    value = @(((NSPopUpButton *)sender).selectedTag);
+    if (sender == _layoutPosition || sender == _layoutPercent)
+      key = [key stringByAppendingString:TTLayoutSlot(_skins.visual.fullscreen,_layoutMode.selectedTag)];
+  } else if ([sender isKindOfClass:SettingsNumberField.class]) {
+    SettingsNumberField *number = (SettingsNumberField *)sender;
+    number.savedValue = number.validatedValue;
+    [number displayValue:number.savedValue];
+    value = @(number.savedValue);
+  } else if ([sender isKindOfClass:NSSlider.class]) {
+    value = @(lround(sender.doubleValue));
+    _fpsLabel.stringValue = [NSString stringWithFormat:@"%@ 帧/秒",value];
+  } else {
+    value = @(((NSButton *)sender).state);
+  }
+  NSDictionary *change = @{key:value};
+  if ([key isEqual:@"scope_fade"]) {
+    section = @"Visual";
+    change = @{@"Blur":@([value intValue] != 0), @"BlurSpeed":@[@3,@1,@3,@5][[value intValue]]};
+  }
+  if (![_skins.visual save:change section:section]) return [self showError:@"无法保存视觉设置"];
+  if (_page == 13) [self syncLayoutSlot];
+  [self status];
+}
+
+// dev 的选项和文字显示固定在标签区域外，子页只切换各效果的参数。
+- (void)visualCommon {
+  _form = [SettingsForm new];
+  place(_book,_form,0,0,NSWidth(_book.bounds),visualTabsTop-5);
+  _margin = 8;
+  _y = 0;
+  [self group:@"选项"];
+  NSDictionary *v = _skins.visual.options;
+  place(_group,label(@"视觉效果类型"),10,13,88,20);
+  _visualMode = [self visualPopup:@"visual_mode" titles:@[@"<不显示>",@"梦幻星空",@"频谱分析",@"示波显示",@"专辑封面"]
+    values:nil value:_skins.visual.mode x:106 y:10 width:150];
+  place(_group,label(@"分析显示速度"),10,43,88,20);
+  NSSlider *fps = [NSSlider new];
+  fps.minValue = 10;
+  fps.maxValue = 60;
+  fps.integerValue = [v[@"visual_fps"] intValue];
+  fps.continuous = YES;
+  [self visualPlace:fps key:@"visual_fps" x:106 y:39 width:150];
+  place(_group,label(@"10",11),106,59,24,15);
+  place(_group,label(@"60",11),241,59,24,15);
+  _fpsLabel = label([NSString stringWithFormat:@"%ld 帧/秒",fps.integerValue]);
+  place(_group,_fpsLabel,268,42,95,20);
+  place(_group,label(@"最大渲染尺寸"),10,82,88,20);
+  [self visualNumber:@"render_scale_percent" title:@"视觉效果最大渲染尺寸" values:v
+    min:5 max:100 step:5 x:106 y:79];
+  place(_group,label(@"%"),174,82,20,20);
+  [self visualGroupHeight:95];
+  _form = [SettingsForm new];
+  place(_book,_form,0,visualTabsTop+visualTabsHeight+13,NSWidth(_book.bounds),70);
+  _y = 0;
+  [self group:@"文字显示"];
+  place(_group,label(@"颜色"),10,13,70,20);
+  [self visualColor:@"TextColor" title:@"文字" value:_skins.visual.style[@"TextColor"] x:106 y:10 width:80];
+  [self visualGroupHeight:25];
+}
+
+- (void)visual {
+  _group = _form;
+  NSDictionary *v = _skins.visual.options, *s = _skins.visual.style;
+  if (_subpage == 0) {
+    place(_group,label(@"逻辑像素数量"),14,14,88,20);
+    [self visualPopup:@"dream_logical_preset" titles:@[@"380×240（原版）",@"480×270",@"480×360",
+      @"640×360",@"640×480",@"960×540",@"960×720"] values:nil
+      value:[v[@"dream_logical_preset"] integerValue] x:108 y:11 width:146];
+    place(_group,label(@"渲染逻辑尺寸将等比缩放到像素数量附近"),14,46,420,20);
+  } else if (_subpage == 1) {
+    place(_group,label(@"配色方案"),14,14,76,20);
+    NSArray *keys = @[@"SpectrumPeakColor",@"SpectrumTopColor",@"SpectrumMidColor",@"SpectrumBtmColor"];
+    NSArray *titles = @[@"高峰",@"顶端",@"中端",@"底端"];
+    for (int i = 0; i < 4; ++i)
+      [self visualColor:keys[i] title:titles[i] value:s[keys[i]] x:94+i*92 y:11 width:88];
+    place(_group,label(@"频谱柱数"),14,47,76,20);
+    [self visualPopup:@"spectrum_bars" titles:@[@"128",@"256",@"512"] values:@[@128,@256,@512]
+      value:[v[@"spectrum_bars"] integerValue] x:94 y:44 width:88];
+    [self visualCheck:@"spectrum_peak_hold" title:@"峰值保持" value:[v[@"spectrum_peak_hold"] boolValue] x:224 y:44];
+  } else {
+    place(_group,label(@"配色方案"),14,14,76,20);
+    [self visualColor:@"BlurScopeColor" title:@"波形" value:s[@"BlurScopeColor"] x:94 y:11 width:88];
+    place(_group,label(@"线条粗细"),214,14,76,20);
+    [self visualNumber:@"scope_line_width" title:@"线条粗细" values:v min:.5 max:16 step:.5 x:294 y:11];
+    place(_group,label(@"消逝速度"),14,47,76,20);
+    int speed = [s[@"BlurSpeed"] intValue];
+    [self visualPopup:@"scope_fade" titles:@[@"禁用",@"慢速",@"中速",@"快速"] values:nil
+      value:![s[@"Blur"] boolValue] ? 0 : speed <= 1 ? 1 : speed >= 5 ? 3 : 2 x:94 y:44 width:88];
+    place(_group,label(@"采样点数"),214,47,76,20);
+    [self visualPopup:@"scope_samples" titles:@[@"384",@"512",@"768",@"1024"] values:@[@384,@512,@768,@1024]
+      value:[v[@"scope_samples"] intValue] x:294 y:44 width:88];
+  }
+  _y = 74;
 }
 
 - (void)playlist {
@@ -1442,6 +1547,13 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 }
 
 - (void)changeDevice:(NSControl *)sender {
+  if (sender == _deviceOutput) {
+    AudioOutput *output = _deviceOutput.selectedItem.representedObject;
+    if (!output.selectable || ![_skins.playback selectOutputUID:output.selectionUID])
+      [self reloadPage];
+    [self status];
+    return;
+  }
   NSString *key = sender.identifier;
   id value = nil;
   if ([sender isKindOfClass:NSPopUpButton.class])
@@ -1462,16 +1574,26 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
     _deviceNormalize.enabled = _deviceChannels.indexOfSelectedItem != 0;
   if (sender == _deviceRate)
     _deviceAlgorithm.enabled = _deviceRate.selectedItem.tag > 0;
-  if (sender == _deviceOutput)
-    [self reloadDeviceInfoTable];
   [_skins.playback reloadDeviceOptions];
   [self status];
 }
 
-- (void)reloadDeviceInfoTable {
+- (void)populateOutputChoices {
+  [_deviceOutput removeAllItems];
+  _deviceOutput.autoenablesItems = NO;
+  for (AudioOutput *output in _skins.playback.outputChoices) {
+    NSMenuItem *item = [_deviceOutput.menu addItemWithTitle:output.name action:nil keyEquivalent:@""];
+    item.representedObject = output;
+    item.enabled = output.selectable;
+    if (output.selected) [_deviceOutput selectItem:item];
+  }
+}
+
+- (void)outputsChanged:(NSNotification *)notification {
+  if (_page != 11) return;
+  [self populateOutputChoices];
   if (!_deviceInfoValues || !_deviceOutput) return;
-  NSArray<NSArray<NSString *> *> *info = outputInfoForDevice(
-    coreAudioDeviceForBassIndex(static_cast<DWORD>(_deviceOutput.selectedItem.tag)));
+  NSArray<NSArray<NSString *> *> *info = outputInfoForDevice(_deviceOutput.selectedItem.representedObject);
   NSUInteger count = MIN(_deviceInfoValues.count, info.count);
   for (NSUInteger index = 0; index < count; ++index) {
     NSTextField *value = _deviceInfoValues[index];
@@ -1487,22 +1609,9 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
     return values[key] ? value : fallback;
   };
   [self group:@"选项"];
-  NSMutableArray<NSString *> *deviceTitles = [NSMutableArray arrayWithObject:@"跟随系统默认设备"];
-  NSMutableArray<NSNumber *> *deviceTags = [NSMutableArray arrayWithObject:@0];
-  for (DWORD index = 1;; ++index) {
-    BASS_DEVICEINFO info{};
-    if (!BASS_GetDeviceInfo(index, &info)) break;
-    if (!(info.flags & BASS_DEVICE_ENABLED) || !info.name) continue;
-    [deviceTitles addObject:[NSString stringWithUTF8String:info.name] ?: @"未命名设备"];
-    [deviceTags addObject:@(index)];
-  }
-  NSInteger selectedDevice = integer(@"OutputDevice", 0);
-  NSInteger selectedIndex = [deviceTags indexOfObject:@(selectedDevice)];
-  if (selectedIndex == NSNotFound) selectedIndex = 0;
-  _deviceOutput = choices(deviceTitles, selectedIndex);
+  _deviceOutput = [[SettingsPopup alloc] initWithFrame:NSZeroRect pullsDown:NO];
   _deviceOutput.identifier = @"OutputDevice";
-  for (NSInteger index = 0; index < NSInteger(deviceTags.count); ++index)
-    [_deviceOutput itemAtIndex:index].tag = deviceTags[index].integerValue;
+  [self populateOutputChoices];
 
   NSArray *channels = @[@"源输入", @"单声道", @"立体声"];
   _deviceChannels = choices(channels, std::clamp<NSInteger>(integer(@"OutputChannels", 0), 0, 2));
@@ -1596,8 +1705,7 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   _half = NO;
 
   [self group:@"设备信息"];
-  NSArray<NSArray<NSString *> *> *info = outputInfoForDevice(
-    coreAudioDeviceForBassIndex(static_cast<DWORD>(_deviceOutput.selectedItem.tag)));
+  NSArray<NSArray<NSString *> *> *info = outputInfoForDevice(_deviceOutput.selectedItem.representedObject);
   _deviceInfoValues = [NSMutableArray arrayWithCapacity:info.count];
   const CGFloat tableWidth = formWidth - 20;
   const CGFloat row = 23;
@@ -1622,7 +1730,7 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   _used = row * info.count + 20;
   _y += _used;
   [_box setFrameSize:NSMakeSize(formWidth, 19 + _used)];
-  [self note:@"输出设备由 macOS 系统管理。设备断开时，播放器会请求暂停。"];
+  [self note:@"输出设备不可用时停止播放。重新连接后，请手动播放。"];
 }
 
 - (void)skin {
@@ -1710,30 +1818,63 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 }
 
 - (void)fullscreen {
-  if (_subpage == 1) return [self lyricStyle:YES];
-  if (_subpage == 2) {
-    [self group:@"梦幻星空"];
-    [self option:@"内部分辨率" values:@[@"经典（最高 320 × 240）", @"800 × 800", @"自定义"] index:0];
-    [self pendingText:@"自定义宽度" value:@"800"];
-    [self pendingText:@"自定义高度" value:@"800"];
-    [self option:@"填充方式" values:@[@"拉伸", @"居中裁剪"] index:0];
-    [self pendingText:@"全屏每秒帧数" value:@"25"];
-    return;
-  }
-  [self group:@"全屏显示"];
-  [self option:@"显示器" values:@[@"当前显示器", @"主显示器"] index:0];
-  [self option:@"显示内容" values:@[@"歌词", @"视觉效果", @"歌词与视觉同屏"] index:2];
-  [self pending:@"对所有视觉效果使用统一布局" on:NO];
-  [self option:@"视觉效果" values:@[@"梦幻星空", @"频谱分析", @"示波显示", @"专辑封面"] index:0];
-  [self option:@"歌词位置" values:@[@"上方", @"下方", @"左侧", @"右侧"] index:1];
-  [self pendingText:@"歌词占比（％）" value:@"20"];
-  [self group:@"背景"];
-  [self pending:@"使用桌面背景" on:NO];
-  [self row:@"无封面时使用的图片" control:button(@"选择图片…") action:nullptr];
-  [self pendingText:@"封面透明度（％）" value:@"60"];
+  NSDictionary *fs = _skins.visual.fullscreen;
+  [self group:@"视觉效果与歌词同屏显示"];
+  place(_group,label(@"视觉效果"),10,13,70,20);
+  _layoutMode = [self visualPopup:@"edit_visual_type" titles:@[@"梦幻星空",@"频谱分析",@"示波显示",@"专辑封面"]
+    values:@[@1,@2,@3,@4] value:[fs[@"edit_visual_type"] intValue] x:82 y:10 width:134];
+  [self visualCheck:@"unified" title:@"对所有视觉效果使用统一设置" value:[fs[@"unified"] boolValue] x:242 y:10];
+  place(_group,label(@"位置布局"),10,42,70,20);
+  _layoutPosition = [self visualPopup:@"rel_" titles:@[@"重叠",@"并列（歌词在上）",@"并列（歌词在下）",
+    @"并列（歌词在左）",@"并列（歌词在右）"] values:nil value:0 x:82 y:39 width:145];
+  place(_group,label(@"歌词占据屏幕"),242,42,94,20);
+  _layoutPercent = [self visualPopup:@"pct_" titles:@[@"10%",@"20%",@"25%",@"30%",@"40%",@"50%",@"60%",@"70%",@"80%",@"100%"]
+    values:@[@10,@20,@25,@30,@40,@50,@60,@70,@80,@100] value:100 x:342 y:39 width:86];
+  [self syncLayoutSlot];
+  [self visualGroupHeight:54];
+
+  [self group:@"歌词全屏显示"];
+  _fullscreenChecks = [NSMutableArray new];
+  place(_group,label(@"字体"),10,13,36,20);
+  _fsFont = [NSTextField textFieldWithString:fs[@"lyric_font_family"] ?: @""];
+  _fsFont.identifier = @"lyric_font_family";
+  _fsFont.usesSingleLineMode = YES;
+  _fsFont.cell.scrollable = YES;
+  place(_group,_fsFont,50,10,298,22);
+  place(_group,label(@"字号"),358,13,37,20);
+  [self visualNumber:@"lyric_font_size" title:@"字号" values:fs min:12 max:96 step:1 x:400 y:10];
+  place(_group,label(@"淡入淡出"),10,41,70,20);
+  [self visualPopup:@"lyric_fade_mode" titles:@[@"无",@"1/16 高度",@"1/8 高度",@"1/4 高度"] values:nil
+    value:[fs[@"lyric_fade_mode"] intValue] x:82 y:38 width:110];
+  place(_group,label(@"垂直行距"),242,41,70,20);
+  [self visualNumber:@"lyric_line_space" title:@"垂直行距" values:fs min:0 max:64 step:1 x:314 y:38];
+  place(_group,label(@"像素"),382,41,40,20);
+  [self visualCheck:@"lyric_fade_current" title:@"淡入淡出当前行的歌词" value:[fs[@"lyric_fade_current"] boolValue] x:10 y:66];
+  [self visualCheck:@"lyric_karaoke" title:@"卡拉OK方式显示当前行歌词" value:[fs[@"lyric_karaoke"] boolValue] x:242 y:66];
+  [self visualCheck:@"lyric_transparent" title:@"透明背景并穿透鼠标点击" value:[fs[@"lyric_transparent"] boolValue] x:10 y:93];
+  [self visualCheck:@"lyric_auto_font" title:@"自动调整字体以适应歌词宽度" value:[fs[@"lyric_auto_font"] boolValue] x:242 y:93];
+  place(_group,label(@"颜色"),10,124,36,20);
+  NSArray *keys = @[@"lyric_color_text",@"lyric_color_hilight",@"lyric_color_bg"];
+  for (int i=0; i<3; ++i)
+    [self visualColor:keys[i] title:@[@"普通",@"加亮",@"背景"][i] value:fs[keys[i]] x:50+i*61 y:121 width:58];
+  place(_group,label(@"对齐方式"),242,124,70,20);
+  [self visualPopup:@"lyric_align" titles:@[@"左对齐",@"居中",@"右对齐"] values:nil
+    value:[fs[@"lyric_align"] intValue] x:314 y:121 width:110];
+  [self visualGroupHeight:136];
+
+  [self group:@"渲染选项"];
+  place(_group,label(@"显示模式"),10,13,70,20);
+  _displayMode = [self visualPopup:@"display_mode" titles:@[@"全屏",@"窗口"] values:nil
+    value:[fs[@"display_mode"] intValue] x:82 y:10 width:110];
+  [self visualGroupHeight:25];
 }
 
 - (void)clearPageControls {
+  _visualNumbers = nil;
+  _fullscreenChecks = nil;
+  _displayMode = nil;
+  _visualMode = _layoutMode = _layoutPosition = _layoutPercent = nil;
+  _fsFont = _fpsLabel = nil;
   _scale = nil;
   _snap = _slide = _resume = nil;
   _distance = _interval = _rowHeight = nil;

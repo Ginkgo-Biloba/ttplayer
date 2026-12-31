@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <set>
 
+NSNotificationName const PlaybackOutputsChanged = @"PlaybackOutputsChanged";
+
 namespace {
 using audio::State;
 const AudioObjectPropertyAddress output = {
@@ -27,10 +29,9 @@ UInt32 property(AudioObjectID device, const AudioObjectPropertyAddress &address)
   return value;
 }
 
-bool alive(AudioObjectID id) {
-  return property(id, {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
-                       kAudioObjectPropertyElementMain}) != 0;
-}
+const AudioObjectPropertyAddress deviceAlive = {
+  kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+};
 
 using EqPreset = std::array<float, 10>;
 constexpr std::array<EqPreset, 13> eqPresets{{
@@ -106,9 +107,11 @@ NSString *curveString(const audio::EqualizerState &state) {
   NSUInteger _session;
   NSTimer *_timer;
   AudioObjectPropertyListenerBlock _listener;
-  AudioObjectID _output;
+  AudioOutput *_output;
+  audio::ChannelMixOptions _mixOptions;
+  BOOL _followRate;
+  NSUInteger _outputRevision;
   BOOL _muted, _silent;
-  NSInteger _outputDevice;
   double _preview;
   audio::EqualizerState _equalizer, _equalizerCustom;
   NSInteger _equalizerProfile, _equalizerProfileLast;
@@ -129,6 +132,8 @@ NSString *curveString(const audio::EqualizerState &state) {
   [_timer invalidate];
   [_transition invalidate];
   if (_listener) {
+    if (_output.deviceID)
+      AudioObjectRemovePropertyListenerBlock(_output.deviceID, &deviceAlive, dispatch_get_main_queue(), _listener);
     for (const auto &address : {output, devices})
       AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &address,
         dispatch_get_main_queue(), _listener);
@@ -137,7 +142,6 @@ NSString *curveString(const audio::EqualizerState &state) {
 
 - (void)observeOutput {
   if (_silent || _listener) return;
-  _output = property(kAudioObjectSystemObject, output);
   __weak Playback *weakSelf = self;
   _listener = ^(UInt32, const AudioObjectPropertyAddress *) {
     [weakSelf outputChanged];
@@ -147,23 +151,93 @@ NSString *curveString(const audio::EqualizerState &state) {
       dispatch_get_main_queue(), _listener);
 }
 
-- (void)outputChanged {
-  AudioObjectID previous = _output;
-  _output = property(kAudioObjectSystemObject, output);
-  if ((_player->state() != State::playing && !_transition) || !previous) return;
-  if (!_output || !alive(previous)) {
-    [self perform:_transition ? @"stop" : @"pause"];
-  } else if (previous != _output) {
-    // 有些蓝牙设备先切走默认输出，稍后才从设备列表消失。
-    NSUInteger session = _session;
-    __weak Playback *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
-      dispatch_get_main_queue(), ^{
-        Playback *host = weakSelf;
-        if (host && session == host->_session && !alive(previous))
-          [host perform:host->_transition ? @"stop" : @"pause"];
-      });
+- (NSArray<AudioOutput *> *)availableOutputs {
+  return [AudioOutput available];
+}
+
+- (AudioDeviceID)defaultOutputID {
+  return property(kAudioObjectSystemObject, output);
+}
+
+- (NSArray<AudioOutput *> *)outputChoices {
+  AudioOutput *system = [AudioOutput new];
+  system.name = @"跟随系统默认设备";
+  system.followSystem = YES;
+  AudioDeviceID defaultID = self.defaultOutputID;
+  NSMutableArray *items = [NSMutableArray arrayWithObject:system];
+  system.selected = [_outputUID isEqual:@""];
+  BOOL found = system.selected;
+  for (AudioOutput *item in self.availableOutputs) {
+    if (item.deviceID == defaultID) {
+      system.deviceID = item.deviceID;
+      system.bassIndex = item.bassIndex;
+      system.uid = item.uid;
+    }
+    item.selected = [item.uid isEqual:_outputUID];
+    if (item.selected) found = YES;
+    [items addObject:item];
   }
+  if (!found) {
+    AudioOutput *missing = [AudioOutput new];
+    missing.uid = _outputUID;
+    missing.selected = YES;
+    missing.name = _outputUID ? @"所选设备不可用" : @"旧设备编号，请重新选择";
+    [items addObject:missing];
+  }
+  return items;
+}
+
+- (AudioOutput *)selectedOutput {
+  for (AudioOutput *item in self.outputChoices)
+    if (item.selected) return item;
+  return nil;
+}
+
+- (BOOL)selectOutputUID:(NSString *)uid {
+  if (!uid || ![_settings saveValues:@{@"OutputDeviceUID":uid} inSection:@"Device"]) return NO;
+  [self reloadDeviceOptions];
+  [NSNotificationCenter.defaultCenter postNotificationName:PlaybackOutputsChanged object:self];
+  return YES;
+}
+
+- (void)stopForUnavailableOutput {
+  if (_sourceRow && _player->state() != State::stopped)
+    _lastTime = lround(_player->position() * 1000);
+  [self cancelTransition];
+  ++_session;
+  _preview = -1;
+  _player->releaseOutput();
+  _sourceRow = 0;
+  _sourceList.clear();
+  _failureMessage = @"音频输出设备不可用，已停止播放";
+  [self rebuildInfo];
+  if (_changed) _changed();
+  [self notify];
+}
+
+- (void)outputChanged {
+  NSUInteger revision = ++_outputRevision;
+  [NSNotificationCenter.defaultCenter postNotificationName:PlaybackOutputsChanged object:self];
+  AudioOutput *next = self.selectedOutput;
+  if (_output.deviceID && next.followSystem && next.deviceID != _output.deviceID &&
+      (_player->state() != State::stopped || _transition)) {
+    // 部分蓝牙设备先改变系统默认输出，稍后才离线。复查前保持绑定原设备。
+    AudioDeviceID previous = _output.deviceID;
+    if (!property(previous, deviceAlive) || !next.deviceID) {
+      [self stopForUnavailableOutput];
+    } else {
+      __weak Playback *weakSelf = self;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+        dispatch_get_main_queue(), ^{
+          Playback *host = weakSelf;
+          if (!host || revision != host->_outputRevision) return;
+          if (!property(previous, deviceAlive)) [host stopForUnavailableOutput];
+          [host applyOutput:host.selectedOutput reopen:YES];
+        });
+      return;
+    }
+  }
+  [self applyOutput:next reopen:YES];
 }
 
 - (void)notify {
@@ -193,12 +267,28 @@ NSString *curveString(const audio::EqualizerState &state) {
     _lastPath.UTF8String, _lastSubTrack, _lastMember.UTF8String,
     [[settings valuesInSection:@"PlayList"][@"IgnoreBadFiles"] boolValue]);
   [self reloadPlaybackOptions];
+  [self observeOutput];
   [self reloadDeviceOptions];
   [self reloadEqualizerOptions];
   [self reloadListOptions];
   _playFollowCursor = [settings playerValue:@"PlayFollowCursor" fallback:0] != 0;
   _autoSwitch = [settings playerValue:@"AutoSwitchList" fallback:0] != 0;
   [self rebuildOrder];
+}
+
+- (audio::State)visualState { return _player->state(); }
+- (int64_t)positionMs { return std::llround((_preview < 0 ? _player->position() : _preview)*1000); }
+- (int64_t)durationMs { return std::llround(_player->duration()*1000); }
+- (void)seekToMs:(int64_t)time {
+  if (![self canPerform:@"progress"]) return;
+  _preview = -1;
+  if (!_player->seek(std::clamp(time/1000.,0.,_player->duration()))) [self error:@"无法跳转到指定位置。"];
+  [self notify];
+}
+
+- (void)readVisual:(NSInteger)mode count:(int)count samples:(std::vector<float> &)data {
+  if (mode == 2) _player->visualSpectrum(data, count);
+  else _player->visualSamples(data, mode == 1 ? 512 : count, mode == 1);
 }
 
 - (void)reloadPlaybackOptions {
@@ -219,50 +309,60 @@ NSString *curveString(const audio::EqualizerState &state) {
 }
 
 - (void)reloadDeviceOptions {
+  ++_outputRevision;
   NSDictionary *values = [_settings valuesInSection:@"Device"];
-  NSInteger selectedDevice = std::max<NSInteger>(0, [values[@"OutputDevice"] integerValue]);
-  const auto *savedTrack = self.currentTrack;
-  const State savedState = _player->state();
-  const double savedPosition = savedTrack ? _player->position() : 0;
-  const BOOL deviceChanged = _outputDevice != selectedDevice;
-  NSInteger rate = [values[@"ResampleRate"] integerValue];
-  if (rate == -1) {
-    AudioDeviceID device = property(kAudioObjectSystemObject, output);
-    Float64 nominal = 0;
-    UInt32 size = sizeof(nominal);
-    const AudioObjectPropertyAddress address = {
-      kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
-      kAudioObjectPropertyElementMain
-    };
-    if (device && AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &nominal) == noErr &&
-        std::isfinite(nominal) && nominal >= 1000.0 && nominal <= 768000.0)
-      rate = lround(nominal);
-    else
-      rate = 0; // 查询失败时交给 Player 按源输入采样率创建混音流
-  }
-  if (rate < 0) rate = 0;
-  audio::ChannelMixOptions options;
+  // 空 UID 跟随系统。旧版仅有正整数编号时无法确认身份，保留未选择状态。
+  _outputUID = values[@"OutputDeviceUID"];
+  if (!_outputUID && (!values[@"OutputDevice"] || [values[@"OutputDevice"] isEqual:@"0"]))
+    _outputUID = @"";
   const NSInteger buffer = std::clamp<NSInteger>(
     [values[@"BufferDuration"] integerValue] ?: 500, 100, 5000);
   BASS_SetConfig(BASS_CONFIG_BUFFER, static_cast<DWORD>(buffer));
-  _player->setOutputDevice(selectedDevice);
-  _outputDevice = selectedDevice;
-  options.channels = static_cast<audio::OutputChannels>(
+  _mixOptions.channels = static_cast<audio::OutputChannels>(
     std::clamp<NSInteger>([values[@"OutputChannels"] integerValue], 0, 2));
-  options.normalize_matrix = [values[@"NormalizeMatrix"] boolValue];
-  options.resample_rate = static_cast<int>(rate);
-  options.resample_quality = std::clamp<NSInteger>(
+  _mixOptions.normalize_matrix = [values[@"NormalizeMatrix"] boolValue];
+  NSInteger rate = [values[@"ResampleRate"] integerValue];
+  _followRate = rate == -1;
+  _mixOptions.resample_rate = static_cast<int>(std::max<NSInteger>(0, rate));
+  _mixOptions.resample_quality = std::clamp<NSInteger>(
     [values[@"ResampleQuality"] integerValue], 0, 4);
-  _player->setChannelMixOptions(options);
-  if (deviceChanged && savedTrack) {
-    if (_player->open(*savedTrack, savedPosition)) {
-      if (savedState == State::paused) _player->pause();
-      else if (savedState == State::stopped) _player->stop();
+  [self applyOutput:self.selectedOutput reopen:YES];
+}
+
+- (BOOL)applyOutput:(AudioOutput *)next reopen:(BOOL)reopen {
+  const BOOL changed = next.deviceID != _output.deviceID || next.bassIndex != _output.bassIndex ||
+    ![next.uid isEqual:_output.uid];
+  if (_listener && next.deviceID != _output.deviceID) {
+    if (_output.deviceID)
+      AudioObjectRemovePropertyListenerBlock(_output.deviceID, &deviceAlive, dispatch_get_main_queue(), _listener);
+    if (next.deviceID)
+      AudioObjectAddPropertyListenerBlock(next.deviceID, &deviceAlive, dispatch_get_main_queue(), _listener);
+  }
+  _output = next;
+  if (!next.deviceID && !(_silent && next.followSystem)) {
+    if (!reopen || _player->state() != State::stopped || _transition)
+      [self stopForUnavailableOutput];
+    else
+      _player->releaseOutput();
+    return NO;
+  }
+  State state = _player->state();
+  const auto *track = changed && reopen && state != State::stopped ? self.currentTrack : nullptr;
+  double position = track ? _player->position() : 0;
+  if (changed) _player->setOutputDevice(next.bassIndex, next.uid.UTF8String ?: "");
+  if (_followRate) _mixOptions.resample_rate = next.sampleRate;
+  _player->setChannelMixOptions(_mixOptions);
+  if (track) {
+    if (!_player->open(*track, position) || (state == State::paused && !_player->pause())) {
+      _lastTime = lround(position * 1000);
+      [self stopForUnavailableOutput];
+      return NO;
     }
     [self rebuildInfo];
     if (_changed) _changed();
     [self notify];
   }
+  return YES;
 }
 
 - (void)reloadEqualizerOptions {
@@ -509,7 +609,16 @@ NSString *curveString(const audio::EqualizerState &state) {
 }
 
 - (void)tick {
+  if (_player->outputFailed()) {
+    [self stopForUnavailableOutput];
+    return;
+  }
   auto completion = _player->pollCompletion();
+  if (completion != audio::Completion::none && !_silent &&
+      (!property(_output.deviceID, deviceAlive) || _player->outputFailed())) {
+    [self stopForUnavailableOutput];
+    return;
+  }
   if (completion != audio::Completion::none) {
     _preview = -1;
     if (completion == audio::Completion::failed && self.currentTrack) {
@@ -764,10 +873,15 @@ NSString *curveString(const audio::EqualizerState &state) {
   const auto &list = _library->lists()[index];
   if (row >= list.rows.size()) return NO;
   const auto &track = list.rows[row];
-  [self observeOutput];
+  ++_outputRevision;
+  if (![self applyOutput:self.selectedOutput reopen:NO]) return NO;
   ++_session;
   _preview = -1;
   if (!_player->open(track, seconds)) {
+    if (_player->outputFailed() || (!_silent && !self.selectedOutput.deviceID)) {
+      [self stopForUnavailableOutput];
+      return NO;
+    }
     [self playbackFailedInList:index row:row resetOrder:reset];
     return NO;
   }
@@ -776,6 +890,7 @@ NSString *curveString(const audio::EqualizerState &state) {
   _lastPath = @(track.path.c_str());
   _lastMember = @(track.member.c_str());
   _lastSubTrack = track.subTrack;
+  ++_trackRevision;
   _sourceRow = track.id;
   _sourceList = list.id;
   [self persisted:_library->mark(index, track.id)];
@@ -987,9 +1102,15 @@ NSString *curveString(const audio::EqualizerState &state) {
       [self playRow:list.current ? list.find(list.current) : 0];
       return;
     }
-    if (!_player->play()) [self error:@"无法恢复播放，请检查音频输出设备。"];
+    if (_player->outputFailed() || !_player->play()) {
+      [self stopForUnavailableOutput];
+      return;
+    }
   } else if ([command isEqual:@"pause"]) {
-    if (!_player->pause()) _player->stop();
+    if (_player->outputFailed() || !_player->pause()) {
+      [self stopForUnavailableOutput];
+      return;
+    }
   } else if ([command isEqual:@"stop"]) {
     _player->stop();
     if (_failureMessage) [self clearLastTrack];

@@ -18,9 +18,11 @@ find_library(IMAGEIO ImageIO REQUIRED)
 add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/StatusControls.mm src/macos/AppearanceSettings.mm
   src/macos/SettingsWindow.mm src/macos/SettingsControls.mm src/macos/PlayerMenus.mm src/macos/PanelDrag.mm
   src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm src/macos/PlaylistView.mm
-  src/macos/FontResolver.mm src/macos/PlaylistFile.mm)
-target_include_directories(player_ui PUBLIC src/macos)
-target_link_libraries(player_ui PUBLIC "${APPKIT}" "${UNIFORM_TYPES}" "${CORETEXT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
+  src/visual/VisualController.mm src/visual/MetalVisual.mm src/visual/spectrum_analyzer.cpp
+  src/visual/dream/DreamCore.cpp src/lyrics/Lyrics.cpp src/visual/FullscreenLyrics.mm
+  src/macos/AudioOutput.mm src/macos/FontResolver.mm src/macos/PlaylistFile.mm)
+target_include_directories(player_ui PUBLIC src/macos src/visual src/lyrics)
+target_link_libraries(player_ui PUBLIC "-framework MetalKit" "-framework Metal" "-framework QuartzCore" "${APPKIT}" "${UNIFORM_TYPES}" "${CORETEXT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
 target_link_libraries(TTPlayer PRIVATE player_ui)
 include(cmake/Skins.cmake)
@@ -85,6 +87,10 @@ if(BUILD_TESTING)
   add_test(NAME equalizer COMMAND equalizer_test "${CMAKE_SOURCE_DIR}/workdir"
     "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources")
 
+  add_executable(output_test tests/output.mm)
+  target_link_libraries(output_test PRIVATE player_ui)
+  add_test(NAME output COMMAND output_test "${CMAKE_SOURCE_DIR}/workdir")
+
   add_executable(continuation_test tests/continuation.mm)
   target_link_libraries(continuation_test PRIVATE player_ui)
   add_test(NAME continuation COMMAND continuation_test "${CMAKE_SOURCE_DIR}/workdir")
@@ -92,6 +98,15 @@ if(BUILD_TESTING)
   add_executable(playlist_test tests/playlist.cpp)
   target_link_libraries(playlist_test PRIVATE player_audio)
   add_test(NAME playlist COMMAND playlist_test "${CMAKE_SOURCE_DIR}/workdir")
+
+  add_executable(lyrics_test tests/lyrics.mm)
+  target_link_libraries(lyrics_test PRIVATE player_ui)
+  add_test(NAME lyrics COMMAND lyrics_test "${CMAKE_SOURCE_DIR}/workdir")
+  add_executable(visual_test tests/visual.mm)
+  target_link_libraries(visual_test PRIVATE player_ui)
+  add_dependencies(visual_test TTPlayer)
+  add_test(NAME visual COMMAND visual_test "${CMAKE_SOURCE_DIR}/workdir"
+    "$<TARGET_BUNDLE_DIR:TTPlayer>/Contents/Resources")
 
   add_executable(settings_test tests/settings.mm)
   target_link_libraries(settings_test PRIVATE player_ui)

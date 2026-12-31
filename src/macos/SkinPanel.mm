@@ -352,7 +352,8 @@ static NSCursor *resizeCursor(unsigned edges) {
   NSMutableArray<NSString *> *_order;
   NSMutableDictionary<NSString *, SkinControl *> *_controls;
   PanelDrag *_drag;
-  BOOL _moved;
+  BOOL _moved, _visualPress;
+  NSPoint _pressScreen;
   NSString *_pressed, *_hovered, *_focused;
   NSInteger _initial;
   CGFloat _grab, _scroll;
@@ -408,6 +409,16 @@ static NSCursor *resizeCursor(unsigned edges) {
     panel->_order = [NSMutableArray new];
     panel->_controls = [NSMutableDictionary new];
     [panel loadControls:node package:package key:key];
+    if (auto visual = node.child("visual")) {
+      panel->_visualBounds = NSIntersectionRect(position(visual), panel.bounds);
+      NSString *style = skinXML(package.read("Visual.xml"));
+      pugi::xml_document doc;
+      NSMutableDictionary *values = [NSMutableDictionary new];
+      if (style && doc.load_string(style.UTF8String))
+        for (auto a : doc.document_element().child("Visual").attributes())
+          values[@(a.name())] = @(a.value());
+      panel->_visualStyle = values;
+    }
     if ([role isEqual:@"playlist"]) {
       auto bar = node.child("scrollbar");
       auto strip = [&](const char *field) -> NSArray<NSImage *> * {
@@ -480,7 +491,7 @@ static NSCursor *resizeCursor(unsigned edges) {
 - (void)loadControls:(pugi::xml_node)window package:(Package &)package key:(unsigned)key {
   for (auto node : window.children()) {
     std::string_view name(node.name());
-    if (name == "browser") continue;
+    if (name == "browser" || name == "visual") continue;
     NSRect rect = position(node);
     if (NSIsEmptyRect(rect)) continue;
     auto read = [&](const char *attr) { return package.read(node.attribute(attr).value()); };
@@ -831,6 +842,10 @@ static NSCursor *resizeCursor(unsigned edges) {
 
 - (void)rightMouseDown:(NSEvent *)event {
   [_delegate panelMouseDown:self];
+  if (NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], _visualBounds)) {
+    [NSMenu popUpContextMenu:[_delegate popupForResource:145] withEvent:event forView:self];
+    return;
+  }
   [super rightMouseDown:event];
 }
 
@@ -842,7 +857,9 @@ static NSCursor *resizeCursor(unsigned edges) {
   NSString *name = edges ? nil : [self controlAt:point];
   if (!name) {
     _moved = NO;
-    _drag = [_delegate beginDrag:self at:[self.window convertPointToScreen:event.locationInWindow] edges:edges];
+    _visualPress = !edges && NSPointInRect(point, _visualBounds);
+    _pressScreen = [self.window convertPointToScreen:event.locationInWindow];
+    _drag = [_delegate beginDrag:self at:_pressScreen edges:edges];
     return;
   }
   SkinControl *item = _controls[name];
@@ -867,6 +884,10 @@ static NSCursor *resizeCursor(unsigned edges) {
 
 - (void)mouseDragged:(NSEvent *)event {
   if (_drag) {
+    if (_visualPress && !_moved) {
+      NSPoint p = [self.window convertPointToScreen:event.locationInWindow];
+      if (MAX(fabs(p.x-_pressScreen.x),fabs(p.y-_pressScreen.y)) <= 3) return;
+    }
     _moved = YES;
     [_drag moveWithEvent:event];
     return;
@@ -886,6 +907,8 @@ static NSCursor *resizeCursor(unsigned edges) {
 }
 
 - (void)mouseUp:(NSEvent *)event {
+  if (_drag && _visualPress && !_moved && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], _visualBounds))
+    [_delegate panel:self activate:@"visual"];
   if (_drag && _moved) {
     [_drag moveWithEvent:event];
     [_delegate finishPanelDrag];

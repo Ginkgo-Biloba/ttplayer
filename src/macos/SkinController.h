@@ -1,7 +1,7 @@
 #pragma once
 
 #import <AppKit/AppKit.h>
-@class AppearanceSettings, Playback, PlaylistView, SkinPanel;
+@class VisualController, AppearanceSettings, Playback, PlaylistView, SkinPanel;
 
 @interface SkinController : NSObject <NSMenuDelegate, NSMenuItemValidation>
 - (instancetype)initWithData:(NSURL *)data resources:(NSURL *)resources
@@ -39,6 +39,8 @@
 - (BOOL)selectSkin:(NSString *)name;
 - (NSWindow *)windowForRole:(NSString *)role;
 - (NSMenu *)skinMenu;
+- (NSMenu *)popupForResource:(NSInteger)resource;
+@property(nonatomic, readonly) VisualController *visual;
 - (void)addWindowCommands:(NSMenu *)menu;
 - (NSMenu *)playbackMenu;
 @end

@@ -1,17 +1,17 @@
 #import "PlayerMenus.h"
+#import "VisualController.h"
 #import "SkinController.h"
 #import "SkinPanel.h"
 #import "Playback.h"
 #import "PlaylistView.h"
 #import "AppearanceSettings.h"
 #include <algorithm>
-#include <bass.h>
 
 namespace {
 // 和 Sonic 的 0045FAD8 一样，父项和窗口开关复用原命令的图标。
 NSInteger imageCommand(NSInteger command, BOOL checked) {
   switch (command) {
-    case 32900: case 32509: case 32751: case 31000: case 32838: return 32803;
+    case 90301: case 32900: case 32509: case 32751: case 31000: case 32838: return 32803;
     case 32820: case 32561: return 57634;
     case 32560: return 57635;
     case 32562: return 57637;
@@ -84,12 +84,24 @@ NSString *roleFor(NSInteger command) {
   }
 }
 
+NSString *fullscreenOption(NSInteger command) {
+  switch (command) {
+    case 90303: return @"lyric_fade_current";
+    case 90304: return @"lyric_karaoke";
+    case 90305: return @"lyric_transparent";
+    case 90306: return @"lyric_auto_font";
+    case 90307: return @"display_mode";
+    default: return nil;
+  }
+}
+
 NSInteger settingsPage(NSInteger command) {
   switch (command) {
     case 31000: return 12;
     case 32509: return 5;
     case 32803: return 7;
     case 32900: return 4;
+    case 90301: return 13;
     default: return 0;
   }
 }
@@ -188,7 +200,7 @@ static BOOL isDisplayOnlyCommand(NSInteger command) {
 }
 
 static BOOL isAudioDeviceCommand(NSInteger command) {
-  return command >= 90200 && command < 90300;
+  return command == 90200;
 }
 
 @implementation PlayerMenus {
@@ -286,7 +298,7 @@ static BOOL isAudioDeviceCommand(NSInteger command) {
     } else if (isDisplayOnlyCommand(command)) {
       // 调整歌词子菜单先保留原版项目，后续接入歌词编辑逻辑。
       item.enabled = YES;
-    } else if ((resource == 138 || resource == 139) && _menus[@(command).stringValue]) {
+    } else if ((resource == 138 || resource == 139 || resource == 145 || resource == 391) && _menus[@(command).stringValue]) {
       item.submenu = [self menu:command];
     } else if (row.count == 3) {
       item.submenu = [self build:row[2] resource:0];
@@ -318,21 +330,13 @@ static BOOL isAudioDeviceCommand(NSInteger command) {
     case 90001: {
       [menu removeAllItems];
       menu.autoenablesItems = NO;
-      NSInteger selected = [_owner.playback.settings valuesInSection:@"Device"][@"OutputDevice"].integerValue;
-      NSMenuItem *(^addDevice)(NSString *, NSInteger) = ^NSMenuItem *(NSString *title, NSInteger device) {
-        NSMenuItem *item = [menu addItemWithTitle:title action:@selector(run:) keyEquivalent:@""];
+      for (AudioOutput *device in _owner.playback.outputChoices) {
+        NSMenuItem *item = [menu addItemWithTitle:device.name action:@selector(run:) keyEquivalent:@""];
         item.target = self;
-        item.tag = 90200 + device;
-        item.representedObject = @(device);
-        item.state = selected == device ? NSControlStateValueOn : NSControlStateValueOff;
-        return item;
-      };
-      addDevice(@"跟随系统默认设备", 0);
-      for (DWORD index = 1;; ++index) {
-        BASS_DEVICEINFO info{};
-        if (!BASS_GetDeviceInfo(index, &info)) break;
-        if (!(info.flags & BASS_DEVICE_ENABLED) || !info.name) continue;
-        addDevice([NSString stringWithUTF8String:info.name] ?: @"未命名设备", index);
+        item.tag = 90200;
+        item.representedObject = device;
+        item.enabled = device.selectable;
+        item.state = device.selected ? NSControlStateValueOn : NSControlStateValueOff;
       }
       break;
     }
@@ -395,6 +399,23 @@ static BOOL isAudioDeviceCommand(NSInteger command) {
   if (item.action == @selector(playTrack:)) return YES;
   NSInteger command = item.tag;
   Playback *player = _owner.playback;
+  if (command >= 32901 && command <= 32905) {
+    [self setItem:item checked:_owner.visual.mode == command - 32901];
+    return YES;
+  }
+  if (command >= 32232 && command <= 32234) {
+    [self setItem:item checked:_owner.visual.content == command - 32231];
+    return _owner.visual.content || [player canPerform:@"pause"];
+  }
+  if (command == 90302) return _owner.visual.content != 0;
+  if (NSString *key = fullscreenOption(command)) {
+    BOOL enabled = [_owner.visual.fullscreen[key] boolValue];
+    if (command == 90307)
+      item.title = enabled ? @"切换全屏模式" : @"返回窗口模式";
+    else
+      [self setItem:item checked:enabled];
+    return YES;
+  }
   if (command >= 32581 && command <= 32585) {
     [self setItem:item checked:player.mode == command - 32581];
     return YES;
@@ -426,9 +447,9 @@ static BOOL isAudioDeviceCommand(NSInteger command) {
     return YES;
   }
   if (isAudioDeviceCommand(command)) {
-    NSInteger selected = [_owner.playback.settings valuesInSection:@"Device"][@"OutputDevice"].integerValue;
-    [self setItem:item checked:selected == [(NSNumber *)item.representedObject integerValue]];
-    return YES;
+    AudioOutput *device = item.representedObject;
+    [self setItem:item checked:device.selected];
+    return device.selectable;
   }
   if (command == 90002) {
     [self setItem:item checked:_owner.desktopLyricsMode];
@@ -464,6 +485,17 @@ static BOOL isAudioDeviceCommand(NSInteger command) {
 - (void)run:(NSMenuItem *)item {
   NSInteger command = item.tag;
   Playback *player = _owner.playback;
+  if (command >= 32901 && command <= 32905) {
+    [_owner.visual save:@{@"visual_mode":@(command-32901)} section:@"visual"];
+    return;
+  }
+  if (command >= 32232 && command <= 32234) return [_owner.visual enter:command-32231];
+  if (command == 90302) return [_owner.visual exit];
+  if (NSString *key = fullscreenOption(command)) {
+    BOOL value = ![_owner.visual.fullscreen[key] boolValue];
+    if (![_owner.visual save:@{key:@(value)} section:@"fullscreen"]) NSBeep();
+    return;
+  }
   if (command >= 32581 && command <= 32585) return [_owner selectMode:command - 32581];
   if (command >= 32200 && command <= 32209)
     return [_owner setWindowOption:@"AlphaPercent" value:(command - 32200) * 10];
@@ -475,9 +507,8 @@ static BOOL isAudioDeviceCommand(NSInteger command) {
   if (command == 32305) return [_owner resetEqualizer];
   if (command == 32250) return [_owner toggleEqualizerSurround];
   if (isAudioDeviceCommand(command)) {
-    NSInteger device = [(NSNumber *)item.representedObject integerValue];
-    if ([_owner.playback.settings saveValues:@{@"OutputDevice":@(device)} inSection:@"Device"])
-      [_owner.playback reloadDeviceOptions];
+    AudioOutput *device = item.representedObject;
+    if (device.selectable) [_owner.playback selectOutputUID:device.selectionUID];
     return;
   }
   if (command == 90002) return [_owner toggleDesktopLyrics];

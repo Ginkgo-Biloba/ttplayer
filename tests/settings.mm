@@ -1,4 +1,5 @@
 #import "SettingsWindow.h"
+#import "VisualController.h"
 #import "AppearanceSettings.h"
 #import "Playback.h"
 #import "PlaylistView.h"
@@ -130,7 +131,7 @@ int main(int argc, char **argv) {
     CHECK(NSMaxX(path.frame) < NSMinX(reveal.frame) && NSMaxY(path.frame) <= NSHeight(path.superview.bounds));
     [controller selectPage:4];
     NSTabView *book = find(view, @"subpages");
-    NSButton *tabs[] = {find(view, @"subpage.常规"), find(view, @"subpage.频谱分析")};
+    NSButton *tabs[] = {find(view, @"subpage.梦幻星空"), find(view, @"subpage.频谱分析")};
     double total = 0, worst = 0;
     NSView *fields[] = {[(NSScrollView *)book.selectedTabViewItem.view documentView], nil};
     for (int i = 1; i <= 100; ++i) @autoreleasepool {
@@ -196,7 +197,7 @@ int main(int argc, char **argv) {
         CHECK(render(view, [NSString stringWithFormat:@"%02d-%d", page, i]));
       }
     }
-    CHECK(views == 16 && !fs::exists(root / "TTPlayer.xml"));
+    CHECK(views == 14 && !fs::exists(root / "TTPlayer.xml"));
     [controller selectPage:6];
     CHECK(controller.page == 1);
     NSSegmentedControl *theme = find(view, @"MacAppearance");
@@ -436,6 +437,47 @@ int main(int argc, char **argv) {
     CHECK(NSHeight(page.documentView.frame) <= page.contentSize.height);
     CHECK(![[page.documentView valueForKey:@"pending"] boolValue]);
     [gain performClick:nil];
+    CHECK([skins.visual.options[@"render_scale_percent"] integerValue] == 100);
+    CHECK([skins.visual save:@{@"render_scale_percent":@70} section:@"fullscreen"]);
+    [controller selectPage:4];
+    NSPopUpButton *effect = find(view, @"visual_mode");
+    CHECK(effect && effect.selectedTag == 2 && effect.numberOfItems == 5);
+    [effect selectItemWithTag:3];
+    CHECK(act(effect) && skins.visual.mode == 3);
+    NSSlider *fps = find(view, @"visual_fps");
+    CHECK(fps.minValue == 10 && fps.maxValue == 60 && fps.continuous);
+    fps.integerValue = 47;
+    CHECK(act(fps) && [[saved valuesInSection:@"visual"][@"visual_fps"] integerValue] == 47);
+    NSTextField *renderScale = find(view, @"render_scale_percent");
+    NSStepper *renderStep = find(view, @"render_scale_percentStep");
+    CHECK(renderScale.integerValue == 70 && renderStep.increment == 5);
+    CHECK(renderStep.minValue == 5 && renderStep.maxValue == 100);
+    CHECK(renderScale.superview == fps.superview && NSMinX(renderScale.frame) == NSMinX(fps.frame));
+    CHECK(NSMinY(renderScale.frame) > NSMaxY(fps.frame));
+    wheel(renderScale, 1);
+    CHECK(renderScale.integerValue == 75 && [skins.visual.options[@"render_scale_percent"] integerValue] == 75);
+    CHECK([[saved valuesInSection:@"visual"][@"render_scale_percent"] integerValue] == 75);
+    CHECK(![saved valuesInSection:@"fullscreen"][@"render_scale_percent"]);
+    CHECK(render(view, @"浅色视觉效果"));
+    NSPopUpButton *logical = find(view, @"dream_logical_preset");
+    CHECK(logical.numberOfItems == 7 && logical.selectedTag == 5);
+    clickTab(find(view, @"subpage.示波显示"), .5, .5);
+    NSPopUpButton *samples = find(view, @"scope_samples");
+    [samples selectItemWithTag:1024];
+    CHECK(act(samples) && [skins.visual.options[@"scope_samples"] integerValue] == 1024);
+    NSColorWell *wave = find(view, @"BlurScopeColor");
+    wave.color = NSColor.redColor;
+    CHECK(act(wave) && [skins.visual.style[@"BlurScopeColor"] caseInsensitiveCompare:@"#ff0000"] == NSOrderedSame);
+    CHECK(![saved valuesInSection:@"visual"][@"BlurScopeColor"]);
+    [controller selectPage:11];
+    NSPopUpButton *outputs = find(view, @"OutputDevice");
+    CHECK(outputs && outputs.indexOfSelectedItem == 0);
+    CHECK([player selectOutputUID:@"offline-device"]);
+    CHECK(!outputs.selectedItem.enabled && outputs.indexOfSelectedItem > 0);
+    CHECK([[(AudioOutput *)outputs.selectedItem.representedObject uid] isEqual:@"offline-device"]);
+    [outputs selectItemAtIndex:0];
+    CHECK(act(outputs) && [player.outputUID isEqual:@""]);
+    CHECK([[saved valuesInSection:@"Device"][@"OutputDeviceUID"] isEqual:@""]);
     [controller selectPage:12];
     NSPopUpButton *picker = find(view, @"PackageName");
     NSTextField *skinFile = find(view, @"SkinFile"), *skinName = find(view, @"SkinName");
@@ -606,6 +648,74 @@ int main(int argc, char **argv) {
     CHECK(colorPanel.visible);
     [controller selectPage:13];
     CHECK(!colorPanel.visible);
+    CHECK(!find(view, @"render_scale_percent") && find(view, @"display_mode"));
+    CHECK(render(view, @"全屏显示"));
+    NSButton *transparent = find(view, @"lyric_transparent");
+    CHECK(transparent.enabled && !transparent.state && transparent.toolTip.length);
+    [transparent performClick:nil];
+    CHECK([[saved valuesInSection:@"fullscreen"][@"lyric_transparent"] boolValue]);
+    [transparent performClick:nil];
+    CHECK(![[saved valuesInSection:@"fullscreen"][@"lyric_transparent"] boolValue]);
+    NSButton *unified = find(view, @"unified");
+    NSPopUpButton *edit = find(view, @"edit_visual_type");
+    NSPopUpButton *rel = find(view, @"rel_");
+    NSPopUpButton *pct = find(view, @"pct_");
+    CHECK(unified.state && !edit.enabled && pct.selectedTag == 100);
+    [rel selectItemWithTag:3];
+    CHECK(act(rel));
+    [pct selectItemWithTag:25];
+    CHECK(act(pct));
+    [unified performClick:nil];
+    CHECK(edit.enabled && rel.selectedTag == 0 && pct.selectedTag == 100);
+    [edit selectItemWithTag:3];
+    CHECK(act(edit));
+    [rel selectItemWithTag:4];
+    CHECK(act(rel));
+    [pct selectItemWithTag:60];
+    CHECK(act(pct));
+    [unified performClick:nil];
+    CHECK(!edit.enabled && rel.selectedTag == 3 && pct.selectedTag == 25);
+    NSDictionary *layout = [saved valuesInSection:@"fullscreen"];
+    CHECK([layout[@"rel_wave"] intValue] == 4 && [layout[@"pct_wave"] intValue] == 60);
+    NSTextField *fsFont = find(view, @"lyric_font_family");
+    fsFont.stringValue = @" Helvetica Neue ,  , DengXian ";
+    NSMenu *effects = [skins.window.contentView.menu itemWithTag:145].submenu;
+    NSMenu *picture = [skins popupForResource:391];
+    NSArray *flags = @[@"lyric_fade_current", @"lyric_karaoke", @"lyric_transparent", @"lyric_auto_font"];
+    for (NSMenu *menu in @[effects, picture]) {
+      NSInteger start = [menu indexOfItemWithTag:390] + 1;
+      CHECK(start > 0 && [menu itemAtIndex:start].separatorItem);
+      for (NSInteger i = 0; i < 5; ++i)
+        CHECK([menu itemAtIndex:start + 1 + i].tag == 90303 + i);
+      CHECK([menu itemAtIndex:start + 6].separatorItem);
+    }
+    for (NSUInteger i = 0; i < flags.count; ++i) {
+      NSButton *box = find(view, flags[i]);
+      NSInteger tag = 90303 + i;
+      BOOL old = box.state;
+      [effects update];
+      CHECK(box && [effects itemWithTag:tag].state == old);
+      CHECK(run(effects, tag));
+      [window update];
+      [picture update];
+      CHECK(box.state == !old && [picture itemWithTag:tag].state == !old);
+      CHECK([[saved valuesInSection:@"fullscreen"][flags[i]] boolValue] == !old);
+      [box performClick:nil];
+      [effects update];
+      CHECK([effects itemWithTag:tag].state == old);
+    }
+    NSPopUpButton *displayMode = find(view, @"display_mode");
+    CHECK([[effects itemWithTag:90307].title isEqual:@"返回窗口模式"]);
+    CHECK(run(picture, 90307));
+    [window update];
+    [effects update];
+    CHECK(displayMode.selectedTag == 1 && [[effects itemWithTag:90307].title isEqual:@"切换全屏模式"]);
+    CHECK(run(effects, 90307));
+    [window update];
+    CHECK(displayMode.selectedTag == 0 && [fsFont.stringValue isEqual:@" Helvetica Neue ,  , DengXian "]);
+    CHECK(![saved valuesInSection:@"fullscreen"][@"lyric_font_family"]);
+    CHECK(act(find(view, @"saveAll")));
+    CHECK([[saved valuesInSection:@"fullscreen"][@"lyric_font_family"] isEqual:@"Helvetica Neue, DengXian"]);
     escapeKey(window);
     CHECK(window.visible);
     CHECK(!(controller.window.styleMask & NSWindowStyleMaskTitled));
@@ -634,6 +744,13 @@ int main(int argc, char **argv) {
     CHECK(render(again.window.contentView, @"深色播放"));
     [again selectPage:3];
     CHECK(render(again.window.contentView, @"深色快捷键"));
+    [again selectPage:4];
+    NSSlider *restoredFPS = find(again.window.contentView, @"visual_fps");
+    CHECK(restoredFPS.integerValue == 47);
+    CHECK([find(again.window.contentView, @"render_scale_percent") integerValue] == 75);
+    CHECK(act(find(again.window.contentView, @"subpage.示波显示")));
+    CHECK(find(again.window.contentView, @"scope_line_width"));
+    CHECK(render(again.window.contentView, @"深色视觉效果"));
     [again selectPage:5];
     CHECK(render(again.window.contentView, @"深色播放列表"));
     [again.window close];

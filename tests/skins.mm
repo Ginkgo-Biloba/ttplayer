@@ -425,7 +425,10 @@ int main(int argc, char **argv) {
     NSMenu *alphaMenu = [popup itemWithTag:147].submenu;
     CHECK(alphaMenu.numberOfItems == 11 && ![alphaMenu itemWithTag:32222]);
     CHECK(alphaMenu.showsStateColumn && ![alphaMenu itemAtIndex:0].image);
-    CHECK([popup itemWithTag:390].submenu.numberOfItems == 4);
+    NSMenu *fullscreen = [popup itemWithTag:390].submenu;
+    CHECK(fullscreen.numberOfItems == 6);
+    CHECK([fullscreen itemWithTag:32232] && [fullscreen itemWithTag:32233] && [fullscreen itemWithTag:32234]);
+    CHECK([fullscreen itemWithTag:90302] && ![fullscreen itemWithTag:90302].enabled);
     NSMenu *volumeMenu = [popup itemWithTag:142].submenu;
     CHECK(invoke([volumeMenu itemWithTag:32011]) && controller.volume == 95);
     CHECK(invoke([volumeMenu itemWithTag:32010]) && controller.volume == 100);
@@ -671,6 +674,53 @@ int main(int argc, char **argv) {
       CHECK([config saveValues:@{@"Snap_Windows":@65546} inSection:@"General"]);
       [host orderOut:nil];
       for (NSString *role in @[@"playlist", @"lyric", @"equalizer"]) click(main, hitPoint(main, role));
+    }
+
+    // 旧设置可能同时记录桌面歌词已锁定、皮肤歌词已关闭。
+    @autoreleasepool {
+      const auto data = root / "歌词开关";
+      fs::create_directories(data / "Skin");
+      NSString *skin = @"TT601 for 5.0.1.skn";
+      if (fs::exists(root / "Skin" / skin.UTF8String))
+        fs::copy_file(root / "Skin" / skin.UTF8String, data / "Skin" / skin.UTF8String);
+      else skin = @"";
+      auto config = [[AppearanceSettings alloc] initWithDirectory:url(data)];
+      [config saveSkin:skin playerValues:@{@"DesktopLyrics":@1, @"DesktopLyricsLocked":@1,
+        @"LyricVisible":@0, @"LyricVisible2":@1}];
+      auto cold = [[TestController alloc] initWithData:url(data) resources:resources settings:config];
+      CHECK([cold.selectedName isEqual:skin]);
+      NSWindow *lyric = [cold windowForRole:@"lyric"];
+      SkinPanel *player = (SkinPanel *)cold.window.contentView;
+      cold.window.alphaValue = lyric.alphaValue = 0;
+      cold.window.ignoresMouseEvents = YES;
+      [cold.window orderFront:nil];
+      [cold.window.delegate windowDidDeminiaturize:
+        [NSNotification notificationWithName:NSWindowDidDeminiaturizeNotification object:cold.window]];
+      CHECK(cold.desktopLyricsMode && cold.desktopLyricsLocked && !lyric.visible);
+      CHECK(!lyric.ignoresMouseEvents && [player stateForControl:@"lyric"] == 0);
+      click(player, hitPoint(player, @"lyric"));
+      CHECK(!cold.desktopLyricsMode && cold.desktopLyricsLocked && lyric.visible);
+      CHECK(lyric.level == NSNormalWindowLevel && !lyric.ignoresMouseEvents);
+      SkinPanel *panel = (SkinPanel *)lyric.contentView;
+      click(panel, hitPoint(panel, @"close"));
+      CHECK(!lyric.visible && [player stateForControl:@"lyric"] == 0);
+      click(player, hitPoint(player, @"lyric"));
+      CHECK(lyric.visible && invoke([player.menu itemWithTag:90002]));
+      CHECK(!lyric.visible && cold.desktopLyricsMode);
+      CHECK(invoke([player.menu itemWithTag:90002]) && lyric.visible);
+      click(player, hitPoint(player, @"lyric"));
+      CHECK(!lyric.visible && ![config playerValue:@"DesktopLyrics" fallback:1]);
+      // 迷你歌词复用同一扇窗口，切换模式时也不能继承桌面歌词的锁定。
+      CHECK(invoke([player.menu itemWithTag:90002]) && [cold selectSkin:@""]);
+      player = (SkinPanel *)cold.window.contentView;
+      click(player, hitPoint(player, @"minimode"));
+      SkinPanel *mini = (SkinPanel *)cold.window.contentView;
+      CHECK(cold.mini && !lyric.visible && !lyric.ignoresMouseEvents);
+      click(mini, hitPoint(mini, @"lyric"));
+      CHECK(lyric.visible && !cold.desktopLyricsMode && cold.desktopLyricsLocked);
+      click(mini, hitPoint(mini, @"lyric"));
+      CHECK(!lyric.visible && ![config playerValue:@"LyricVisible2" fallback:1]);
+      [cold.window close];
     }
 
     // 整条链路使用 BASS 无声设备，覆盖按键切换、计时、下一首和定位。

@@ -7,6 +7,10 @@ namespace {
 void setValues(pugi::xml_node root, NSString *section, NSDictionary *values) {
   auto player = root.child(section.UTF8String);
   if (!player) player = root.prepend_child(section.UTF8String);
+  if ([section isEqual:@"Device"] && values[@"OutputDeviceUID"])
+    player.remove_attribute("OutputDevice");
+  if ([section isEqual:@"visual"] && values[@"render_scale_percent"])
+    root.child("fullscreen").remove_attribute("render_scale_percent");
   for (NSString *field in [values.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
     auto attr = player.attribute(field.UTF8String);
     if (!attr) attr = player.append_attribute(field.UTF8String);
