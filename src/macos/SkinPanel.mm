@@ -1,5 +1,6 @@
 #import "PanelDrag.h"
 #import "SkinPanel.h"
+#import "FontResolver.h"
 #import <ImageIO/ImageIO.h>
 #import <CoreText/CoreText.h>
 #include <miniz.h>
@@ -496,8 +497,7 @@ static NSCursor *resizeCursor(unsigned edges) {
         NSColor *color = [NSColor colorWithSRGBRed:(rgb >> 16) / 255.
           green:((rgb >> 8) & 255) / 255. blue:(rgb & 255) / 255. alpha:1];
         int size = std::clamp(node.attribute("font_size").as_int(12), 6, 64);
-        NSFont *font = [NSFont fontWithName:@(node.attribute("font").value()) size:size]
-          ?: [NSFont systemFontOfSize:size];
+        NSFont *font = TTFontFromFamilyList(@(node.attribute("font").value()), size);
         NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
         style.alignment = align == "right" ? NSTextAlignmentRight :
           align == "center" ? NSTextAlignmentCenter : NSTextAlignmentLeft;

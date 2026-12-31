@@ -1,4 +1,5 @@
 #import "Playback.h"
+#import "PlaylistFile.h"
 #import "AppearanceSettings.h"
 #import "SkinPanel.h"
 #import <CoreAudio/CoreAudio.h>
@@ -107,6 +108,7 @@ NSString *curveString(const audio::EqualizerState &state) {
   AudioObjectPropertyListenerBlock _listener;
   AudioObjectID _output;
   BOOL _muted, _silent;
+  NSInteger _outputDevice;
   double _preview;
   audio::EqualizerState _equalizer, _equalizerCustom;
   NSInteger _equalizerProfile, _equalizerProfileLast;
@@ -218,6 +220,11 @@ NSString *curveString(const audio::EqualizerState &state) {
 
 - (void)reloadDeviceOptions {
   NSDictionary *values = [_settings valuesInSection:@"Device"];
+  NSInteger selectedDevice = std::max<NSInteger>(0, [values[@"OutputDevice"] integerValue]);
+  const auto *savedTrack = self.currentTrack;
+  const State savedState = _player->state();
+  const double savedPosition = savedTrack ? _player->position() : 0;
+  const BOOL deviceChanged = _outputDevice != selectedDevice;
   NSInteger rate = [values[@"ResampleRate"] integerValue];
   if (rate == -1) {
     AudioDeviceID device = property(kAudioObjectSystemObject, output);
@@ -238,7 +245,8 @@ NSString *curveString(const audio::EqualizerState &state) {
   const NSInteger buffer = std::clamp<NSInteger>(
     [values[@"BufferDuration"] integerValue] ?: 500, 100, 5000);
   BASS_SetConfig(BASS_CONFIG_BUFFER, static_cast<DWORD>(buffer));
-  _player->setOutputDevice(std::max<NSInteger>(0, [values[@"OutputDevice"] integerValue]));
+  _player->setOutputDevice(selectedDevice);
+  _outputDevice = selectedDevice;
   options.channels = static_cast<audio::OutputChannels>(
     std::clamp<NSInteger>([values[@"OutputChannels"] integerValue], 0, 2));
   options.normalize_matrix = [values[@"NormalizeMatrix"] boolValue];
@@ -246,6 +254,15 @@ NSString *curveString(const audio::EqualizerState &state) {
   options.resample_quality = std::clamp<NSInteger>(
     [values[@"ResampleQuality"] integerValue], 0, 4);
   _player->setChannelMixOptions(options);
+  if (deviceChanged && savedTrack) {
+    if (_player->open(*savedTrack, savedPosition)) {
+      if (savedState == State::paused) _player->pause();
+      else if (savedState == State::stopped) _player->stop();
+    }
+    [self rebuildInfo];
+    if (_changed) _changed();
+    [self notify];
+  }
 }
 
 - (void)reloadEqualizerOptions {
@@ -655,13 +672,53 @@ NSString *curveString(const audio::EqualizerState &state) {
   if (_changed) _changed();
 }
 
-- (void)removeList {
-  [self persisted:_library->remove()];
+- (BOOL)sortListsByName:(BOOL)ascending {
+  BOOL ok = _library->sortByName(ascending);
+  if (ok) {
+    [self persisted:YES];
+    [self reload];
+  }
+  return ok;
+}
+
+- (BOOL)importPlaylist:(NSURL *)file {
+  BOOL ignore = [[_settings valuesInSection:@"PlayList"][@"IgnoreBadFiles"] boolValue];
+  auto rows = playlist::readM3U(file, ignore);
+  if (!rows) return NO;
+  NSString *name = file.lastPathComponent.stringByDeletingPathExtension;
+  size_t count = rows->size();
+  if (![self persisted:_library->create(name.UTF8String, std::move(*rows))]) return NO;
+  if (_readInfoMode == 1) [self readBatch:_library->index() start:0 count:count];
+  [self reload];
+  return YES;
+}
+
+- (void)closeRemovedSource {
+  [self cancelTransition];
+  ++_session;
+  _preview = -1;
+  _player->close();
+  [self clearLastTrack];
+}
+
+- (void)removeListAtIndex:(NSUInteger)index {
+  if (!index || index >= _library->lists().size()) return;
+  bool removesSource = _library->lists()[index].id == _sourceList;
+  auto count = _library->lists().size();
+  BOOL ok = _library->remove(index);
+  // 删除文件成功后，剩余列表整理编号仍可能失败。
+  if (removesSource && _library->lists().size() < count) [self closeRemovedSource];
+  [self persisted:ok];
   [self reload];
 }
 
 - (BOOL)saveList:(playlist::List)list {
-  BOOL ok = [self persisted:_library->save(_library->index(), std::move(list))];
+  // 先写入列表。只有本次确实移除了正在播放的行，才关闭对应音频。
+  const bool removesSource = _sourceRow && list.id == _sourceList &&
+    list.find(_sourceRow) == list.rows.size();
+  BOOL ok = _library->save(_library->index(), std::move(list));
+  if (ok && removesSource) [self closeRemovedSource];
+  [self persisted:ok];
   [self reload];
   return ok;
 }

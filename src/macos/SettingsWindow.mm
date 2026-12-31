@@ -5,6 +5,7 @@
 #import "PlaylistView.h"
 #import "SkinController.h"
 #import "SkinPanel.h"
+#import "FontResolver.h"
 #import <CoreAudio/CoreAudio.h>
 #include <algorithm>
 #include <cmath>
@@ -456,7 +457,9 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   NSPopUpButton *_replayGainMode;
   SettingsNumberField *_replayGainPreamp;
   NSTextField *_tagTitle, *_defaultTitle;
+  NSTextField *_listFont;
   SettingsNumberField *_distance, *_interval, *_rowHeight, *_speedCustom;
+  SettingsNumberField *_listFontSize;
   NSPopUpButton *_speedMenu;
   NSPopUpButton *_deviceOutput, *_deviceChannels, *_deviceRate, *_deviceAlgorithm;
   NSButton *_deviceNormalize;
@@ -701,6 +704,12 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 
 - (void)saveAll:(id)sender {
   [self finishNumberEditing];
+  if (_page == 5 && _listFont && [_displayedSkin isEqual:_skins.selectedName]) {
+    NSString *family = TTNormalizedFontFamilyList(_listFont.stringValue);
+    CGFloat size = _listFontSize ? _listFontSize.validatedValue : _skins.playlistView.listFont.pointSize;
+    NSString *value = [NSString stringWithFormat:@"-%g,0,0,0,400,0,0,0,0,0,0,0,0,%@", size, family];
+    if (![self saveListStyleValue:@{@"Font":value}]) return;
+  }
   if (_skins && ![_skins saveSession]) {
     [self showError:_settings.warning ?: @"无法保存播放列表，请检查目录权限。"];
     return;
@@ -1201,24 +1210,36 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
     color.target = self;
     color.action = @selector(changeStyle:);
     color.enabled = view != nil;
-    place(_group, color, 50 + i % 4 * 70, 10 + i / 4 * 26, 66, 23);
+    // 与 dev 的紧凑布局一致，颜色项集中在同一行。
+    place(_group, color, 50 + i * 60, 10, 58, 23);
   }
-  NSButton *font = button(@"字体");
+  NSTextField *font = [NSTextField textFieldWithString:view.listFontFamily ?: view.listFont.familyName ?: @""];
+  _listFont = font;
   font.identifier = @"ListFont";
-  font.enabled = view != nil;
-  font.target = self;
-  font.action = @selector(chooseListFont:);
-  place(_group, font, 368, 10, 90, 23);
+  font.editable = view != nil;
+  font.selectable = YES;
+  font.usesSingleLineMode = YES;
+  font.cell.scrollable = YES;
+  place(_group, label(@"字体"), 10, 40, 36, 20);
+  place(_group, font, 50, 36, 200, 22);
+  _listFontSize = [[SettingsNumberField alloc] initWithKey:@"ListFontSize" value:view.listFont.pointSize
+                                                     min:8 max:36 increment:1 label:@"字号"];
+  _listFontSize.target = self;
+  _listFontSize.action = @selector(changeListFontSize:);
+  _listFontSize.enabled = _listFontSize.stepper.enabled = view != nil;
+  place(_group, label(@"字号"), 260, 40, 36, 20);
+  place(_group, _listFontSize, 300, 36, 40, 22);
+  place(_group, _listFontSize.stepper, 340, 36, 18, 22);
   _rowHeight = [[SettingsNumberField alloc] initWithKey:@"RowHeightMultiplier" value:view.rowHeightMultiplier
                                                    min:1 max:2 increment:.1 label:@"行高倍数"];
   _rowHeight.target = self;
   _rowHeight.action = @selector(changeRowHeight:);
   _rowHeight.toolTip = @"基础行高的 1.0 至 2.0 倍，可用滚轮或上下箭头调节。";
   _rowHeight.enabled = _rowHeight.stepper.enabled = view != nil;
-  place(_group, label(@"行高"), 368, 39, 32, 20);
-  place(_group, _rowHeight, 400, 36, 40, 22);
-  place(_group, _rowHeight.stepper, 440, 36, 18, 22);
-  finishGroup(52);
+  place(_group, label(@"行高"), 370, 40, 36, 20);
+  place(_group, _rowHeight, 410, 36, 40, 22);
+  place(_group, _rowHeight.stepper, 450, 36, 18, 22);
+  finishGroup(58);
 
   [self group:@"标题格式"];
   NSButton *numbers = toggle(![options[@"TitleNumber"] isEqual:@"0"]);
@@ -1308,8 +1329,19 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   if (_page != 5 || ![_displayedSkin isEqual:_skins.selectedName]) return;
   NSFont *font = [sender convertFont:_skins.playlistView.listFont];
   if (!font) return;
-  NSString *value = [NSString stringWithFormat:@"-%g,0,0,0,400,0,0,0,0,0,0,0,0,%@", font.pointSize, font.fontName];
-  [self saveListStyle:@"Font" value:value];
+  _listFont.stringValue = font.familyName ?: font.fontName;
+}
+
+- (void)changeListFontSize:(SettingsNumberField *)sender {
+  if (sender != _listFontSize || ![_displayedSkin isEqual:_skins.selectedName]) return;
+  double value = sender.validatedValue;
+  [sender displayValue:value];
+  if (value == sender.savedValue) return;
+  sender.savedValue = value;
+  // 字号即时生效，字体输入框中的草稿只由「全部保存」提交。
+  NSString *family = _skins.playlistView.listFontFamily;
+  NSString *font = [NSString stringWithFormat:@"-%g,0,0,0,400,0,0,0,0,0,0,0,0,%@", value, family];
+  [self saveListStyle:@"Font" value:font];
 }
 
 - (void)changeRowHeight:(SettingsNumberField *)sender {
@@ -1327,15 +1359,21 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
 }
 
 - (void)saveListStyle:(NSString *)field value:(NSString *)value {
+  [self saveListStyleValue:@{field:value}];
+}
+
+- (BOOL)saveListStyleValue:(NSDictionary<NSString *, NSString *> *)values {
   NSString *file = _displayedSkin.length ? [_displayedSkin stringByAppendingString:@".xml"] : @"Default.xml";
   NSURL *folder = [_data URLByAppendingPathComponent:@"Skin"];
   AppearanceSettings *layout = [[AppearanceSettings alloc] initWithFile:[folder URLByAppendingPathComponent:file]];
-  if ([layout saveValues:@{field:value} inSection:@"PlayList"]) {
+  if ([layout saveValues:values inSection:@"PlayList"]) {
     [_skins.playlistView refreshStyle];
     [self status];
+    return YES;
   } else {
     [self reloadPage];
     [self showError:layout.warning];
+    return NO;
   }
 }
 
@@ -1705,6 +1743,8 @@ NSArray<NSArray<NSString *> *> *outputInfoForDevice(AudioDeviceID device) {
   _listColors = nil;
   _skinPicker = nil;
   _tagTitle = _defaultTitle = nil;
+  _listFont = nil;
+  _listFontSize = nil;
   _preview = nil;
   _skinFile = _skinName = _author = _homepage = _email = nil;
   _apply = nil;

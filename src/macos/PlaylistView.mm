@@ -1,7 +1,11 @@
 #import "PlaylistView.h"
+#import "PlayerMenus.h"
+#import "PlaylistFile.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "SkinPanel.h"
 #import "Playback.h"
 #import "AppearanceSettings.h"
+#import "FontResolver.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -117,7 +121,7 @@ bool confirm(NSString *message) {
 }
 @end
 
-@interface PlaylistView () <NSTextFieldDelegate, NSViewToolTipOwner>
+@interface PlaylistView () <NSTextFieldDelegate, NSViewToolTipOwner, NSMenuDelegate>
 - (void)eraseRowsMatching:(const std::function<bool(const Track &)> &)predicate;
 - (void)clearSelection;
 - (BOOL)hasActiveSelection;
@@ -136,15 +140,18 @@ bool confirm(NSString *message) {
   CGFloat _height, _textHeight, _wheel;
   NSColor *_text, *_number, *_duration, *_highlight, *_select, *_background, *_other, *_selectedText;
   NSFont *_font;
+  NSString *_fontFamily;
   NSString *_lastSortKey;
   BOOL _sortAscending;
+  BOOL _listSortAscending;
   AppearanceSettings *_layout;
   BOOL _titleNumber, _enableDrag, _itemTips, _disableDelete;
   NSRange _visibleRows;
   NSInteger _catalogueRow;
   NSTextField *_nameField;
   NSString *_editingListID;
-  BOOL _splitting, _moving, _catalogue, _finding, _explicitSelection;
+  BOOL _splitting, _moving, _catalogue, _finding, _explicitSelection, _confirmingTrash;
+  BOOL _trackMenuOpen;
   CGFloat _listWidth, _previousWidth, _dividerOffset, _scrollbarWidth;
   BarPart _barPressed, _barHover;
   BOOL _barLeft, _hoverLeft;
@@ -164,6 +171,7 @@ bool confirm(NSString *message) {
   self.clipsToBounds = YES;
   self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   _playback = playback;
+  _listSortAscending = YES;
   NSString *width = [playback.settings history:@"SplitOnLists"];
   _listWidth = width.length ? MAX(0, width.integerValue) : 55;
   _previousWidth = _listWidth > 0 ? _listWidth : 55;
@@ -213,6 +221,7 @@ bool confirm(NSString *message) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (NSFont *)listFont { return _font; }
+- (NSString *)listFontFamily { return _fontFamily; }
 
 - (NSDictionary<NSString *, NSColor *> *)listColors {
   return @{@"Color_Text":_text, @"Color_Hilight":_highlight, @"Color_Number":_number,
@@ -237,12 +246,20 @@ bool confirm(NSString *message) {
   _background = color(style, @"Bkgnd", 0x303d4b);
   if ([_selectedText isEqual:_select]) _selectedText = _highlight;
   _other = style[@"Color_Bkgnd2"] ? color(style, @"Bkgnd2", 0) : _background;
-  NSArray<NSString *> *font = [style[@"Font"] componentsSeparatedByString:@","];
-  CGFloat size = font.count ? std::clamp(fabs(font.firstObject.doubleValue), 1., 512.) : 12;
-  _font = font.count ? [NSFont fontWithName:font.lastObject size:size] : nil;
-  if (!_font && font.lastObject.length)
-    _font = [NSFontManager.sharedFontManager fontWithFamily:font.lastObject traits:0 weight:5 size:size];
-  if (!_font) _font = [NSFont systemFontOfSize:size];
+  NSString *fontValue = style[@"Font_Family"] ?: style[@"Font"];
+  NSArray<NSString *> *font = [fontValue componentsSeparatedByString:@","];
+  CGFloat size = style[@"Font_Size"] ? [style[@"Font_Size"] doubleValue] : 12;
+  NSString *familyList = fontValue;
+  if (font.count > 13 && fabs(font.firstObject.doubleValue) > 0) {
+    size = fabs(font.firstObject.doubleValue);
+    familyList = [[font subarrayWithRange:NSMakeRange(13, font.count - 13)]
+      componentsJoinedByString:@","];
+  }
+  size = std::clamp(size, 1., 512.);
+  _fontFamily = TTNormalizedFontFamilyList(familyList);
+  _font = familyList.length ? TTFontFromFamilyList(familyList, size) :
+    [NSFont systemFontOfSize:size];
+  if (!_fontFamily.length) _fontFamily = _font.familyName ?: @"";
   CGFloat multiplier = [style[@"RowHeightMultiplier"] doubleValue];
   _rowHeightMultiplier = std::isfinite(multiplier) ? std::clamp(round(multiplier * 10) / 10., 1., 2.) : 1.;
   _height = round((ceil(size) + 4) * _rowHeightMultiplier);
@@ -362,13 +379,25 @@ bool confirm(NSString *message) {
 }
 
 - (BOOL)hasListFocus {
-  return self.window.isKeyWindow && self.window.firstResponder == self;
+  return _trackMenuOpen || (self.window.isKeyWindow && self.window.firstResponder == self);
+}
+
+// 应用在后台时，AppKit 仍可弹出右键菜单，但列表窗口可能拿不到键盘焦点。
+- (void)menuWillOpen:(NSMenu *)menu {
+  _trackMenuOpen = YES;
+  self.needsDisplay = YES;
+  [self displayIfNeeded];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+  _trackMenuOpen = NO;
+  self.needsDisplay = YES;
 }
 
 - (void)focusChanged:(NSNotification *)notification {
   if ([notification.name isEqual:NSWindowDidResignKeyNotification]) {
     [self finishRename:YES];
-    [self clearSelection];
+    if (!_confirmingTrash) [self clearSelection];
   }
   self.needsDisplay = YES;
 }
@@ -432,7 +461,7 @@ bool confirm(NSString *message) {
   for (NSInteger offset = 0; offset < NSInteger(rows.size()); ++offset) {
     NSInteger index = (start + offset) % rows.size();
     NSString *title = [_playback displayTitle:rows[static_cast<size_t>(index)]];
-    if ([title.lowercaseString hasPrefix:_typeAhead]) {
+    if ([title.lowercaseString containsString:_typeAhead]) {
       _selection = [NSMutableIndexSet indexSetWithIndex:index];
       _selectionListID = str(_playback.library.active().id);
       _explicitSelection = YES;
@@ -480,7 +509,7 @@ bool confirm(NSString *message) {
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
 
 - (BOOL)hasActiveSelection {
-  return _selection.count && _selectionListID.length &&
+  return _selection.count && _selection.lastIndex < _playback.library.active().rows.size() &&
     [_selectionListID isEqual:str(_playback.library.active().id)];
 }
 
@@ -792,10 +821,14 @@ bool confirm(NSString *message) {
   }
 }
 
-- (void)mouseDown:(NSEvent *)event {
+- (void)prepareListClick {
   [self finishRename:YES];
   [self resetTypeAhead];
   if (self.window.visible && !self.window.keyWindow) [self.window makeKeyWindow];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+  [self prepareListClick];
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
   NSInteger line = floor(point.y / _height);
   const auto &lib = _playback.library;
@@ -976,8 +1009,13 @@ bool confirm(NSString *message) {
     paths.count > 5 ? @"\n…" : @""];
   [alert addButtonWithTitle:@"取消"];
   [alert addButtonWithTitle:@"移到废纸篓"];
-  if (alert.runModal != NSAlertSecondButtonReturn || _playback.library.active().id != identity) return;
-  [self trashConfirmedPaths:paths.array];
+  // 确认框会暂时接管键盘焦点，确认后仍要复核原列表和所选路径。
+  _confirmingTrash = YES;
+  NSModalResponse response = alert.runModal;
+  _confirmingTrash = NO;
+  if (response == NSAlertSecondButtonReturn && _playback.library.active().id == identity)
+    [self trashConfirmedPaths:paths.array];
+  if (!self.window.keyWindow) [self clearSelection];
 }
 
 - (void)trashConfirmedPaths:(NSArray<NSString *> *)paths {
@@ -1019,15 +1057,21 @@ bool confirm(NSString *message) {
   }
 }
 
+- (BOOL)confirmClearList {
+  return confirm(@"清空当前播放列表？");
+}
+
 - (void)erase:(BOOL)all {
+  if (all) {
+    auto identity = _playback.library.active().id;
+    if (![self confirmClearList] || identity != _playback.library.active().id) return;
+  } else if (![self hasActiveSelection]) return;
   auto list = _playback.library.active();
   if (all) {
-    if (!confirm(@"清空当前播放列表？")) return;
     list.rows.clear();
   } else {
-    if (!_selection.count) return;
     for (NSUInteger i = _selection.lastIndex; i != NSNotFound; i = [_selection indexLessThanIndex:i])
-      if (i < list.rows.size()) list.rows.erase(list.rows.begin() + i);
+      list.rows.erase(list.rows.begin() + i);
   }
   if ([_playback saveList:std::move(list)]) [self selectRange:NSMakeRange(0, 0)];
 }
@@ -1035,11 +1079,9 @@ bool confirm(NSString *message) {
 - (void)eraseRowsMatching:(const std::function<bool(const Track &)> &)predicate {
   auto list = _playback.library.active();
   if (list.rows.empty()) return;
-  const auto current = list.current;
   const auto oldSize = list.rows.size();
   std::erase_if(list.rows, predicate);
   if (list.rows.size() == oldSize) return;
-  if (current && list.find(current) == list.rows.size()) [_playback perform:@"closeFile"];
   if ([_playback saveList:std::move(list)]) [self selectRange:NSMakeRange(0, 0)];
 }
 
@@ -1266,34 +1308,27 @@ bool confirm(NSString *message) {
 - (void)executeTitle:(NSString *)key {
   if ([key isEqual:@"添加文件…"]) [_playback perform:@"add"];
   else if ([key isEqual:@"添加文件夹…"]) [_playback perform:@"folder"];
-  else if ([key isEqual:@"移除选中歌曲"]) [self erase:NO];
-  else if ([key isEqual:@"清空列表…"]) [self erase:YES];
   else if ([key isEqual:@"新建列表…"]) {
     NSString *name = [NSString stringWithFormat:@"新列表%zu", _playback.library.lists().size() + 1];
     if ([_playback createList:name]) [self beginRename:_playback.library.index()];
   } else if ([key isEqual:@"重命名"]) {
     [self beginRename:_catalogueRow];
-  } else if ([key isEqual:@"移除列表…"]) {
-    if (confirm(@"移除当前列表并删除对应的列表文件？")) [_playback removeList];
   } else if ([key isEqual:@"显示列表目录"]) {
     _listWidth = _listWidth ? 0 : _previousWidth;
     [self saveDivider];
   } else if ([key isEqual:@"自动切换列表"]) {
     _playback.autoSwitch = !_playback.autoSwitch;
   } else if ([key isEqual:@"快速定位"]) [self quickFind];
+  else if ([key isEqual:@"定位当前播放"] || [key isEqual:@"定位当前播放曲目"] ||
+           [key isEqual:@"定位当前歌曲"]) {
+    [self focusCatalogue:NO];
+    [self locatePlaying];
+  }
   else if ([key isEqual:@"查找…"] || [key isEqual:@"查找下一个"]) {
     [self find:[key isEqual:@"查找下一个"]];
-  } else if ([key isEqual:@"文件属性…"]) [self properties];
-  else if ([key isEqual:@"全选"]) {
+  } else if ([key isEqual:@"全选"] || [key isEqual:@"全部选择"]) {
     [self focusCatalogue:NO];
     [self selectRange:NSMakeRange(0, _playback.library.active().rows.size())];
-  } else if ([key isEqual:@"播放选中歌曲"]) [_playback playRow:_selection.firstIndex];
-  else if ([key isEqual:@"定位当前歌曲"]) {
-    const auto &lib = _playback.library;
-    [self focusCatalogue:NO];
-    [_playback selectList:lib.playing()];
-    auto index = lib.active().find(lib.active().current);
-    if (index < lib.active().rows.size()) [self selectRange:NSMakeRange(index, 1)];
   } else [self sort:key];
 }
 
@@ -1386,8 +1421,7 @@ bool confirm(NSString *message) {
   SkinPanel *panel = (SkinPanel *)self.superview;
   NSMenu *menu = [panel.delegate popupForResource:139];
   menu.title = @"播放列表";
-  NSArray *actions = @[@[], @[], @[@"重命名", @"显示列表目录"],
-    @[@"按艺术家", @"反转顺序"], @[], @[@"播放选中歌曲", @"文件属性…"]];
+  NSArray *actions = @[@[], @[], @[@"显示列表目录"], @[@"按艺术家", @"反转顺序"]];
   for (NSUInteger i = 0; i < actions.count; ++i) {
     NSMenu *group = [menu itemAtIndex:i].submenu;
     if (![actions[i] count]) continue;
@@ -1397,9 +1431,6 @@ bool confirm(NSString *message) {
       auto item = [group addItemWithTitle:title action:@selector(execute:) keyEquivalent:@""];
       item.target = self;
       if ([title isEqual:@"显示列表目录"]) item.state = _listWidth > 0;
-      if ([title isEqual:@"重命名"]) item.enabled = [self canRename:_catalogueRow];
-      if ([@[@"播放选中歌曲", @"文件属性…"] containsObject:title])
-        item.enabled = _selection.count > 0;
     }
     if (i == 2) {
       [group addItem:NSMenuItem.separatorItem];
@@ -1411,22 +1442,91 @@ bool confirm(NSString *message) {
         item.state = j == lib.index();
       }
     }
+    [PlayerMenus alignMenu:group];
   }
   return menu;
 }
 
+- (NSArray<NSURL *> *)choosePlaylistFiles {
+  NSOpenPanel *panel = [NSOpenPanel openPanel];
+  panel.title = @"添加列表";
+  panel.allowsMultipleSelection = YES;
+  panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"m3u"],
+                                [UTType typeWithFilenameExtension:@"m3u8"]];
+  return panel.runModal == NSModalResponseOK ? panel.URLs : @[];
+}
+
+- (NSURL *)destinationForPlaylist:(NSString *)name {
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  panel.title = @"保存列表";
+  panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"m3u8"]];
+  panel.nameFieldStringValue = [[name stringByReplacingOccurrencesOfString:@"/" withString:@"-"]
+    stringByAppendingPathExtension:@"m3u8"];
+  return panel.runModal == NSModalResponseOK ? panel.URL : nil;
+}
+
+- (void)playlistError:(NSString *)message {
+  NSAlert *alert = [NSAlert new];
+  alert.messageText = message;
+  [alert runModal];
+}
+
+- (void)addPlaylists {
+  NSMutableArray *failed = [NSMutableArray array];
+  for (NSURL *file in [self choosePlaylistFiles]) {
+    if (![_playback importPlaylist:file]) [failed addObject:file.lastPathComponent];
+    else [self chooseList:_playback.library.index() activate:NO];
+  }
+  if (failed.count) [self playlistError:[NSString stringWithFormat:@"未能添加以下列表，请检查文件格式及本地曲目。\n%@",
+    [failed componentsJoinedByString:@"\n"]]];
+}
+
+- (BOOL)confirmRemoveList:(NSString *)name {
+  return confirm([NSString stringWithFormat:@"移除「%@」并删除对应的列表文件？", name]);
+}
+
+- (void)performListCommand:(NSInteger)command identity:(NSString *)identity {
+  NSInteger row = [self catalogueIndex:identity];
+  if (row == NSNotFound) return;
+  if (command == 32517) return [self chooseList:row activate:NO];
+  if (command == 32516) return [self beginRename:row];
+  NSString *name = str(_playback.library.lists()[row].name);
+  // 系统面板会运行嵌套事件循环，关闭后重新查找原列表。
+  if (command == 32512) {
+    NSURL *file = [self destinationForPlaylist:name];
+    if (!file) return;
+    row = [self catalogueIndex:identity];
+    if (row == NSNotFound || !playlist::writeM3U8(file, _playback.library.lists()[row]))
+      [self playlistError:@"无法保存播放列表，请检查目标位置和写入权限。"];
+  } else if (command == 32514 && row > 0 && !_playback.library.locked() && [self confirmRemoveList:name]) {
+    row = [self catalogueIndex:identity];
+    if (row != NSNotFound && row > 0) {
+      [_playback removeListAtIndex:row];
+      _catalogueRow = _playback.library.index();
+      self.needsDisplay = YES;
+    }
+  }
+}
+
 - (BOOL)canRunMenuCommand:(NSInteger)command {
   switch (command) {
-    case 32501: case 32508: return _selection.firstIndex < _playback.library.active().rows.size();
-    case 32502: return _selection.count == 1;
+    case 32501: case 32502: case 32508: case 32566: return [self hasActiveSelection];
     case 32535: return [self canTrashSelection];
-    case 32531: case 32566: return [self hasActiveSelection];
+    case 32531: return !_playback.library.locked() && [self hasActiveSelection];
+    case 32532: return !_playback.library.locked() && !_playback.library.active().rows.empty();
     case 32533: case 32534: return !_playback.library.active().rows.empty();
-    case 32514: return _playback.library.lists().size() > 1;
-    case 32513: return !_playback.library.locked();
-    case 32516: return [self canRename:_catalogueRow];
+    case 32512: return !_playback.library.active().damaged;
+    case 32514: return _playback.library.index() != 0 && !_playback.library.locked();
+    case 32513: case 32515: return !_playback.library.locked();
+    case 32516: return [self canRename:_playback.library.index()];
     case 32521: case 32522: return YES;
-    case 32532: case 32541: case 32542: case 32543: case 32544: case 32548:
+    case 32550: return _playback.library.lists().size() > 2 && !_playback.library.locked();
+    case 32572: {
+      const auto &lib = _playback.library;
+      return _playback.currentTrack != nullptr && lib.playing() < lib.lists().size() &&
+        lib.lists()[lib.playing()].current != 0;
+    }
+    case 32541: case 32542: case 32543: case 32544: case 32548:
     case 32565: case 32567: case 32569: case 32570: case 32571:
       return !_playback.library.active().rows.empty();
     default: return NO;
@@ -1439,6 +1539,7 @@ bool confirm(NSString *message) {
     case 32501: [_playback playRow:_selection.firstIndex]; break;
     case 32502: [self properties]; break;
     case 32531: [self erase:NO]; break;
+    case 32532: [self erase:YES]; break;
     case 32533: {
       __block std::set<std::string> seen;
       [self eraseRowsMatching:^(const Track &track) {
@@ -1465,11 +1566,24 @@ bool confirm(NSString *message) {
       self.needsDisplay = YES;
       break;
     }
+    case 32515: [self addPlaylists]; break;
+    case 32512: case 32514: case 32516:
+      [self performListCommand:command identity:str(_playback.library.active().id)];
+      break;
+    case 32550:
+      if ([_playback sortListsByName:_listSortAscending]) {
+        _listSortAscending = !_listSortAscending;
+        _catalogueRow = _playback.library.index();
+        self.needsDisplay = YES;
+      }
+      break;
+    case 32572: [self focusCatalogue:NO]; [self locatePlaying]; break;
     default: {
-      NSString *title = @{@32513:@"新建列表…", @32514:@"移除列表…", @32516:@"重命名",
-        @32521:@"添加文件…", @32522:@"添加文件夹…", @32532:@"清空列表…", @32541:@"按标题",
+      NSString *title = @{@32513:@"新建列表…",
+        @32521:@"添加文件…", @32522:@"添加文件夹…", @32541:@"按标题",
         @32542:@"按文件名", @32543:@"按路径", @32544:@"按专辑", @32548:@"按时长",
-        @32565:@"全选", @32569:@"查找…", @32570:@"查找下一个", @32571:@"快速定位"}[@(command)];
+        @32565:@"全部选择", @32569:@"查找…", @32570:@"查找下一个", @32571:@"快速定位",
+        @32572:@"定位当前播放"}[@(command)];
       if (title) [self executeTitle:title];
     }
   }
@@ -1477,21 +1591,16 @@ bool confirm(NSString *message) {
 
 // 右键只选中该行。菜单跟踪期间若目录变化，必须重新按列表身份查找。
 - (void)catalogueAction:(NSMenuItem *)item {
-  NSInteger row = [self catalogueIndex:item.representedObject];
-  if (row == NSNotFound) return;
-  if (item.tag == 32516) return [self beginRename:row];
-  if (item.tag == 32514 && !confirm(@"移除所选列表并删除对应的列表文件？")) return;
-  row = [self catalogueIndex:item.representedObject];
-  if (row == NSNotFound) return;
-  [self chooseList:row activate:NO];
-  if (item.tag == 32514) [_playback removeList];
+  [self performListCommand:item.tag identity:item.representedObject];
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)event {
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
   NSInteger line = floor(point.y / _height);
   SkinPanel *panel = (SkinPanel *)self.superview;
-  if (NSPointInRect(point, self.dividerHitRect)) return nil;
+  if (!NSPointInRect(point, self.bounds) || NSPointInRect(point, self.dividerHitRect)) return nil;
+  // 右键不会像左键一样自动激活列表窗。选中底色同时依赖窗口和视图焦点。
+  [self prepareListClick];
   [self focusCatalogue:point.x < self.split];
   if (_catalogue) {
     const auto &lib = _playback.library;
@@ -1500,9 +1609,10 @@ bool confirm(NSString *message) {
     _catalogueRow = hit ? row : NSNotFound;
     NSMenu *menu = [panel.delegate popupForResource:156];
     menu.autoenablesItems = NO;
-    for (int command : {32517, 32514, 32516}) {
+    for (int command : {32517, 32512, 32514, 32516}) {
       NSMenuItem *item = [menu itemWithTag:command];
-      item.enabled = hit && (command != 32514 || lib.lists().size() > 1) &&
+      item.enabled = hit && (command != 32512 || !lib.lists()[row].damaged) &&
+        (command != 32514 || (row > 0 && !lib.locked())) &&
         (command != 32516 || [self canRename:row]) &&
         (command != 32517 || row != NSInteger(lib.index()));
       item.target = self;
@@ -1512,9 +1622,11 @@ bool confirm(NSString *message) {
     return menu;
   }
   NSInteger row = line + _top;
-  if (row < NSInteger(_playback.library.active().rows.size()) && ![_selection containsIndex:row])
-    [self selectRange:NSMakeRange(row, 1)];
   if (row >= NSInteger(_playback.library.active().rows.size())) return self.commands;
-  return [panel.delegate popupForResource:_selection.count > 1 ? 153 : 152];
+  if (![self hasActiveSelection] || ![_selection containsIndex:row])
+    [self selectRange:NSMakeRange(row, 1)];
+  NSMenu *menu = [panel.delegate popupForResource:152];
+  menu.delegate = self;
+  return menu;
 }
 @end

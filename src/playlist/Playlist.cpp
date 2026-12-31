@@ -299,15 +299,30 @@ bool Library::rename(size_t index, std::string name) {
   return false;
 }
 
-bool Library::remove() {
-  if (locked_ || lists_.size() <= 1) return false;
-  const auto file = slotPath(root_, active().slot);
+bool Library::sortByName(bool ascending) {
+  if (locked_ || lists_.size() <= 2) return false;
+  const auto activeId = active().id;
+  const auto playingId = lists_[playing_].id;
+  std::sort(lists_.begin() + 1, lists_.end(), [ascending](const List &a, const List &b) {
+    return ascending ? a.name < b.name : b.name < a.name;
+  });
+  const auto findIndex = [&](const std::string &id) {
+    return static_cast<size_t>(std::find_if(lists_.begin(), lists_.end(),
+      [&](const List &list) { return list.id == id; }) - lists_.begin());
+  };
+  active_ = findIndex(activeId);
+  playing_ = findIndex(playingId);
+  return true;
+}
+
+bool Library::remove(size_t index) {
+  if (locked_ || !index || index >= lists_.size()) return false;
+  const auto file = slotPath(root_, lists_[index].slot);
   std::error_code ec;
   if (fs::is_symlink(file, ec) || !fs::is_regular_file(file, ec) || !fs::remove(file, ec)) return false;
-  auto old = active_;
-  lists_.erase(lists_.begin() + old);
-  active_ = std::min(old, lists_.size() - 1);
-  playing_ = playing_ == old ? active_ : playing_ - (playing_ > old);
+  lists_.erase(lists_.begin() + index);
+  if (active_ > index || active_ == lists_.size()) --active_;
+  playing_ = playing_ == index ? active_ : playing_ - (playing_ > index);
   return flush();
 }
 

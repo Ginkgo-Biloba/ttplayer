@@ -109,11 +109,24 @@ int main(int argc, char **argv) {
   CHECK(!again.rename(0, "") && !again.rename(2, "越界"));
   CHECK(again.rename(0, "中文 & 🎵") && again.index() == 1 && again.playing() == 1);
   CHECK(Library(root, 2, 1).lists()[0].name == "中文 & 🎵");
-  CHECK(again.remove() && !fs::exists(xml / "0001.xml"));
+  {
+    Library sorted(root / "列表排序");
+    CHECK(sorted.create("乙列表") && sorted.create("甲列表"));
+    CHECK(sorted.select(2) && sorted.sortByName(true));
+    CHECK(sorted.lists()[0].name == "默认列表" && sorted.lists()[1].name == "乙列表" &&
+          sorted.lists()[2].name == "甲列表" && sorted.index() == 2);
+    CHECK(sorted.sortByName(false));
+    CHECK(sorted.lists()[1].name == "甲列表" && sorted.lists()[2].name == "乙列表" &&
+          sorted.index() == 1);
+    CHECK(sorted.select(2) && sorted.remove(1) && sorted.index() == 1 && sorted.active().name == "乙列表");
+    CHECK(sorted.select(0) && sorted.remove(1) && sorted.index() == 0 && sorted.active().name == "默认列表");
+  }
+  CHECK(!again.remove(0) && !again.remove(2) && again.index() == 1);
+  CHECK(again.remove(1) && !fs::exists(xml / "0001.xml"));
   CHECK(again.create("新名单", rows) && again.active().slot == 1);
   CHECK(again.create("第三张", rows) && again.active().slot == 2);
   auto third = again.active().id;
-  CHECK(again.mark(2, 1) && again.select(1) && again.remove());
+  CHECK(again.mark(2, 1) && again.select(1) && again.remove(1));
   CHECK(again.playing() == 1 && again.active().id == third && again.active().slot == 1);
   CHECK(!fs::exists(xml / "0002.xml") && fs::exists(wav));
   Library recovered(root, 2, 1);

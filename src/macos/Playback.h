@@ -37,7 +37,9 @@
 - (void)selectList:(NSUInteger)index;
 - (BOOL)createList:(NSString *)name;
 - (void)renameList:(NSUInteger)index to:(NSString *)name;
-- (void)removeList;
+- (BOOL)sortListsByName:(BOOL)ascending;
+- (void)removeListAtIndex:(NSUInteger)index;
+- (BOOL)importPlaylist:(NSURL *)file;
 - (BOOL)saveList:(playlist::List)list;
 - (BOOL)importFiles:(NSArray<NSURL *> *)files list:(NSUInteger)index
                  at:(NSUInteger)row replace:(BOOL)replace;

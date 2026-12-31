@@ -15,7 +15,7 @@
 @property(nonatomic) NSInteger skinScalePercent;
 @property(nonatomic, readonly) BOOL muted;
 @property(nonatomic, weak) NSWindow *settingsWindow;
-@property(nonatomic, readonly) BOOL mini, lyricPinned;
+@property(nonatomic, readonly) BOOL mini, lyricPinned, desktopLyricsMode, desktopLyricsLocked;
 @property(nonatomic, readonly) NSString *activeTopMostKey;
 - (NSInteger)windowOption:(NSString *)key;
 - (void)setWindowOption:(NSString *)key value:(NSInteger)value;
@@ -32,6 +32,8 @@
 - (void)selectEqualizerCustom;
 - (void)resetEqualizer;
 - (void)toggleEqualizerSurround;
+- (void)toggleDesktopLyrics;
+- (void)toggleDesktopLyricsLock;
 - (BOOL)validatePlayerCommand:(NSMenuItem *)item;
 - (SkinPanel *)previewSkin:(NSString *)name;
 - (BOOL)selectSkin:(NSString *)name;

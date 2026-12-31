@@ -5,9 +5,14 @@
 #import "SkinController.h"
 #import "SkinPanel.h"
 #include <filesystem>
+#include <cmath>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { NSLog(@"失败，第 %d 行：%s", __LINE__, #x); return 1; } } while (0)
+
+@interface SkinController (SettingsMenuTest)
+- (NSMenu *)popupForResource:(NSInteger)resource;
+@end
 
 static id find(NSView *root, NSString *key) {
   if ([root.identifier isEqual:key]) return root;
@@ -263,7 +268,7 @@ int main(int argc, char **argv) {
     NSMenu *context = skins.window.contentView.menu;
     NSMenu *transparency = [context itemWithTag:147].submenu;
     NSMenu *windows = [context itemWithTag:146].submenu;
-    NSMenu *lyrics = [context itemWithTag:143].submenu;
+    NSMenu *lyrics = [skins popupForResource:143];
     auto run = [](NSMenu *menu, NSInteger tag) {
       [menu update];
       NSMenuItem *item = [menu itemWithTag:tag];
@@ -471,14 +476,18 @@ int main(int argc, char **argv) {
     numbers.state = NO;
     CHECK(act(numbers) && [[settings valuesInSection:@"PlayList"][@"TitleNumber"] isEqual:@"0"]);
     CHECK(!find(view, @"subpages") && !find(view, @"FontSize") && !find(view, @"FontFamily"));
-    NSButton *font = find(view, @"ListFont");
-    CHECK(font.enabled && [font.title isEqual:@"字体"]);
+    NSTextField *font = find(view, @"ListFont");
+    CHECK(font.editable && font.enabled && font.stringValue.length);
     NSButton *relative = find(view, @"SaveRelativePath");
     CHECK(relative && !relative.enabled && !relative.state);
     NSTextField *height = find(view, @"RowHeightMultiplier");
     NSStepper *heightStep = find(view, @"RowHeightMultiplierStep");
     CHECK(height.editable && height.enabled && [height.stringValue isEqual:@"1.0"]);
-    CHECK(NSMinY(height.frame) >= NSMaxY(font.frame) && NSMaxX(heightStep.frame) == NSMaxX(font.frame));
+    CHECK(fabs(NSMidY(height.frame) - NSMidY(font.frame)) <= 2 &&
+          NSMaxX(heightStep.frame) > NSMaxX(font.frame));
+    NSTextField *fontSize = find(view, @"ListFontSize");
+    NSStepper *fontSizeStep = find(view, @"ListFontSizeStep");
+    CHECK(fontSize.editable && fontSize.enabled && fontSizeStep.increment == 1);
     CHECK(heightStep.minValue == 1 && heightStep.maxValue == 2 && heightStep.increment == .1);
     clickTab(heightStep, .5, heightStep.isFlipped ? .25 : .75);
     CHECK([height.stringValue isEqual:@"1.1"] && skins.playlistView.rowHeightMultiplier == 1.1);
@@ -527,8 +536,12 @@ int main(int argc, char **argv) {
     [tips performClick:nil];
     CHECK([[settings valuesInSection:@"PlayList"][@"ItemTips"] isEqual:@"0"]);
     [tips performClick:nil];
-    CHECK([NSApp sendAction:@selector(changeFont:) to:controller from:[TestFontSelection new]]);
-    CHECK([skins.playlistView.listFont.fontName isEqual:@"HelveticaNeue-Bold"]);
+    NSString *savedFamily = skins.playlistView.listFontFamily;
+    font.stringValue = @" Helvetica Neue ,  DengXian,  ";
+    CHECK(![skins.playlistView.listFont.familyName isEqual:@"Helvetica Neue"]);
+    fontSize.stringValue = @"15";
+    CHECK(act(fontSize) && skins.playlistView.listFont.pointSize == 15);
+    CHECK([skins.playlistView.listFontFamily isEqual:savedFamily]);
     CHECK(skins.playlistView.rowHeightMultiplier == 1.5);
     NSColorWell *highlight = find(view, @"Color_Hilight");
     NSColorPanel *colorPanel = NSColorPanel.sharedColorPanel;
@@ -538,31 +551,11 @@ int main(int argc, char **argv) {
     colorPanel.ignoresMouseEvents = YES;
     clickTab(highlight, .5, .5);
     CHECK(colorPanel.visible && highlight.active);
-    NSFontPanel *fontPanel = [NSFontManager.sharedFontManager fontPanel:YES];
-    fontPanel.alphaValue = 0;
-    fontPanel.hidesOnDeactivate = NO;
-    fontPanel.ignoresMouseEvents = YES;
-    CHECK(act(font) && fontPanel.visible);
-    escapeKey(fontPanel);
-    CHECK(!fontPanel.visible && colorPanel.visible && window.visible);
     escapeKey(colorPanel);
     CHECK(!colorPanel.visible && !highlight.active && window.visible);
     clickTab(highlight, .5, .5);
     escapeKey(window);
     CHECK(!colorPanel.visible && !highlight.active && window.visible);
-    CHECK(act(font) && fontPanel.visible);
-    clickTab(highlight, .5, .5);
-    escapeKey(window);
-    CHECK(!colorPanel.visible && fontPanel.visible && window.visible);
-    escapeKey(window);
-    CHECK(!fontPanel.visible && window.visible);
-    clickTab(highlight, .5, .5);
-    CHECK(act(font) && fontPanel.visible);
-    escapeKey(window);
-    CHECK(!fontPanel.visible && colorPanel.visible && window.visible);
-    escapeKey(window);
-    CHECK(!colorPanel.visible && window.visible);
-    escapeKey(window);
     CHECK(window.visible);
     NSArray *colorFields = @[@"Color_Text", @"Color_Number", @"Color_Hilight", @"Color_Duration",
                         @"Color_Bkgnd", @"Color_Bkgnd2", @"Color_Select"];
@@ -581,6 +574,7 @@ int main(int argc, char **argv) {
       CHECK(![settings valuesInSection:@"PlayList"][field]);
     }
     CHECK(act(find(view, @"saveAll")));
+    CHECK([skins.playlistView.listFontFamily isEqual:@"Helvetica Neue, DengXian"]);
     CHECK([[settings history:@"LastActivePage"] isEqual:@"5"]);
     CHECK([settings playerValue:@"ShowElapsedTime" fallback:-1] == 1);
     CHECK([settings playerValue:@"PlayMode" fallback:-1] == 4);

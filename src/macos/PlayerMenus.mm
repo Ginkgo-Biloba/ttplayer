@@ -5,10 +5,11 @@
 #import "PlaylistView.h"
 #import "AppearanceSettings.h"
 #include <algorithm>
+#include <bass.h>
 
 namespace {
 // 和 Sonic 的 0045FAD8 一样，父项和窗口开关复用原命令的图标。
-NSInteger imageCommand(NSInteger command) {
+NSInteger imageCommand(NSInteger command, BOOL checked) {
   switch (command) {
     case 32900: case 32509: case 32751: case 31000: case 32838: return 32803;
     case 32820: case 32561: return 57634;
@@ -20,9 +21,27 @@ NSInteger imageCommand(NSInteger command) {
     case 32101: case 32300: case 32301: return 144;
     case 32100: return 143;
     case 32102: return 151;
-    case 32569: return 57636;
+    case 32569: case 32572: return 57636;
+    case 90002: return 32825;
+    case 90003: return checked ? 32833 : 32832;
     default: return command;
   }
+}
+
+// 图标列中的纯文字项也占用相同宽度。系统勾号跟随菜单文字颜色。
+NSImage *textIcon(BOOL checked) {
+  static NSImage *blank = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO
+    drawingHandler:^BOOL(NSRect) { return YES; }];
+  static NSImage *mark = [] {
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil];
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+      [symbol drawInRect:NSInsetRect(rect, 2, 2)];
+      return YES;
+    }];
+    [image setTemplate:YES];
+    return image;
+  }();
+  return checked ? mark : blank;
 }
 
 // AppKit 悬停时会给状态标记着色。彩色位图放在普通图片列，选中底框也画在同一张图中。
@@ -164,12 +183,19 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
   [menu addItemWithTitle:@"播放曲目" action:nil keyEquivalent:@""].view = scroll;
 }
 
+static BOOL isDisplayOnlyCommand(NSInteger command) {
+  return command == 90001 || (command >= 90101 && command <= 90108);
+}
+
+static BOOL isAudioDeviceCommand(NSInteger command) {
+  return command >= 90200 && command < 90300;
+}
+
 @implementation PlayerMenus {
   __weak SkinController *_owner;
   NSDictionary *_menus;
   NSMutableDictionary<NSNumber *, NSArray<NSImage *> *> *_icons;
   NSURL *_resources;
-  NSImage *_blank;
 }
 
 - (instancetype)initWithResources:(NSURL *)resources controller:(SkinController *)controller {
@@ -177,42 +203,73 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
   _owner = controller;
   _resources = resources;
   _icons = [NSMutableDictionary new];
-  _blank = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect) { return YES; }];
   NSData *data = [NSData dataWithContentsOfURL:[resources URLByAppendingPathComponent:@"Menus/Player.json"]];
   if (data) _menus = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   return self;
 }
 
-- (void)decorate:(NSMenuItem *)item {
-  NSInteger key = imageCommand(item.tag);
-  if (key <= 0) {
-    item.image = _blank;
-    return;
++ (void)alignMenu:(NSMenu *)menu {
+  BOOL hasIcon = NO, hasState = NO;
+  for (NSMenuItem *item in menu.itemArray) {
+    if (item.image) hasIcon = YES;
+    if (item.state != NSControlStateValueOff) hasState = YES;
   }
+  menu.showsStateColumn = !hasIcon && hasState;
+  if (!hasIcon) return;
+  for (NSMenuItem *item in menu.itemArray) {
+    if (item.separatorItem) continue;
+    // AppKit 仍会给选中项的透明状态图预留宽度，必须清空状态图。
+    item.onStateImage = nil;
+    if (!item.image) item.image = textIcon(item.state == NSControlStateValueOn);
+  }
+}
+
+- (void)decorate:(NSMenuItem *)item {
+  NSInteger key = imageCommand(item.tag, item.state == NSControlStateValueOn);
+  if (key <= 0 || isDisplayOnlyCommand(item.tag)) return;
   NSArray *pair = _icons[@(key)];
   if (!pair) {
     NSImage *icon = TTMenuIcon(_resources, unsigned(key));
     pair = icon ? @[stateIcon(icon, NO), stateIcon(icon, YES)] : @[];
     _icons[@(key)] = pair;
   }
-  item.image = pair.count ? pair[item.state == NSControlStateValueOn] : _blank;
-  if (pair.count) item.onStateImage = _blank;
+  if (pair.count) {
+    item.image = pair[item.state == NSControlStateValueOn];
+    item.onStateImage = nil;
+  }
 }
 
 - (void)setItem:(NSMenuItem *)item checked:(BOOL)checked {
   if (item.state == checked) return;
   item.state = checked;
-  [self decorate:item];
+  if (!item.image) {
+    if (checked) item.menu.showsStateColumn = YES;
+  } else if (item.image == textIcon(NO) || item.image == textIcon(YES)) {
+    item.image = textIcon(checked);
+  } else {
+    [self decorate:item];
+  }
 }
 
 - (NSMenu *)menu:(NSInteger)resource {
   return [self build:_menus[@(resource).stringValue] resource:resource];
 }
 
+- (NSMenu *)deviceMenu {
+  NSMenu *menu = [NSMenu new];
+  menu.identifier = @"90001";
+  menu.showsStateColumn = YES;
+  menu.autoenablesItems = NO;
+  menu.delegate = self;
+  [self menuNeedsUpdate:menu];
+  return menu;
+}
+
 - (NSMenu *)build:(NSArray *)rows resource:(NSInteger)resource {
   NSMenu *menu = [NSMenu new];
   menu.identifier = @(resource).stringValue;
-  menu.showsStateColumn = YES;
+  if (resource == 138)
+    menu.autoenablesItems = NO;
   for (NSArray *row in rows) {
     NSInteger command = [row[0] integerValue];
     if (!command) {
@@ -222,7 +279,14 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
     NSMenuItem *item = [menu addItemWithTitle:command == 32535 ? @"移到废纸篓…" : row[1] action:nil keyEquivalent:@""];
     item.tag = command;
     [self decorate:item];
-    if ((resource == 138 || resource == 139) && _menus[@(command).stringValue]) {
+    if (command == 90001) {
+      item.submenu = [self deviceMenu];
+    } else if (command == 32503) {
+      item.enabled = NO;
+    } else if (isDisplayOnlyCommand(command)) {
+      // 调整歌词子菜单先保留原版项目，后续接入歌词编辑逻辑。
+      item.enabled = YES;
+    } else if ((resource == 138 || resource == 139) && _menus[@(command).stringValue]) {
       item.submenu = [self menu:command];
     } else if (row.count == 3) {
       item.submenu = [self build:row[2] resource:0];
@@ -233,23 +297,45 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
     }
     if (item.submenu) item.submenu.title = item.title;
   }
-  BOOL hasIcon = NO, hasGap = NO;
-  for (NSMenuItem *item in menu.itemArray) {
-    if (item.separatorItem) continue;
-    if (item.image == _blank) hasGap = YES;
-    else hasIcon = YES;
-  }
-  if (!hasIcon) {
-    for (NSMenuItem *item in menu.itemArray) item.image = nil;
-  } else if (!hasGap && resource != 155) {
-    menu.showsStateColumn = NO;
-  }
-  if (resource == 141 || resource == 151 || resource == 155) menu.delegate = self;
+  [PlayerMenus alignMenu:menu];
+  if (resource == 138 || resource == 141 || resource == 151 || resource == 155)
+    menu.delegate = self;
   return menu;
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
   switch (menu.identifier.integerValue) {
+    case 138: {
+      NSMenuItem *desktop = [menu itemWithTag:90002];
+      desktop.title = _owner.desktopLyricsMode ? @"切换窗口歌词" : @"显示桌面歌词";
+      [self setItem:desktop checked:_owner.desktopLyricsMode];
+      NSMenuItem *lock = [menu itemWithTag:90003];
+      lock.title = _owner.desktopLyricsLocked ? @"解锁桌面歌词" : @"锁定桌面歌词";
+      lock.enabled = _owner.desktopLyricsMode;
+      [self setItem:lock checked:_owner.desktopLyricsLocked];
+      break;
+    }
+    case 90001: {
+      [menu removeAllItems];
+      menu.autoenablesItems = NO;
+      NSInteger selected = [_owner.playback.settings valuesInSection:@"Device"][@"OutputDevice"].integerValue;
+      NSMenuItem *(^addDevice)(NSString *, NSInteger) = ^NSMenuItem *(NSString *title, NSInteger device) {
+        NSMenuItem *item = [menu addItemWithTitle:title action:@selector(run:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = 90200 + device;
+        item.representedObject = @(device);
+        item.state = selected == device ? NSControlStateValueOn : NSControlStateValueOff;
+        return item;
+      };
+      addDevice(@"跟随系统默认设备", 0);
+      for (DWORD index = 1;; ++index) {
+        BASS_DEVICEINFO info{};
+        if (!BASS_GetDeviceInfo(index, &info)) break;
+        if (!(info.flags & BASS_DEVICE_ENABLED) || !info.name) continue;
+        addDevice([NSString stringWithUTF8String:info.name] ?: @"未命名设备", index);
+      }
+      break;
+    }
     case 141: {
       BOOL playing = [_owner.playback canPerform:@"pause"];
       [menu itemWithTag:32000].hidden = playing;
@@ -290,10 +376,10 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
       while (menu.numberOfItems > 2) [menu removeItemAtIndex:menu.numberOfItems - 1];
       for (NSMenuItem *skin in _owner.skinMenu.itemArray) {
         NSMenuItem *item = [skin copy];
-        item.image = _blank;
         if (![item.representedObject length]) item.title = @"<默认皮肤>";
         [menu addItem:item];
       }
+      [PlayerMenus alignMenu:menu];
       break;
     }
   }
@@ -314,7 +400,7 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
     return YES;
   }
   if (command >= 32200 && command <= 32209) {
-    item.state = [_owner windowOption:@"AlphaPercent"] == (command - 32200) * 10;
+    [self setItem:item checked:[_owner windowOption:@"AlphaPercent"] == (command - 32200) * 10];
     return YES;
   }
   if (command == 32300) {
@@ -339,6 +425,20 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
     [self setItem:item checked:_owner.playback.equalizerSurround != 0];
     return YES;
   }
+  if (isAudioDeviceCommand(command)) {
+    NSInteger selected = [_owner.playback.settings valuesInSection:@"Device"][@"OutputDevice"].integerValue;
+    [self setItem:item checked:selected == [(NSNumber *)item.representedObject integerValue]];
+    return YES;
+  }
+  if (command == 90002) {
+    [self setItem:item checked:_owner.desktopLyricsMode];
+    return YES;
+  }
+  if (command == 90003) {
+    [self setItem:item checked:_owner.desktopLyricsLocked];
+    return _owner.desktopLyricsMode;
+  }
+  if (command == 90005) return YES;
   if (settingsPage(command)) return YES;
   switch (command) {
     case 32586: [self setItem:item checked:player.autoSwitch]; return YES;
@@ -351,7 +451,7 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
       [self setItem:item checked:_owner.lyricPinned];
       return [lyric.contentView isKindOfClass:SkinPanel.class];
     }
-    case 32210: item.state = [_owner windowOption:@"OpaqueWhenActive"]; return YES;
+    case 32210: [self setItem:item checked:[_owner windowOption:@"OpaqueWhenActive"]]; return YES;
     case 32215: [self setItem:item checked:[_owner windowOption:_owner.activeTopMostKey]]; return YES;
   }
   if (command >= 32500 && command < 32600) return [_owner.playlistView canRunMenuCommand:command];
@@ -374,6 +474,18 @@ static void addSongs(NSMenu *menu, NSArray<NSMenuItem *> *songs, NSInteger curre
     return [_owner selectEqualizerProfile:command - 32302];
   if (command == 32305) return [_owner resetEqualizer];
   if (command == 32250) return [_owner toggleEqualizerSurround];
+  if (isAudioDeviceCommand(command)) {
+    NSInteger device = [(NSNumber *)item.representedObject integerValue];
+    if ([_owner.playback.settings saveValues:@{@"OutputDevice":@(device)} inSection:@"Device"])
+      [_owner.playback reloadDeviceOptions];
+    return;
+  }
+  if (command == 90002) return [_owner toggleDesktopLyrics];
+  if (command == 90003) return [_owner toggleDesktopLyricsLock];
+  if (command == 90005) {
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionApplicationName:@"千千静听"}];
+    return;
+  }
   if (command == 32210 || command == 32215) {
     NSString *key = command == 32210 ? @"OpaqueWhenActive" : _owner.activeTopMostKey;
     return [_owner setWindowOption:key value:![_owner windowOption:key]];

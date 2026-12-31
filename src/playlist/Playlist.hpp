@@ -51,7 +51,8 @@ public:
   bool save(size_t list, List value);
   bool create(std::string name, std::vector<Track> rows = {});
   bool rename(size_t index, std::string name);
-  bool remove();
+  bool sortByName(bool ascending);
+  bool remove(size_t index);
   bool locked() const { return locked_; }
   std::string warning;
 private:

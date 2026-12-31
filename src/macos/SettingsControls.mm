@@ -40,6 +40,19 @@ NSColor *ink(NSControl *control) {
 - (BOOL)canBecomeMainWindow { return YES; }
 - (void)performClose:(id)sender { [self close]; }
 - (void)cancelOperation:(id)sender { [self.windowController cancelOperation:sender]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+  if ((event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagCommand) {
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    id responder = self.firstResponder;
+    SEL action = nil;
+    if ([key isEqual:@"a"]) action = @selector(selectAll:);
+    else if ([key isEqual:@"c"]) action = @selector(copy:);
+    else if ([key isEqual:@"x"]) action = @selector(cut:);
+    else if ([key isEqual:@"v"]) action = @selector(paste:);
+    if (action && [responder tryToPerform:action with:nil]) return YES;
+  }
+  return [super performKeyEquivalent:event];
+}
 @end
 
 @implementation SettingsTitleBar

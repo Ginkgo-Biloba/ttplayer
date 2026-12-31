@@ -55,6 +55,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   NSMutableSet<NSString *> *_visible;
   NSInteger _mode;
   BOOL _mini, _miniLyric;
+  BOOL _desktopLyrics, _desktopLyricsLocked;
   NSMutableDictionary<NSString *, NSNumber *> *_windowOptions;
   NSMutableDictionary<NSString *, NSValue *> *_frames;
   CGFloat _primaryTop;
@@ -88,6 +89,8 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   _mode = std::clamp<NSInteger>([settings playerValue:@"PlayMode" fallback:2], 0, 4);
   _mini = [settings playerValue:@"MiniMode" fallback:0] != 0;
   _miniLyric = [settings playerValue:@"LyricVisible2" fallback:0] != 0;
+  _desktopLyrics = [settings playerValue:@"DesktopLyrics" fallback:0] != 0;
+  _desktopLyricsLocked = [settings playerValue:@"DesktopLyricsLocked" fallback:0] != 0;
   NSDictionary *player = [settings valuesInSection:@"Player"];
   _windowOptions = [@{
     @"AlphaPercent":@(std::clamp<NSInteger>([player[@"AlphaPercent"] integerValue], 0, 90)),
@@ -132,6 +135,8 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 - (NSString *)activeLyricTopMostKey { return _mini ? @"LyricTopMost2" : @"LyricTopMost"; }
 
 - (BOOL)lyricPinned { return [self windowOption:self.activeLyricTopMostKey]; }
+- (BOOL)desktopLyricsMode { return _desktopLyrics; }
+- (BOOL)desktopLyricsLocked { return _desktopLyricsLocked; }
 
 - (void)setSettingsWindow:(NSWindow *)window {
   _settingsWindow = window;
@@ -152,7 +157,12 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     [targets insertObject:window atIndex:0];
   }
   for (NSWindow *window in targets) {
-    NSWindowLevel wanted = window == lyric && self.lyricPinned ? NSFloatingWindowLevel : level;
+    NSWindowLevel wanted = level;
+    if (window == lyric) {
+      wanted = _desktopLyrics ? (NSWindowLevel)kCGDesktopWindowLevel :
+        (self.lyricPinned ? NSFloatingWindowLevel : level);
+      lyric.ignoresMouseEvents = _desktopLyrics && _desktopLyricsLocked;
+    }
     if (window.level != wanted) window.level = wanted;
   }
   // 钉子表示歌词自己的选择。主窗带着歌词一起置顶时不改写这个选择。
@@ -424,7 +434,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 
 - (void)windowWillMiniaturize:(NSNotification *)note {
   for (NSString *role in _windows) {
-    if ([role isEqual:@"lyric"] && self.lyricPinned) continue;
+    if ([role isEqual:@"lyric"] && (self.lyricPinned || _desktopLyrics)) continue;
     [_windows[role] orderOut:nil];
   }
 }
@@ -434,10 +444,13 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 - (void)updateWindows {
   for (NSString *role in @[@"equalizer", @"playlist", @"lyric"]) {
     NSWindow *child = _windows[role];
-    BOOL visible = _mini ? _miniLyric && [role isEqual:@"lyric"] : [_visible containsObject:role];
+    BOOL visible = _mini ? (_miniLyric || _desktopLyrics) && [role isEqual:@"lyric"] :
+      (_desktopLyrics && [role isEqual:@"lyric"]) || [_visible containsObject:role];
     [_panels[_mini ? @"mini" : @"player"] setControl:role enabled:_panels[role] != nil &&
       (!_mini || [role isEqual:@"lyric"]) checked:visible];
-    BOOL canShow = _window.miniaturized ? (self.lyricPinned && [role isEqual:@"lyric"]) : _window.visible;
+    BOOL canShow = _window.miniaturized
+      ? ((self.lyricPinned || _desktopLyrics) && [role isEqual:@"lyric"])
+      : _window.visible;
     if (visible && _panels[role] && canShow) {
       if (!child.visible) [child orderFront:nil];
     } else if (child.visible) [child orderOut:nil];
@@ -558,7 +571,12 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   for (NSString *role in _panels) {
     SkinPanel *panel = _panels[role];
     panel.delegate = self;
-    panel.menu = [role isEqual:@"equalizer"] ? [self popupForResource:144] : context;
+    if ([role isEqual:@"equalizer"])
+      panel.menu = [self popupForResource:144];
+    else if ([role isEqual:@"lyric"])
+      panel.menu = [self popupForResource:143];
+    else
+      panel.menu = context;
     if ([role isEqual:@"playlist"]) {
       (void)[[PlaylistView alloc] initWithPanel:panel playback:_playback
                                   layout:[_directory URLByAppendingPathComponent:file]];
@@ -663,6 +681,8 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
     _playback.elapsed = !_playback.elapsed;
     [_settings savePlayerValue:_playback.elapsed field:@"ShowElapsedTime"];
     [self updatePlayback];
+  } else if ([control isEqual:@"desklrc"]) {
+    [self toggleDesktopLyrics];
   } else if ([control isEqual:@"enabled"]) {
     [_playback setEqualizerEnabled:!_playback.equalizerEnabled];
     [self refreshControls];
@@ -689,6 +709,24 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
 - (void)selectEqualizerCustom { [_playback selectEqualizerCustom]; [self refreshControls]; }
 - (void)resetEqualizer { [_playback resetEqualizer]; [self refreshControls]; }
 - (void)toggleEqualizerSurround { [_playback toggleEqualizerSurround]; [self refreshControls]; }
+
+- (void)toggleDesktopLyrics {
+  _desktopLyrics = !_desktopLyrics;
+  if (_desktopLyrics && !_mini) [_visible addObject:@"lyric"];
+  if ([_settings savePlayerValues:@{@"DesktopLyrics":@(_desktopLyrics)}]) {
+    [self applyWindowLevels];
+    [self updateWindows];
+    [self refreshControls];
+  } else [self warnIfNeeded:_settings];
+}
+
+- (void)toggleDesktopLyricsLock {
+  if (!_desktopLyrics) return;
+  _desktopLyricsLocked = !_desktopLyricsLocked;
+  if ([_settings savePlayerValues:@{@"DesktopLyricsLocked":@(_desktopLyricsLocked)}]) {
+    [self applyWindowLevels];
+  } else [self warnIfNeeded:_settings];
+}
 
 - (void)selectMode:(NSInteger)mode {
   _mode = mode;
@@ -770,6 +808,7 @@ static PlayerWindow *createWindow(NSString *title, BOOL main) {
   NSArray *titles = @[@"单曲播放", @"单曲循环", @"顺序播放", @"循环播放", @"随机播放"];
   for (unsigned i = 0; i < titles.count; ++i)
     [self addCommand:@(i) title:titles[i] icon:32581+i menu:menu];
+  [PlayerMenus alignMenu:menu];
   return menu;
 }
 

@@ -7,6 +7,7 @@ namespace playlist { struct Track; }
 - (instancetype)initWithPanel:(SkinPanel *)panel playback:(Playback *)playback
                        layout:(NSURL *)layout;
 @property(nonatomic, readonly) NSFont *listFont;
+@property(nonatomic, copy, readonly) NSString *listFontFamily;
 @property(nonatomic, readonly) CGFloat rowHeightMultiplier;
 @property(nonatomic, readonly) NSDictionary<NSString *, NSColor *> *listColors;
 - (void)refreshStyle;

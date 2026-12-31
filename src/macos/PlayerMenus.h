@@ -3,6 +3,7 @@
 @class SkinController;
 
 @interface PlayerMenus : NSObject <NSMenuDelegate, NSMenuItemValidation>
++ (void)alignMenu:(NSMenu *)menu;
 - (instancetype)initWithResources:(NSURL *)resources controller:(SkinController *)controller;
 - (NSMenu *)menu:(NSInteger)resource;
 - (void)decorate:(NSMenuItem *)item;

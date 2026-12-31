@@ -447,8 +447,14 @@ void Player::setChannelMixOptions(const ChannelMixOptions &options) {
 }
 
 void Player::setOutputDevice(int device) {
-  if (initialized_) return;
-  outputDevice_ = std::max(0, device);
+  device = std::max(0, device);
+  if (device == outputDevice_) return;
+  if (initialized_) {
+    close();
+    BASS_Free();
+    initialized_ = false;
+  }
+  outputDevice_ = device;
 }
 
 void Player::volume(int level, bool muted) {

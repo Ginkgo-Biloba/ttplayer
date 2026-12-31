@@ -1,4 +1,5 @@
 #import "PlaylistView.h"
+#import "PlaylistFile.h"
 #import "AppearanceSettings.h"
 #import "Playback.h"
 #import "StatusControls.h"
@@ -33,6 +34,7 @@
 // 不激活应用或抢占用户的键盘焦点。
 @interface PlaylistView (DrawingTest)
 - (NSInteger)capacity;
+- (BOOL)hasListFocus;
 - (void)trashConfirmedPaths:(NSArray<NSString *> *)paths;
 - (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)p userData:(void *)data;
 - (NSRect)dividerRect;
@@ -44,9 +46,20 @@
 @property NSMutableDictionary<NSString *, NSColor *> *colors;
 @property NSMutableDictionary<NSString *, NSValue *> *numbers;
 @property BOOL focused;
+@property BOOL allowClear;
+@property NSArray<NSURL *> *importURLs;
+@property NSURL *exportURL;
+@property NSString *exportName;
 @end
 @implementation TestPlaylist
+- (NSArray<NSURL *> *)choosePlaylistFiles { return _importURLs; }
+- (NSURL *)destinationForPlaylist:(NSString *)name {
+  _exportName = name;
+  return _exportURL;
+}
+- (BOOL)confirmRemoveList:(NSString *)name { return _allowClear; }
 - (BOOL)hasListFocus { return _focused; }
+- (BOOL)confirmClearList { return _allowClear; }
 - (void)drawRect:(NSRect)dirty {
   _colors = [NSMutableDictionary new];
   _numbers = [NSMutableDictionary new];
@@ -354,20 +367,50 @@ int main(int argc, char **argv) {
     }
     NSMenu *popup = main.menu;
     [popup update];
+    CHECK(!popup.showsStateColumn);
+    NSMenu *checkedPopup = [controller popupForResource:138];
+    checkedPopup.delegate = nil;
+    [checkedPopup itemWithTag:90002].state = YES;
+    [checkedPopup itemWithTag:90003].state = YES;
+    CHECK(checkedPopup.size.width == popup.size.width);
     CHECK([popup itemAtIndex:0].tag == 57664);
-    NSInteger commands[] = {57664, 141, 142, 150, 151, 145, 143, 144, 155, 147, 146, 32825, 32213, 390, 57665};
+    NSInteger commands[] = {57664, 141, 142, 150, 151, 145, 144, 90001, 155, 147, 146,
+      90002, 90003, 90004, 32213, 390, 90005, 57665};
     size_t cursor = 0;
     for (NSMenuItem *item in popup.itemArray) {
       if (item.separatorItem) continue;
       CHECK(cursor < std::size(commands) && item.tag == commands[cursor++]);
-      CHECK(!item.offStateImage && item.image.size.width == 18 && !item.image.isTemplate);
+      CHECK(!item.onStateImage && !item.offStateImage && item.image.size.width == 18 && !item.image.isTemplate);
     }
-    CHECK(cursor == std::size(commands) && ![popup itemWithTag:32825].enabled);
+    CHECK(cursor == std::size(commands));
+    NSMenu *adjust = [popup itemWithTag:90004].submenu;
+    CHECK(!adjust.showsStateColumn && ![adjust itemAtIndex:0].image);
+    for (NSInteger command : {90101, 90102, 90103, 90104, 90105, 90106, 90107, 90108})
+      CHECK([adjust itemWithTag:command].enabled && ![adjust itemWithTag:command].action &&
+            ![adjust itemWithTag:command].target);
+    NSMenu *devices = [popup itemWithTag:90001].submenu;
+    CHECK(devices.numberOfItems >= 1 && devices.showsStateColumn);
+    for (NSMenuItem *device in devices.itemArray) CHECK(!device.image);
+    CHECK([popup itemWithTag:90002].action && [popup itemWithTag:90005].action);
+    CHECK(![popup itemWithTag:90003].enabled && [popup itemWithTag:90003].action);
+    CHECK([popup itemWithTag:90004].submenu.numberOfItems >= 8);
     NSMenu *skinPopup = [popup itemWithTag:155].submenu;
     [skinPopup.delegate menuNeedsUpdate:skinPopup];
     [skinPopup update];
     CHECK(skinPopup.numberOfItems == NSInteger(count) + 2);
     CHECK([skinPopup itemAtIndex:0].tag == 31000 && [skinPopup itemAtIndex:2].state);
+    CHECK(!skinPopup.showsStateColumn && [skinPopup itemAtIndex:2].image.isTemplate);
+    CHECK([skinPopup itemAtIndex:2].image.size.width == 18);
+    if (count > 1) CHECK(![skinPopup itemAtIndex:3].image.isTemplate);
+    NSMenu *equalizerPopup = [popup itemWithTag:144].submenu;
+    CHECK(!equalizerPopup.showsStateColumn);
+    CHECK(invoke([equalizerPopup itemWithTag:32303]));
+    [equalizerPopup update];
+    CHECK([equalizerPopup itemWithTag:32303].state && [equalizerPopup itemWithTag:32303].image.isTemplate);
+    CHECK(invoke([equalizerPopup itemWithTag:32301]));
+    [equalizerPopup update];
+    CHECK(![equalizerPopup itemWithTag:32303].state && ![equalizerPopup itemWithTag:32303].image.isTemplate);
+    CHECK([equalizerPopup itemWithTag:32301].state && ![equalizerPopup itemWithTag:32301].image.isTemplate);
     NSMenu *windowsPopup = [popup itemWithTag:146].submenu;
     CHECK(![windowsPopup itemWithTag:32104] && ![windowsPopup itemWithTag:32588]);
     CHECK([windowsPopup itemWithTag:32102].image && [windowsPopup itemWithTag:32100].image);
@@ -376,15 +419,18 @@ int main(int argc, char **argv) {
     [playerMenu update];
     CHECK(![playerMenu itemWithTag:32009] && [playerMenu itemWithTag:32001].hidden);
     CHECK(![playerMenu itemWithTag:32008].enabled && [playerMenu itemWithTag:57601].enabled);
-    CHECK(![[popup itemWithTag:143].submenu itemWithTag:32815]);
-    CHECK(![[popup itemWithTag:143].submenu itemWithTag:32821]);
+    NSMenu *lyricPopup = [controller popupForResource:143];
+    CHECK(![lyricPopup itemWithTag:32815]);
+    CHECK(![lyricPopup itemWithTag:32821]);
     NSMenu *alphaMenu = [popup itemWithTag:147].submenu;
     CHECK(alphaMenu.numberOfItems == 11 && ![alphaMenu itemWithTag:32222]);
+    CHECK(alphaMenu.showsStateColumn && ![alphaMenu itemAtIndex:0].image);
     CHECK([popup itemWithTag:390].submenu.numberOfItems == 4);
     NSMenu *volumeMenu = [popup itemWithTag:142].submenu;
     CHECK(invoke([volumeMenu itemWithTag:32011]) && controller.volume == 95);
     CHECK(invoke([volumeMenu itemWithTag:32010]) && controller.volume == 100);
     NSMenu *modes = [popup itemWithTag:150].submenu;
+    CHECK(!modes.showsStateColumn);
     NSImage *unmarked = [modes itemWithTag:32582].image;
     CHECK(invoke([modes itemWithTag:32582]));
     [modes update];
@@ -406,7 +452,7 @@ int main(int argc, char **argv) {
     NSPoint pinPoint = hitPoint(lyricPanel, @"ontop");
     CHECK(pinPoint.x >= 0);
     click(lyricPanel, pinPoint);
-    NSMenu *lyricMenu = [popup itemWithTag:143].submenu;
+    NSMenu *lyricMenu = lyricPanel.menu;
     [lyricMenu update];
     CHECK([lyricMenu itemWithTag:32819].state && lyricPanel.window.level == NSFloatingWindowLevel);
     CHECK([lyricPanel stateForControl:@"ontop"] == 2);
@@ -641,6 +687,125 @@ int main(int argc, char **argv) {
       return [NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:NO relativeToURL:nil];
     };
     NSArray *tracks = @[fileURL(first), fileURL(second)];
+    // 从已有 XML 冷启动。第一次操作就是右键，未播放、未左键点选。
+    @autoreleasepool {
+      const auto data = root / "右键";
+      playlist::Library stored(data);
+      auto list = stored.active();
+      list.insert(0, playlist::collect({first, second, first}, false));
+      CHECK(stored.save(0, list));
+      auto config = [[AppearanceSettings alloc] initWithDirectory:url(data)];
+      auto silent = [[Playback alloc] initSilent:YES];
+      auto cold = [[SkinController alloc] initWithData:url(data) resources:resources
+        settings:config playback:silent];
+      NSMenu *mainPopup = [cold popupForResource:138];
+      NSMenuItem *lock = [mainPopup itemWithTag:90003];
+      CHECK(invoke([mainPopup itemWithTag:90002]));
+      [mainPopup.delegate menuNeedsUpdate:mainPopup];
+      CHECK(lock.enabled && [lock.title isEqual:@"锁定桌面歌词"]);
+      NSImage *closed = lock.image;
+      CHECK(invoke(lock));
+      [mainPopup.delegate menuNeedsUpdate:mainPopup];
+      CHECK([lock.title isEqual:@"解锁桌面歌词"] && lock.image != closed && lock.state);
+      CHECK(TTMenuIcon(resources, 32833) && ![lock.image.TIFFRepresentation isEqual:closed.TIFFRepresentation]);
+      CHECK(invoke(lock));
+      [mainPopup.delegate menuNeedsUpdate:mainPopup];
+      CHECK([lock.title isEqual:@"锁定桌面歌词"] && lock.image == closed && !lock.state);
+      CHECK(invoke([mainPopup itemWithTag:90002]));
+      PlaylistView *v = cold.playlistView;
+      NSWindow *window = v.window;
+      window.alphaValue = 0;
+      window.ignoresMouseEvents = YES;
+      [window orderFront:nil];
+      [window makeFirstResponder:window.contentView];
+      CHECK(!silent.currentTrack && !window.keyWindow);
+      NSMenu *menu = contextAt(v, {125, 18});
+      [menu.delegate menuWillOpen:menu];
+      CHECK(window.firstResponder == v && [v hasListFocus]);
+      CHECK([[v valueForKey:@"selection"] isEqual:[NSIndexSet indexSetWithIndex:1]]);
+      CHECK(menu && [menu itemWithTag:32531].enabled && !silent.currentTrack);
+      [menu.delegate menuDidClose:menu];
+      CHECK([v hasListFocus] == window.keyWindow);
+      [v selectRange:NSMakeRange(0, 2)];
+      menu = contextAt(v, {125, 18});
+      CHECK([[v valueForKey:@"selection"] count] == 2);
+      CHECK(invoke([menu itemWithTag:32501]) && [silent marked:0]);
+      menu = contextAt(v, {125, 35});
+      CHECK([[v valueForKey:@"selection"] isEqual:[NSIndexSet indexSetWithIndex:2]]);
+      CHECK(invoke([menu itemWithTag:32531]) && silent.library.active().rows.size() == 2);
+      CHECK([silent marked:0] && fs::exists(first));
+      SkinPanel *panel = (SkinPanel *)window.contentView;
+      for (NSView *child in panel.subviews.copy) [child removeFromSuperview];
+      auto probe = [[TestPlaylist alloc] initWithPanel:panel playback:silent layout:fileURL(data / "test.xml")];
+      NSMenuItem *clear = [contextAt(probe, {125, 18}) itemWithTag:32532];
+      CHECK(invoke(clear) && silent.library.active().rows.size() == 2 && [silent marked:0]);
+      probe.allowClear = YES;
+      CHECK([silent createList:@"另一个列表"] && [probe drop:tracks point:NSMakePoint(125, 4)]);
+      CHECK(invoke([contextAt(probe, {125, 4}) itemWithTag:32532]));
+      CHECK(silent.library.active().rows.empty() && silent.library.lists()[0].rows.size() == 2);
+      [silent selectList:0];
+      CHECK([silent marked:0]);
+      clear = [contextAt(probe, {125, 18}) itemWithTag:32532];
+      CHECK(invoke(clear) && silent.library.active().rows.empty() && !silent.currentTrack);
+      CHECK(![silent canPerform:@"stop"] && ![probe canRunMenuCommand:32532]);
+      CHECK(playlist::Library(data).active().rows.empty() && fs::exists(first) && fs::exists(second));
+      NSMenu *defaultList = contextAt(probe, {4, 4});
+      CHECK(![defaultList itemWithTag:32518] && ![defaultList itemWithTag:32514].enabled);
+      CHECK([defaultList itemWithTag:32512].enabled && [defaultList itemWithTag:32515].enabled);
+      NSMenu *blank = contextAt(probe, {4, 56});
+      CHECK(![blank itemWithTag:32512].enabled && [blank itemWithTag:32515].enabled);
+      [silent selectList:1];
+      CHECK([probe drop:tracks point:NSMakePoint(125, 4)] && [silent playRow:0]);
+      [silent selectList:0];
+      NSMenu *rightList = contextAt(probe, {4, 18});
+      CHECK([rightList itemWithTag:32514].enabled && [rightList itemWithTag:32512].enabled);
+      auto output = data / "导出 & 测试.m3u8";
+      probe.exportURL = fileURL(output);
+      CHECK(invoke([rightList itemWithTag:32512]) && [probe.exportName isEqual:@"另一个列表"]);
+      CHECK(silent.library.index() == 0 && silent.currentTrack && fs::exists(output));
+      auto exported = playlist::readM3U(probe.exportURL, false);
+      CHECK(exported && exported->size() == 2 && exported->front().path == first && exported->back().path == second);
+      auto external = data / "外部列表.m3u";
+      std::ofstream(external) << "\xef\xbb\xbf#EXTM3U\r\n#EXTINF:2.5,外部,标题\r\n"
+        << first.lexically_relative(data).string() << "\r\n#EXTINF:12,跳过\nhttps://example.invalid/test.mp3\n离线.wav\n";
+      auto loaded = playlist::readM3U(fileURL(external), false);
+      CHECK(loaded && loaded->size() == 2 && loaded->front().title == "外部,标题" &&
+            loaded->front().duration == 2500 && loaded->back().title.empty());
+      CHECK([config saveValues:@{@"IgnoreBadFiles":@1} inSection:@"PlayList"]);
+      probe.importURLs = @[probe.exportURL, fileURL(external)];
+      [probe runMenuCommand:32515];
+      CHECK(silent.library.lists().size() == 4 && silent.library.active().name == "外部列表");
+      CHECK(silent.library.active().rows.size() == 1 && silent.library.active().rows.front().path == first);
+      CHECK(playlist::Library(data).lists().size() == 4 && silent.library.playing() == 1);
+      auto activeID = silent.library.active().id;
+      auto sourceID = silent.library.lists()[1].id;
+      const auto &lists = silent.library.lists();
+      CHECK(invoke([contextAt(probe, {4, 55}) itemWithTag:32550]));
+      CHECK(lists[1].name < lists[2].name && lists[2].name < lists[3].name);
+      CHECK(invoke([contextAt(probe, {4, 55}) itemWithTag:32550]));
+      CHECK(lists[1].name > lists[2].name && lists[2].name > lists[3].name);
+      CHECK(silent.library.active().id == activeID && silent.library.lists()[silent.library.playing()].id == sourceID);
+      probe.allowClear = NO;
+      CHECK(invoke([rightList itemWithTag:32514]) && silent.library.lists().size() == 4);
+      probe.allowClear = YES;
+      CHECK(invoke([rightList itemWithTag:32514]) && silent.library.lists().size() == 3);
+      CHECK(silent.library.active().id == activeID && !silent.currentTrack && fs::exists(first));
+      CHECK(invoke([rightList itemWithTag:32514]) && silent.library.lists().size() == 3);
+      auto special = silent.library.active();
+      special.rows.resize(2);
+      special.rows[0].path = data / "分轨.cue";
+      special.rows[0].subTrack = 7;
+      special.rows[1].path = data / "打包.zip";
+      special.rows[1].member = "音乐/50% & #测试.wav";
+      CHECK(playlist::writeM3U8(probe.exportURL, special));
+      auto restored = playlist::readM3U(probe.exportURL, false);
+      CHECK(restored && restored->size() == 2 && restored->front().subTrack == 7 &&
+            restored->back().member == special.rows[1].member);
+      CHECK(!playlist::readM3U(probe.exportURL, true));
+      std::ofstream(output) << "#EXTM3U\n#EXT-X-TARGETDURATION:5\nsegment.ts\n";
+      CHECK(![silent importPlaylist:probe.exportURL] && silent.library.lists().size() == 3);
+      [window orderOut:nil];
+    }
     StatusControls *buttons = [[StatusControls alloc] initWithPlayback:playback];
     auto button = [&](NSString *key) -> NSButton * {
       for (NSView *child in buttons.subviews)
@@ -815,6 +980,10 @@ int main(int argc, char **argv) {
     sendKey(115, NSHomeFunctionKey);
     sendKey(116, NSPageUpFunctionKey);
     CHECK(focusRow() == 0 && top() == 0);
+    [view() selectRange:NSMakeRange(1, 1)];
+    [view() insertText:@"3" replacementRange:NSMakeRange(NSNotFound, 0)];
+    CHECK(focusRow() == 2);
+    [view() selectRange:NSMakeRange(0, 1)];
     CGFloat x = NSWidth(view().bounds) - playlistPanel().scrollbarWidth / 2;
     CGFloat h = NSHeight(view().bounds);
     CHECK(playlistPanel().scrollThumbs.count == 3 && playlistPanel().scrollButtons.count == 3);
@@ -865,13 +1034,38 @@ int main(int argc, char **argv) {
     CHECK(![[lines colorAtX:xLine - 1 y:lines.pixelsHigh - 1] isEqual:lineColor]);
     NSMenu *catalogueMenu = contextAt(view(), {4, 4});
     CHECK([catalogueMenu itemWithTag:32513].enabled && [catalogueMenu itemWithTag:32516].enabled);
+    NSMenu *toolbar = view().commands;
+    NSMenu *addMenu = [toolbar itemWithTitle:@"添加"].submenu;
+    NSMenu *listMenu = [toolbar itemWithTitle:@"列表"].submenu;
+    CHECK(listMenu.showsStateColumn && [listMenu itemWithTitle:@"显示列表目录"].state);
+    NSMenu *findMenu = [toolbar itemWithTitle:@"查找"].submenu;
+    NSMenu *editMenu = [toolbar itemWithTitle:@"编辑"].submenu;
+    CHECK(editMenu.numberOfItems == 5);
+    CHECK(![addMenu itemWithTitle:@"本地搜索…"] && [addMenu itemWithTitle:@"添加 URL"] &&
+          ![addMenu itemWithTitle:@"添加 URL"].enabled);
+    CHECK(![listMenu itemWithTitle:@"打开列表…"] && [listMenu itemWithTag:32516] &&
+          [listMenu itemWithTag:32550]);
+    CHECK([findMenu itemWithTag:32572] && [editMenu itemWithTag:32565] &&
+          [editMenu itemWithTag:32567] && [editMenu itemWithTag:32566] &&
+          [editMenu itemWithTag:32502]);
     NSMenu *single = contextAt(view(), {115, 4});
     CHECK([single itemWithTag:32501].enabled && [single itemWithTag:32502].enabled);
     CHECK(![single itemWithTag:32535].enabled && ![single itemWithTag:32525]);
     [view() selectRange:NSMakeRange(0, 2)];
     NSMenu *multiple = contextAt(view(), {115, 4});
-    CHECK(![multiple itemWithTag:32501] && ![multiple itemWithTag:32502].enabled);
-    CHECK([multiple itemWithTag:32531].enabled);
+    for (NSMenu *menu in @[single, multiple]) {
+      [menu update];
+      CHECK(!menu.showsStateColumn && [menu itemWithTag:32532].image.size.width == 18);
+      NSInteger expected[] = {32501, 32502, 0, 32531, 32535, 32532, 0, 32503, 0, 32508, 0, 32509};
+      CHECK(menu.numberOfItems == std::size(expected));
+      for (NSInteger i = 0; i < menu.numberOfItems; ++i) {
+        NSMenuItem *item = [menu itemAtIndex:i];
+        if (!expected[i]) { CHECK(item.separatorItem); continue; }
+        CHECK(item.tag == expected[i] && !item.submenu);
+        CHECK(item.enabled == (item.tag != 32535 && item.tag != 32503));
+      }
+      CHECK(![menu itemWithTag:32503].action && [[menu itemWithTag:32532].title isEqual:@"清空列表"]);
+    }
     NSMenu *blank = contextAt(view(), {115, 54});
     CHECK(blank.numberOfItems == 7 && ![[blank itemAtIndex:0].submenu itemWithTag:32524]);
     CHECK(![[blank itemAtIndex:1].submenu itemWithTag:32535].enabled);
@@ -1071,7 +1265,7 @@ int main(int argc, char **argv) {
     [playback perform:@"stop"];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
     CHECK(playback.library.active().rows.size() == 1 && playback.library.active().rows[0].id == 7);
-    [playback removeList];
+    [playback removeListAtIndex:playback.library.index()];
     CHECK([playback createList:@"本地音乐"]);
     [settings saveHistory:@"测试记录" folder:YES recursive:NO];
     CHECK(!settings.recursive && [[settings history:@"Folder"] isEqual:@"测试记录"]);

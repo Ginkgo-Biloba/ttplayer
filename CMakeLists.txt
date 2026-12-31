@@ -11,14 +11,16 @@ include(cmake/Dependencies.cmake)
 add_compile_options(-Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 
 find_library(APPKIT AppKit REQUIRED)
+find_library(UNIFORM_TYPES UniformTypeIdentifiers REQUIRED)
 find_library(CORETEXT CoreText REQUIRED)
 find_library(COREAUDIO CoreAudio REQUIRED)
 find_library(IMAGEIO ImageIO REQUIRED)
 add_library(player_ui STATIC src/macos/PlayerDelegate.mm src/macos/StatusControls.mm src/macos/AppearanceSettings.mm
   src/macos/SettingsWindow.mm src/macos/SettingsControls.mm src/macos/PlayerMenus.mm src/macos/PanelDrag.mm
-  src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm src/macos/PlaylistView.mm)
+  src/macos/SkinPanel.mm src/macos/SkinController.mm src/macos/Playback.mm src/macos/PlaylistView.mm
+  src/macos/FontResolver.mm src/macos/PlaylistFile.mm)
 target_include_directories(player_ui PUBLIC src/macos)
-target_link_libraries(player_ui PUBLIC "${APPKIT}" "${CORETEXT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
+target_link_libraries(player_ui PUBLIC "${APPKIT}" "${UNIFORM_TYPES}" "${CORETEXT}" "${IMAGEIO}" "${COREAUDIO}" player_audio pugixml miniz)
 add_executable(TTPlayer MACOSX_BUNDLE src/macos/main.mm)
 target_link_libraries(TTPlayer PRIVATE player_ui)
 include(cmake/Skins.cmake)

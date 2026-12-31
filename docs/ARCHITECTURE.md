@@ -82,7 +82,7 @@ CMake 管理 C++20 和 Objective-C++ 源码。Apple Clang 编译，Objective-C++
 | --- | --- |
 | `ttpres.dll` 中的 `<DEFAULT_SKIN>` | 原样保存为 `Skin/Default.skn`，共 130105 字节、75 个条目。默认主面板为 327 × 141 逻辑点 |
 | `ttpres.dll` 中的工具栏 130、131、148 | 保留命令表和位图条。按命令号及[原版别名](../../TTPlayerRebuild/docs/MENU_STYLE.md)取图，使用非模板的 `NSMenuItem.image` 保留原色，避开悬停时会被系统着色的状态标记。勾选时用系统强调色绘制直角底框。混合菜单中无图标的项目保留图片位置，选中时显示系统勾号 |
-| `ttpres.dll` 中的菜单 138、139、141 至 147、150 至 153、155、156、390 | [提取脚本](../tools/extract_resources.py)生成[离线菜单](../resources/Menus/Player.json)。按 Sonic 普通窗口状态裁剪，[PlayerMenus](../src/macos/PlayerMenus.mm)负责子菜单、可用状态、播放与暂停互斥、曲目和皮肤动态填充。灰色命令保留位置。在线功能、媒体库、音乐窗口、淡入淡出不显示 |
+| `ttpres.dll` 中的菜单 138、139、141 至 147、150 至 152、155、156、390 | [提取脚本](../tools/extract_resources.py)提供[离线菜单](../resources/Menus/Player.json)的基础资源，歌曲单选和多选共用菜单 152。具体取舍见[菜单差异](MENU_DIFF.md)。[PlayerMenus](../src/macos/PlayerMenus.mm)负责子菜单、可用状态、播放与暂停互斥、曲目和皮肤动态填充。灰色命令保留位置。在线功能、媒体库、音乐窗口、淡入淡出不显示 |
 | `TTPlayerRebuild.exe` 中的图标组 128 | 提取 ICO，构建时用系统工具 `sips` 转为应用 ICNS，同时用于「千千选项…」 |
 | [5.7.23 外置皮肤](../../TTPlayer-5.7.23/Skin/) | 安装时只补齐缺少的 `.skn`，不覆盖已有同名文件，不复制旧 XML。可用 CMake 变量 `TT_SKIN_SOURCE` 指定来源 |
 
