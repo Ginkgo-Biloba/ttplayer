@@ -33,6 +33,7 @@ struct TrackItem {
   int year = 0;
   int track_number = 0;
   int rating = 0;
+  std::uint64_t file_mtime = 0; // FILETIME 64-bit last-write time (0 = not probed yet)
   tt::audio::TimeUs duration_us = 0;
   int sample_rate = 0;
   int channels = 0;
@@ -60,6 +61,9 @@ std::wstring formatPlaylistTitle(
     TrackItem const& item,
     TitleFormatOptions const& opts,
     int row_index = -1);
+
+// Queries last-write FILETIME as a 64-bit integer; returns 0 on failure.
+std::uint64_t queryFileMtime(std::filesystem::path const& path);
 
 struct Playlist {
   std::uint64_t id = 0;

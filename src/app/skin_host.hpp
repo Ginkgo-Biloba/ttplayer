@@ -47,6 +47,14 @@ public:
     return {};
   }
   virtual std::vector<SkinHost*> const& getSkinSiblings() = 0;
+  virtual void onSkinEscapeKey() {}
+  virtual void onGlobalHotKey(int hotkey_id) { (void)hotkey_id; }
+  virtual void onSkinWindowMovedOrSized(SkinHost* sender) { (void)sender; }
+  virtual std::wstring getMenuCommandTip(UINT cmd_id)
+  {
+    (void)cmd_id;
+    return {};
+  }
 
   virtual void onPlaylistToolbarClick(int button_index, RECT button_screen_rect)
   {
@@ -168,6 +176,7 @@ public:
   tt::core::PointI screenToDesignPoint(POINT screen_pt) const;
   tt::core::RectI playlistListBoundsPublic() const { return playlistListBounds(); }
   tt::core::RectI lyricAreaBoundsPublic() const;
+  RECT lyricAreaScreenRect() const;
   bool hitTestVisualAtScreenPoint(POINT screen_pt) const;
   RECT controlScreenRect(std::wstring_view tag) const;
   void beginPlaylistInlineEdit(
@@ -218,6 +227,7 @@ private:
 
   HWND window_hwnd = nullptr;
   HWND tooltip_hwnd = nullptr;
+  HWND menu_tooltip_hwnd = nullptr;
   std::wstring last_tooltip_tag;
   tt::render::GraphicsContext* gfx = nullptr;
   tt::skin::SkinWindowKind window_kind = tt::skin::SkinWindowKind::Player;

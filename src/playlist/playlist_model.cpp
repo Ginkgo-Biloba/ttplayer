@@ -1,4 +1,6 @@
 #include "playlist/playlist_model.hpp"
+
+#include <windows.h>
 #include "audio/tag_reader.hpp"
 #include "core/logger.hpp"
 #include "core/text.hpp"
@@ -331,6 +333,17 @@ std::wstring formatPlaylistTitle(
   return body;
 }
 
+std::uint64_t queryFileMtime(std::filesystem::path const& path)
+{
+  if (path.empty())
+    return 0;
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad))
+    return 0;
+  return (static_cast<std::uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+         static_cast<std::uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
+}
+
 std::wstring TrackItem::displayTitle() const
 {
   if (!artist.empty() && !title.empty())
@@ -475,6 +488,8 @@ TrackItem PlaylistManager::buildTrackItemFromPath(std::filesystem::path const& p
   item.file = path;
   std::error_code ec;
   item.available = std::filesystem::exists(path, ec);
+  if (item.available)
+    item.file_mtime = queryFileMtime(path);
 
   if (probe_metadata && item.available)
   {
@@ -579,6 +594,8 @@ int PlaylistManager::addFileWithProbe(std::uint64_t playlist_id, std::filesystem
   item.file = path;
   std::error_code ec;
   item.available = std::filesystem::exists(path, ec);
+  if (item.available)
+    item.file_mtime = queryFileMtime(path);
 
   if (probe_metadata)
   {
@@ -1051,6 +1068,10 @@ bool PlaylistManager::saveToXml(std::filesystem::path const& xml_path) const
         t_node.append_attribute("year") = tr.year;
       if (tr.track_number > 0)
         t_node.append_attribute("track_number") = tr.track_number;
+      if (tr.rating > 0)
+        t_node.append_attribute("rating") = std::clamp(tr.rating, 0, 5);
+      if (tr.file_mtime > 0)
+        t_node.append_attribute("file_mtime") = static_cast<unsigned long long>(tr.file_mtime);
       if (tr.duration_us > 0)
         t_node.append_attribute("duration_us") = static_cast<long long>(tr.duration_us);
       if (tr.sample_rate > 0)
@@ -1119,6 +1140,9 @@ bool PlaylistManager::loadFromXml(std::filesystem::path const& xml_path)
       item.title = tt::core::utf8ToWide(t_node.attribute("title").as_string());
       item.artist = tt::core::utf8ToWide(t_node.attribute("artist").as_string());
       item.album = tt::core::utf8ToWide(t_node.attribute("album").as_string());
+      item.track_number = t_node.attribute("track_number").as_int(0);
+      item.rating = std::clamp(t_node.attribute("rating").as_int(0), 0, 5);
+      item.file_mtime = t_node.attribute("file_mtime").as_ullong(0);
       item.duration_us = t_node.attribute("duration_us").as_llong(0);
       item.sample_rate = t_node.attribute("sample_rate").as_int(0);
       item.channels = t_node.attribute("channels").as_int(0);
@@ -1194,6 +1218,10 @@ void writeTrackXmlNode(pugi::xml_node pl_node, TrackItem const& tr, bool save_ta
     t_node.append_attribute("year") = tr.year;
   if (tr.track_number > 0)
     t_node.append_attribute("track_number") = tr.track_number;
+  if (tr.rating > 0)
+    t_node.append_attribute("rating") = std::clamp(tr.rating, 0, 5);
+  if (tr.file_mtime > 0)
+    t_node.append_attribute("file_mtime") = static_cast<unsigned long long>(tr.file_mtime);
   if (tr.duration_us > 0)
     t_node.append_attribute("duration_us") = static_cast<long long>(tr.duration_us);
   if (tr.sample_rate > 0)
@@ -1220,6 +1248,8 @@ TrackItem readTrackXmlNode(pugi::xml_node t_node, std::uint64_t id, std::error_c
   item.comment = tt::core::utf8ToWide(t_node.attribute("comment").as_string());
   item.year = t_node.attribute("year").as_int(0);
   item.track_number = t_node.attribute("track_number").as_int(0);
+  item.rating = std::clamp(t_node.attribute("rating").as_int(0), 0, 5);
+  item.file_mtime = t_node.attribute("file_mtime").as_ullong(0);
   item.duration_us = t_node.attribute("duration_us").as_llong(0);
   item.sample_rate = t_node.attribute("sample_rate").as_int(0);
   item.channels = t_node.attribute("channels").as_int(0);

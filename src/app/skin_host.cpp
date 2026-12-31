@@ -132,6 +132,11 @@ void SkinHost::destroy()
     DeleteObject(inline_edit_font);
     inline_edit_font = nullptr;
   }
+  if (menu_tooltip_hwnd)
+  {
+    DestroyWindow(menu_tooltip_hwnd);
+    menu_tooltip_hwnd = nullptr;
+  }
   if (tooltip_hwnd)
   {
     DestroyWindow(tooltip_hwnd);
@@ -321,6 +326,25 @@ tt::core::RectI SkinHost::lyricAreaBoundsPublic() const
   return {};
 }
 
+RECT SkinHost::lyricAreaScreenRect() const
+{
+  RECT out{};
+  if (!window_hwnd)
+    return out;
+  tt::core::RectI const area = lyricAreaBoundsPublic();
+  if (area.width <= 0 || area.height <= 0)
+    return out;
+  float const scale = effectiveScale();
+  RECT wr{};
+  if (!GetWindowRect(window_hwnd, &wr))
+    return out;
+  out.left = wr.left + static_cast<LONG>(std::lround(static_cast<float>(area.x) * scale));
+  out.top = wr.top + static_cast<LONG>(std::lround(static_cast<float>(area.y) * scale));
+  out.right = std::min(wr.right, wr.left + static_cast<LONG>(std::lround(static_cast<float>(area.x + area.width) * scale)));
+  out.bottom = std::min(wr.bottom, wr.top + static_cast<LONG>(std::lround(static_cast<float>(area.y + area.height) * scale)));
+  return out;
+}
+
 bool SkinHost::isScreenPointInLeftPlaylistPane(POINT screen_pt) const
 {
   if (!window_hwnd || window_kind != tt::skin::SkinWindowKind::Playlist)
@@ -471,6 +495,8 @@ void SkinHost::updateWindowSizeForDpi()
   SetWindowPos(window_hwnd, nullptr, 0, 0, px_w, px_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
   resizing_window = false;
   tt::win::clampWindowToVisibleWorkArea(window_hwnd);
+  if (delegate)
+    delegate->onSkinWindowMovedOrSized(this);
 }
 
 void SkinHost::beginPlaylistInlineEdit(
@@ -1451,8 +1477,91 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       return 0;
     }
 
+    case WM_MENUSELECT:
+    {
+      auto hideMenuTip = [&]() {
+        if (menu_tooltip_hwnd)
+        {
+          TTTOOLINFOW ti{};
+          ti.cbSize = sizeof(ti);
+          ti.hwnd = window_hwnd;
+          ti.uId = 1;
+          SendMessageW(menu_tooltip_hwnd, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&ti));
+        }
+      };
+      UINT const flags = HIWORD(wparam);
+      if (!delegate || (flags == 0xFFFFU && lparam == 0) ||
+          (flags & (MF_POPUP | MF_SEPARATOR | MF_DISABLED | MF_GRAYED)) != 0)
+      {
+        hideMenuTip();
+        return 0;
+      }
+      std::wstring tip = delegate->getMenuCommandTip(static_cast<UINT>(LOWORD(wparam)));
+      if (tip.empty())
+      {
+        hideMenuTip();
+        return 0;
+      }
+      if (!menu_tooltip_hwnd)
+      {
+        menu_tooltip_hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            TOOLTIPS_CLASSW,
+            nullptr,
+            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+            window_hwnd,
+            nullptr,
+            GetModuleHandleW(nullptr),
+            nullptr);
+        if (menu_tooltip_hwnd)
+        {
+          TTTOOLINFOW ti{};
+          ti.cbSize = sizeof(ti);
+          ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+          ti.hwnd = window_hwnd;
+          ti.uId = 1;
+          ti.lpszText = const_cast<LPWSTR>(L"");
+          SendMessageW(menu_tooltip_hwnd, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+          SendMessageW(menu_tooltip_hwnd, TTM_SETMAXTIPWIDTH, 0, 420);
+        }
+      }
+      if (menu_tooltip_hwnd)
+      {
+        TTTOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = window_hwnd;
+        ti.uId = 1;
+        ti.lpszText = tip.data();
+        SendMessageW(menu_tooltip_hwnd, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+        POINT cur{};
+        GetCursorPos(&cur);
+        SendMessageW(menu_tooltip_hwnd, TTM_TRACKPOSITION, 0, MAKELPARAM(cur.x + 16, cur.y + 20));
+        SendMessageW(menu_tooltip_hwnd, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&ti));
+      }
+      return 0;
+    }
+
+    case WM_EXITMENULOOP:
+      if (menu_tooltip_hwnd)
+      {
+        TTTOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = window_hwnd;
+        ti.uId = 1;
+        SendMessageW(menu_tooltip_hwnd, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&ti));
+      }
+      return 0;
+
+    case WM_HOTKEY:
+      if (delegate)
+        delegate->onGlobalHotKey(static_cast<int>(wparam));
+      return 0;
+
     case WM_KEYDOWN:
     {
+      if (wparam == VK_ESCAPE && delegate)
+        delegate->onSkinEscapeKey();
       if (window_kind == tt::skin::SkinWindowKind::Playlist && delegate)
       {
         UINT const vk = static_cast<UINT>(wparam);
@@ -1736,6 +1845,11 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       break;
     }
 
+    case WM_MOVE:
+      if (delegate)
+        delegate->onSkinWindowMovedOrSized(this);
+      return 0;
+
     case WM_SIZE:
     {
       if (!resizing_window &&
@@ -1744,8 +1858,7 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       {
         int const px_w = LOWORD(lparam);
         int const px_h = HIWORD(lparam);
-        int const dpi = tt::win::windowDpi(window_hwnd);
-        float const scale = static_cast<float>(dpi) / 96.0f;
+        float const scale = effectiveScale();
         if (px_w > 0 && px_h > 0 && scale > 0.0f)
         {
           render_state.override_design_size = {
@@ -1755,6 +1868,8 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
           redraw();
         }
       }
+      if (delegate)
+        delegate->onSkinWindowMovedOrSized(this);
       return 0;
     }
 

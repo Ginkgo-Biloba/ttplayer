@@ -366,38 +366,41 @@ void LyricView::draw(
   if (pushed_fade_layer)
     rt->PopLayer();
 
-  // Draw drag-seek guide line & M:SS label
+  // Draw drag-seek guide line & M:SS label using the same font as lyrics and the same color as the line
   if (dragging && lyrics && !lyrics->empty())
   {
     tt::win::ComPtr<ID2D1SolidColorBrush> guide_br;
     rt->CreateSolidColorBrush(detail::lyricArgbColor(style.color_hilight, 0.85f), guide_br.GetAddressOf());
     if (guide_br)
     {
+      float const y_line = std::floor(center_y) + 0.5f;
+      float const x_l = tr.left + 8.0f;
+      float const x_r = tr.right - 8.0f;
       rt->DrawLine(
-          D2D1::Point2F(tr.left + 8.0f, center_y),
-          D2D1::Point2F(tr.right - 8.0f, center_y),
+          D2D1::Point2F(x_l, y_line),
+          D2D1::Point2F(x_r, y_line),
           guide_br.Get(),
           1.0f);
       int const total_sec = static_cast<int>(std::max<std::int64_t>(0, drag_target_us) / 1000000LL);
       wchar_t ts_buf[32]{};
       swprintf_s(ts_buf, L"%d:%02d", total_sec / 60, total_sec % 60);
       std::wstring const ts(ts_buf);
-      tt::win::ComPtr<IDWriteTextFormat> ts_fmt;
-      if (SUCCEEDED(dwrite->CreateTextFormat(
-              tt::core::kDefaultFontChain[0],
-              nullptr,
-              DWRITE_FONT_WEIGHT_SEMI_BOLD,
-              DWRITE_FONT_STYLE_NORMAL,
-              DWRITE_FONT_STRETCH_NORMAL,
-              11.0f,
-              L"zh-CN",
-              ts_fmt.GetAddressOf())) &&
-          ts_fmt)
+      float const box_w = std::max(16.0f, x_r - x_l);
+      tt::win::ComPtr<IDWriteTextLayout> ts_tl;
+      if (text_fmt &&
+          SUCCEEDED(dwrite->CreateTextLayout(
+              ts.c_str(),
+              static_cast<UINT32>(ts.size()),
+              text_fmt.Get(),
+              box_w,
+              std::max(16.0f, row_h * 1.5f),
+              ts_tl.GetAddressOf())) &&
+          ts_tl)
       {
-        ts_fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        ts_fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR);
-        D2D1_RECT_F const ts_rc = D2D1::RectF(tr.left + 10.0f, center_y - 18.0f, tr.left + 90.0f, center_y - 2.0f);
-        rt->DrawText(ts.c_str(), static_cast<UINT32>(ts.size()), ts_fmt.Get(), ts_rc, guide_br.Get());
+        ts_tl->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        ts_tl->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        ts_tl->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        rt->DrawTextLayout(D2D1::Point2F(x_l, y_line + 2.0f), ts_tl.Get(), guide_br.Get());
       }
     }
   }

@@ -93,9 +93,6 @@ void FullscreenWindow::destroy() {
   offscreen_rt.Reset();
   offscreen_w = 0;
   offscreen_h = 0;
-  lyric_offscreen_rt.Reset();
-  lyric_offscreen_w = 0;
-  lyric_offscreen_h = 0;
   releaseLayeredSurface();
   cover_d2d.Reset();
   swap_chain.reset();
@@ -174,9 +171,6 @@ bool FullscreenWindow::recreateHwnd(DWORD style, DWORD ex_style, int x, int y, i
   offscreen_rt.Reset();
   offscreen_w = 0;
   offscreen_h = 0;
-  lyric_offscreen_rt.Reset();
-  lyric_offscreen_w = 0;
-  lyric_offscreen_h = 0;
   cover_d2d.Reset();
   if (window_hwnd) {
     SetWindowLongPtrW(window_hwnd, GWLP_USERDATA, 0);
@@ -224,8 +218,10 @@ void FullscreenWindow::setDesktopTransparent(bool enabled) {
     }
   }
 
-  DWORD const style = is_windowed ? (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN) : (WS_POPUP | WS_CLIPCHILDREN);
-  DWORD const ex_style = WS_EX_APPWINDOW | (enabled ? WS_EX_LAYERED : 0);
+  DWORD const style = (is_windowed && !enabled) ? (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN) : (WS_POPUP | WS_CLIPCHILDREN);
+  DWORD const ex_style = enabled
+      ? (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+      : WS_EX_APPWINDOW;
   if (!recreateHwnd(style, ex_style, x, y, w, h))
     return;
 
@@ -242,9 +238,15 @@ void FullscreenWindow::setDesktopTransparent(bool enabled) {
     swap_chain.create(*gfx, window_hwnd, cw, ch);
 
   if (was_visible) {
-    ShowWindow(window_hwnd, SW_SHOW);
-    SetForegroundWindow(window_hwnd);
-    SetFocus(window_hwnd);
+    if (enabled) {
+      ShowWindow(window_hwnd, SW_SHOWNOACTIVATE);
+      SetWindowPos(window_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+      ShowWindow(window_hwnd, SW_SHOW);
+      SetWindowPos(window_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+      SetForegroundWindow(window_hwnd);
+      SetFocus(window_hwnd);
+    }
   }
 }
 
@@ -270,7 +272,8 @@ bool FullscreenWindow::show(HMONITOR monitor, bool windowed, bool dark_title_bar
     if (desktop_transparent != desktop_transparent_in)
       setDesktopTransparent(desktop_transparent_in);
     tt::win::applyWindowDarkTitleBar(window_hwnd, dark_title_bar);
-    SetForegroundWindow(window_hwnd);
+    if (!desktop_transparent)
+      SetForegroundWindow(window_hwnd);
     return true;
   }
 
@@ -303,8 +306,10 @@ bool FullscreenWindow::show(HMONITOR monitor, bool windowed, bool dark_title_bar
     h = std::max(1, static_cast<int>(target_rc.bottom - target_rc.top));
   }
 
-  DWORD const style = windowed ? (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN) : (WS_POPUP | WS_CLIPCHILDREN);
-  DWORD const ex_style = WS_EX_APPWINDOW | (desktop_transparent ? WS_EX_LAYERED : 0);
+  DWORD const style = (windowed && !desktop_transparent) ? (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN) : (WS_POPUP | WS_CLIPCHILDREN);
+  DWORD const ex_style = desktop_transparent
+      ? (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+      : WS_EX_APPWINDOW;
   if (trans_changed) {
     if (!recreateHwnd(style, ex_style, x, y, w, h))
       return false;
@@ -312,7 +317,7 @@ bool FullscreenWindow::show(HMONITOR monitor, bool windowed, bool dark_title_bar
     DWORD cur_style = style | (was_visible ? WS_VISIBLE : 0);
     SetWindowLongPtrW(window_hwnd, GWL_STYLE, static_cast<LONG_PTR>(cur_style));
     SetWindowLongPtrW(window_hwnd, GWL_EXSTYLE, static_cast<LONG_PTR>(ex_style));
-    SetWindowPos(window_hwnd, HWND_TOP, x, y, w, h, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    SetWindowPos(window_hwnd, desktop_transparent ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, w, h, SWP_FRAMECHANGED | SWP_NOACTIVATE);
   }
 
   if (windowed)
@@ -339,9 +344,15 @@ bool FullscreenWindow::show(HMONITOR monitor, bool windowed, bool dark_title_bar
     }
   }
 
-  ShowWindow(window_hwnd, SW_SHOW);
-  SetForegroundWindow(window_hwnd);
-  SetFocus(window_hwnd);
+  if (desktop_transparent) {
+    ShowWindow(window_hwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(window_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  } else {
+    ShowWindow(window_hwnd, SW_SHOW);
+    SetWindowPos(window_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    SetForegroundWindow(window_hwnd);
+    SetFocus(window_hwnd);
+  }
   return true;
 }
 
@@ -421,7 +432,7 @@ void FullscreenWindow::render(
     // 1/255 alpha keeps the entire surface hit-testable for drag-seek & right-click while visually invisible
     layered_rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f / 255.0f));
     if (layout.draw_lyric) {
-      drawLyricsLayer(layered_rt.Get(), layout, lyric_opts, render_scale_percent);
+      drawLyricsLayer(layered_rt.Get(), layout, lyric_opts);
     } else {
       has_last_lyric_rect = false;
       last_lyric_count = 0;
@@ -545,7 +556,7 @@ void FullscreenWindow::render(
   }
 
   if (layout.draw_lyric)
-    drawLyricsLayer(dc, layout, lyric_opts, render_scale_percent);
+    drawLyricsLayer(dc, layout, lyric_opts);
   else
     has_last_lyric_rect = false;
 
@@ -610,8 +621,7 @@ void FullscreenWindow::ensureLyricTextFormat(std::wstring const& family_csv, flo
 void FullscreenWindow::drawLyricsLayer(
     ID2D1RenderTarget* dc,
     tt::visual::FullscreenLayout const& layout,
-    FullscreenLyricOptions const& opts,
-    int render_scale_percent) {
+    FullscreenLyricOptions const& opts) {
   if (!dc || !gfx || !gfx->dwriteFactory())
     return;
 
@@ -636,13 +646,6 @@ void FullscreenWindow::drawLyricsLayer(
     if (bg_br)
       dc->FillRectangle(lr, bg_br.Get());
   }
-
-  float const req_scale = static_cast<float>(std::clamp(render_scale_percent, 5, 100)) * 0.01f;
-  float const min_dim = std::min(lw, lh);
-  float const effective_scale = std::min(std::max(10.0f / std::max(1.0f, min_dim), req_scale), 1.0f);
-  int const rt_w = std::max(1, static_cast<int>(std::roundf(lw * effective_scale)));
-  int const rt_h = std::max(1, static_cast<int>(std::roundf(lh * effective_scale)));
-  bool const use_offscreen = (render_scale_percent < 100) && (rt_w < static_cast<int>(lw) || rt_h < static_cast<int>(lh));
 
   int const dpi = window_hwnd ? tt::win::windowDpi(window_hwnd) : 96;
   float const dpi_scale = static_cast<float>(dpi) / 96.0f;
@@ -866,19 +869,17 @@ void FullscreenWindow::drawLyricsLayer(
         std::int64_t const secs = total_sec % 60;
         wchar_t tbuf[32]{};
         swprintf_s(tbuf, L"%lld:%02lld", static_cast<long long>(mins), static_cast<long long>(secs));
-        float const label_px = std::max(8.0f, 12.0f * dpi_scale * scale);
-        tt::win::ComPtr<IDWriteTextFormat> time_fmt;
-        if (SUCCEEDED(gfx->dwriteFactory()->CreateTextFormat(
-                L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, label_px, L"zh-CN", time_fmt.GetAddressOf())) && time_fmt) {
-          time_fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-          time_fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-          D2D1_RECT_F const trc = D2D1::RectF(
-              std::max(tr.left, x_r - 80.0f * dpi_scale * scale),
-              y_line + 2.0f,
-              x_r - 2.0f,
-              y_line + label_px * 1.5f);
-          target->DrawText(tbuf, static_cast<UINT32>(wcslen(tbuf)), time_fmt.Get(), trc, guide_br.Get());
+        float const box_w = std::max(16.0f, (x_r - 2.0f) - x_l);
+        tt::win::ComPtr<IDWriteTextLayout> time_tl;
+        if (lyric_fmt &&
+            SUCCEEDED(gfx->dwriteFactory()->CreateTextLayout(
+                tbuf, static_cast<UINT32>(wcslen(tbuf)), lyric_fmt.Get(),
+                box_w, std::max(16.0f, base_px * 2.0f), time_tl.GetAddressOf())) &&
+            time_tl) {
+          time_tl->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+          time_tl->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+          time_tl->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+          target->DrawTextLayout(D2D1::Point2F(x_l, y_line + 2.0f), time_tl.Get(), guide_br.Get());
         }
       }
     }
@@ -886,43 +887,7 @@ void FullscreenWindow::drawLyricsLayer(
     target->PopAxisAlignedClip();
   };
 
-  bool drawn = false;
-  if (use_offscreen) {
-    if (!lyric_offscreen_rt || lyric_offscreen_w != rt_w || lyric_offscreen_h != rt_h) {
-      lyric_offscreen_rt.Reset();
-      lyric_offscreen_w = 0;
-      lyric_offscreen_h = 0;
-      HRESULT hr = dc->CreateCompatibleRenderTarget(
-          D2D1::SizeF(static_cast<float>(rt_w), static_cast<float>(rt_h)),
-          &lyric_offscreen_rt);
-      if (SUCCEEDED(hr) && lyric_offscreen_rt) {
-        lyric_offscreen_w = rt_w;
-        lyric_offscreen_h = rt_h;
-      }
-    }
-    if (lyric_offscreen_rt) {
-      lyric_offscreen_rt->BeginDraw();
-      lyric_offscreen_rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-      drawLyricsInto(
-          lyric_offscreen_rt.Get(),
-          D2D1::RectF(0.0f, 0.0f, static_cast<float>(rt_w), static_cast<float>(rt_h)),
-          effective_scale);
-      if (SUCCEEDED(lyric_offscreen_rt->EndDraw())) {
-        tt::win::ComPtr<ID2D1Bitmap> off_bmp;
-        if (SUCCEEDED(lyric_offscreen_rt->GetBitmap(&off_bmp)) && off_bmp) {
-          dc->DrawBitmap(
-              off_bmp.Get(),
-              lr,
-              1.0f,
-              D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-          drawn = true;
-        }
-      }
-    }
-  }
-
-  if (!drawn)
-    drawLyricsInto(dc, lr, 1.0f);
+  drawLyricsInto(dc, lr, 1.0f);
 }
 
 LRESULT CALLBACK FullscreenWindow::wndProcSetup(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -951,6 +916,8 @@ LRESULT FullscreenWindow::wndProc(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       break;
     case WM_NCHITTEST:
+      if (desktop_transparent)
+        return HTTRANSPARENT;
       if (is_windowed) {
         LRESULT const base = DefWindowProcW(window_hwnd, msg, wparam, lparam);
         if (base == HTCLIENT) {
@@ -1148,9 +1115,6 @@ LRESULT FullscreenWindow::wndProc(UINT msg, WPARAM wparam, LPARAM lparam) {
       offscreen_rt.Reset();
       offscreen_w = 0;
       offscreen_h = 0;
-      lyric_offscreen_rt.Reset();
-      lyric_offscreen_w = 0;
-      lyric_offscreen_h = 0;
       cover_d2d.Reset();
       swap_chain.reset();
       window_hwnd = nullptr;

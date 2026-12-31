@@ -91,8 +91,7 @@ private:
   void drawLyricsLayer(
       ID2D1RenderTarget* dc,
       tt::visual::FullscreenLayout const& layout,
-      FullscreenLyricOptions const& opts,
-      int render_scale_percent);
+      FullscreenLyricOptions const& opts);
 
   HINSTANCE app_instance = nullptr;
   tt::render::GraphicsContext* gfx = nullptr;
@@ -134,9 +133,6 @@ private:
   tt::win::ComPtr<ID2D1BitmapRenderTarget> offscreen_rt;
   int offscreen_w = 0;
   int offscreen_h = 0;
-  tt::win::ComPtr<ID2D1BitmapRenderTarget> lyric_offscreen_rt;
-  int lyric_offscreen_w = 0;
-  int lyric_offscreen_h = 0;
   tt::visual::ScopeRenderer scope_renderer;
   tt::visual::StarfieldRenderer starfield_renderer;
   tt::win::ComPtr<IDWriteTextFormat> lyric_fmt;

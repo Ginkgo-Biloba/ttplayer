@@ -1,5 +1,7 @@
 #include "app/desktop_lyrics_window.hpp"
 
+#include <commctrl.h>
+
 #include "core/fonts.hpp"
 #include "core/logger.hpp"
 #include "win/dpi.hpp"
@@ -326,6 +328,28 @@ bool DesktopLyricsWindow::create(HINSTANCE inst, HWND owner, tt::render::Graphic
   }
   rebuildTextFormat();
   buildToolbarLayout();
+
+  bar_tooltip_hwnd = CreateWindowExW(
+      WS_EX_TOPMOST,
+      TOOLTIPS_CLASSW,
+      nullptr,
+      WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+      CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+      bar_hwnd,
+      nullptr,
+      instance,
+      nullptr);
+  if (bar_tooltip_hwnd)
+  {
+    TTTOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+    ti.hwnd = bar_hwnd;
+    ti.uId = reinterpret_cast<UINT_PTR>(bar_hwnd);
+    ti.lpszText = const_cast<LPWSTR>(L"");
+    SendMessageW(bar_tooltip_hwnd, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+  }
+
   dirty_paint = true;
   TT_LOG_INFO(L"DesktopLyrics created: ctrl=%p paint=%p rect=(%ld,%ld,%ld,%ld) dpi=%d",
               control_hwnd, paint_hwnd, win_rect.left, win_rect.top, win_rect.right, win_rect.bottom, last_dpi);
@@ -347,6 +371,11 @@ void DesktopLyricsWindow::destroy()
   text_format.Reset();
   bar_font.Reset();
 
+  if (bar_tooltip_hwnd)
+  {
+    DestroyWindow(bar_tooltip_hwnd);
+    bar_tooltip_hwnd = nullptr;
+  }
   if (bar_hwnd)
   {
     DestroyWindow(bar_hwnd);
@@ -462,7 +491,8 @@ void DesktopLyricsWindow::applyStyle(DesktopLyricsStyle const& style_in)
   bool const bg_changed =
       (style.show_bg != style_in.show_bg) ||
       (style.color_bg != style_in.color_bg) ||
-      (style.bg_alpha != style_in.bg_alpha);
+      (style.bg_alpha != style_in.bg_alpha) ||
+      (style.bg_passthrough != style_in.bg_passthrough);
   bool const lock_changed = (style.locked != style_in.locked);
   style = style_in;
 
@@ -976,6 +1006,9 @@ void DesktopLyricsWindow::renderLyricsLayer()
   rt->CreateSolidColorBrush(detail::argbToColorF(style.color_outline, ta * 0.9f), outline_brush.GetAddressOf());
   rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, ta * 0.72f), shadow_brush.GetAddressOf());
 
+  has_text_rect[0] = false;
+  has_text_rect[1] = false;
+
   auto drawLineSlot = [&](int slot, float slot_top, float slot_h) {
     CachedLine const& c = line_cache[slot];
     if (!c.layout || c.text.empty())
@@ -991,6 +1024,15 @@ void DesktopLyricsWindow::renderLyricsLayer()
     float const draw_x = pad_x + vp.dest_x - vp.source_x;
     float const draw_y = slot_top + (slot_h - c.height) * 0.5f;
     D2D1_RECT_F const row_clip = D2D1::RectF(pad_x, slot_top, pad_x + usable_w, slot_top + slot_h);
+
+    float const vis_l = std::max(pad_x, pad_x + vp.dest_x) - 4.0f;
+    float const vis_r = std::min(pad_x + usable_w, pad_x + vp.dest_x + std::min(c.width, usable_w)) + 4.0f;
+    last_text_rects[slot] = D2D1::RectF(
+        std::max(0.0f, vis_l),
+        std::max(0.0f, draw_y - 4.0f),
+        std::min(static_cast<float>(w), vis_r),
+        std::min(static_cast<float>(h), draw_y + c.height + 4.0f));
+    has_text_rect[slot] = (last_text_rects[slot].right > last_text_rects[slot].left);
 
     rt->PushAxisAlignedClip(row_clip, D2D1_ANTIALIAS_MODE_ALIASED);
 
@@ -1047,10 +1089,13 @@ void DesktopLyricsWindow::renderLyricsLayer()
   if (SUCCEEDED(hr))
     detail::pushLayeredSurface(paint_hwnd, paint_surface.mem_dc, win_rect);
 
+  bool const line_changed = (last_drawn_line0 != row_text[0] || last_drawn_line1 != row_text[1]);
   last_drawn_line0 = row_text[0];
   last_drawn_line1 = row_text[1];
   last_active_slot = active_slot;
   last_played_px0 = played_px0;
+  if (line_changed && style.bg_passthrough && !style.locked && !hovering)
+    renderControlLayer();
   last_played_px1 = played_px1;
   dirty_paint = false;
 }
@@ -1091,7 +1136,23 @@ void DesktopLyricsWindow::renderControlLayer()
   }
   else if (!hovering)
   {
-    if (style.show_bg && style.bg_alpha > 0)
+    if (style.bg_passthrough)
+    {
+      // Background is completely transparent (alpha=0) so clicks pass through to underlying windows;
+      // only the glyph bounding boxes keep alpha=1/255 so hovering directly over lyric text activates the toolbar.
+      rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+      tt::win::ComPtr<ID2D1SolidColorBrush> hit_br;
+      rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f / 255.0f), hit_br.GetAddressOf());
+      if (hit_br)
+      {
+        for (int s = 0; s < 2; ++s)
+        {
+          if (has_text_rect[s])
+            rt->FillRectangle(last_text_rects[s], hit_br.Get());
+        }
+      }
+    }
+    else if (style.show_bg && style.bg_alpha > 0)
     {
       float const ba = static_cast<float>(std::clamp(style.bg_alpha, 1, 255)) / 255.0f;
       rt->Clear(detail::argbToColorF(style.color_bg, ba));
@@ -1325,6 +1386,35 @@ LRESULT DesktopLyricsWindow::handleBarMsg(UINT msg, WPARAM wparam, LPARAM lparam
       {
         hover_btn = btn;
         renderBarLayer();
+        if (bar_tooltip_hwnd)
+        {
+          wchar_t const* base = nullptr;
+          if (btn >= 0)
+          {
+            if (using_skin_bar && !skin_buttons.empty())
+            {
+              for (auto const& sb : skin_buttons)
+              {
+                if (sb.id == btn && sb.tooltip)
+                {
+                  base = sb.tooltip;
+                  break;
+                }
+              }
+            }
+            if (!base && btn < static_cast<int>(std::size(toolbar_buttons)))
+              base = toolbar_buttons[static_cast<size_t>(btn)].tooltip;
+          }
+          std::wstring tip = base
+              ? (callbacks.format_bar_tooltip ? callbacks.format_bar_tooltip(btn, base) : std::wstring(base))
+              : std::wstring{};
+          TTTOOLINFOW ti{};
+          ti.cbSize = sizeof(ti);
+          ti.hwnd = bar_hwnd;
+          ti.uId = reinterpret_cast<UINT_PTR>(bar_hwnd);
+          ti.lpszText = tip.data();
+          SendMessageW(bar_tooltip_hwnd, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
       }
       SetCursor(LoadCursorW(nullptr, hover_btn >= 0 ? IDC_HAND : IDC_ARROW));
       return 0;
@@ -1359,6 +1449,7 @@ LRESULT DesktopLyricsWindow::handleBarMsg(UINT msg, WPARAM wparam, LPARAM lparam
           case detail::BtnZoomOut: if (callbacks.on_zoom_font) callbacks.on_zoom_font(-2); break;
           case detail::BtnLock: if (callbacks.on_toggle_lock) callbacks.on_toggle_lock(); break;
           case detail::BtnTopmost: if (callbacks.on_toggle_topmost) callbacks.on_toggle_topmost(); break;
+          case detail::BtnList: if (callbacks.on_toggle_playlist) callbacks.on_toggle_playlist(); break;
           case detail::BtnSettings: if (callbacks.on_open_options) callbacks.on_open_options(); break;
           case detail::BtnReturn:
           case detail::BtnClose: if (callbacks.on_close_mode) callbacks.on_close_mode(); break;
@@ -1408,13 +1499,13 @@ void DesktopLyricsWindow::showContextMenu(POINT screen_pt)
   AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(adjust_sub), L"调整歌词");
 
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"在线搜索(D)... (TODO)");
+  AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"在线搜索(&D)... (TODO)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (style.bg_passthrough ? MF_CHECKED : 0), detail::CmdBgPassthrough, L"歌词背景穿透");
   AppendMenuW(menu, MF_STRING | (style.locked ? MF_CHECKED : 0), detail::CmdLock, L"锁定桌面歌词");
   AppendMenuW(menu, MF_STRING, detail::CmdReturn, L"返回窗口模式");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, detail::CmdOptions, L"选项(P)...");
+  AppendMenuW(menu, MF_STRING, detail::CmdOptions, L"选项(&P)...");
 
   SetForegroundWindow(control_hwnd);
   UINT const cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, screen_pt.x, screen_pt.y, 0, control_hwnd, nullptr);

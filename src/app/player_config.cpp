@@ -159,7 +159,10 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     playlist_font_size = std::clamp(ui.attribute("playlist_font_size").as_int(12), 8, 36);
     active_playlist_index = std::max(0, ui.attribute("active_playlist_index").as_int(0));
     play_mode = std::clamp(ui.attribute("play_mode").as_int(3), 0, 4);
-    global_hotkeys_enabled = ui.attribute("global_hotkeys_enabled").as_bool(false);
+    if (auto attr = root.child("hotkeys").attribute("global"))
+      global_hotkeys_enabled = attr.as_bool(false);
+    else
+      global_hotkeys_enabled = ui.attribute("global_hotkeys_enabled").as_bool(false);
     detail::loadWindowPos(ui, "player_pos", player_pos);
     detail::loadWindowPos(ui, "mini_pos", mini_pos);
     detail::loadWindowPos(ui, "playlist_pos", playlist_pos);
@@ -202,6 +205,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     dream_logical_preset = static_cast<tt::visual::DreamLogicalPreset>(
         std::clamp(vis.attribute("dream_logical_preset").as_int(static_cast<int>(dream_logical_preset)),
                    0, static_cast<int>(tt::visual::DreamLogicalPresetLen) - 1));
+    if (auto attr = vis.attribute("render_scale_percent"))
+      fs_render_scale_percent = std::clamp(attr.as_int(100), 5, 100);
   }
 
   if (auto fs = root.child("fullscreen"))
@@ -228,7 +233,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     fs_lyric_color_hilight = static_cast<std::uint32_t>(fs.attribute("lyric_color_hilight").as_uint(0xFFFFFFFFU));
     fs_lyric_color_bg = static_cast<std::uint32_t>(fs.attribute("lyric_color_bg").as_uint(0xFF000000U));
     fs_lyric_font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(fs.attribute("lyric_font_family").as_string()));
-    fs_render_scale_percent = std::clamp(fs.attribute("render_scale_percent").as_int(100), 5, 100);
+    if (!root.child("visual").attribute("render_scale_percent"))
+      fs_render_scale_percent = std::clamp(fs.attribute("render_scale_percent").as_int(100), 5, 100);
     fs_display_mode = std::clamp(fs.attribute("display_mode").as_int(0), 0, 1);
   }
 
@@ -250,6 +256,8 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     lyric_trans_skin = lrc.attribute("trans_skin").as_bool(false);
     lyric_auto_width = lrc.attribute("auto_width").as_bool(false);
     lyric_drag_seek = lrc.attribute("drag_seek").as_bool(true);
+    lyric_save_compress = lrc.attribute("save_compress").as_bool(false);
+    lyric_save_modified = std::clamp(lrc.attribute("save_modified").as_int(0), 0, 2);
     show_lyrics = lrc.attribute("show_lyrics").as_bool(true);
     lyric_topmost = lrc.attribute("topmost").as_bool(false);
     detail::loadWindowPos(lrc, "win_pos", lyric_pos);
@@ -310,6 +318,28 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
       if (idx >= tt::audio::kEqBandCount)
         break;
       eq.bands_db[idx++] = std::clamp(b.attribute("gain").as_float(0.0f), -12.0f, 12.0f);
+    }
+  }
+
+  hotkeys = defaultHotKeyBindings();
+  if (auto hk_node = root.child("hotkeys"))
+  {
+    if (auto attr = hk_node.attribute("global"))
+      global_hotkeys_enabled = attr.as_bool(global_hotkeys_enabled);
+    for (auto key_node : hk_node.children("key"))
+    {
+      HotKeyBinding parsed{};
+      if (!parseHotKeyBinding(tt::core::utf8ToWide(key_node.attribute("spec").as_string()), parsed))
+        continue;
+      for (auto& existing : hotkeys)
+      {
+        if (existing.command == parsed.command)
+        {
+          existing.local = parsed.local;
+          existing.global = parsed.global;
+          break;
+        }
+      }
     }
   }
 
@@ -415,6 +445,7 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   vis.append_attribute("scope_samples") = scope_samples;
   vis.append_attribute("scope_line_width") = scope_line_width;
   vis.append_attribute("dream_logical_preset") = static_cast<int>(dream_logical_preset);
+  vis.append_attribute("render_scale_percent") = fs_render_scale_percent;
 
   auto fs = root.append_child("fullscreen");
   fs.append_attribute("unified") = fs_unified;
@@ -440,7 +471,6 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   fs.append_attribute("lyric_color_bg") = fs_lyric_color_bg;
   if (!fs_lyric_font_family.empty())
     fs.append_attribute("lyric_font_family") = tt::core::wideToUtf8(fs_lyric_font_family).c_str();
-  fs.append_attribute("render_scale_percent") = fs_render_scale_percent;
   fs.append_attribute("display_mode") = fs_display_mode;
 
   auto lrc = root.append_child("lyrics");
@@ -461,6 +491,8 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   lrc.append_attribute("trans_skin") = lyric_trans_skin;
   lrc.append_attribute("auto_width") = lyric_auto_width;
   lrc.append_attribute("drag_seek") = lyric_drag_seek;
+  lrc.append_attribute("save_compress") = lyric_save_compress;
+  lrc.append_attribute("save_modified") = lyric_save_modified;
   lrc.append_attribute("show_lyrics") = show_lyrics;
   lrc.append_attribute("topmost") = lyric_topmost;
   detail::saveWindowPos(lrc, "win_pos", lyric_pos);
@@ -518,6 +550,14 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
     auto b = eq_node.append_child("band");
     b.append_attribute("freq") = static_cast<int>(tt::audio::kEqCenterFreqs[i]);
     b.append_attribute("gain") = eq.bands_db[i];
+  }
+
+  auto hk_node = root.append_child("hotkeys");
+  hk_node.append_attribute("global") = global_hotkeys_enabled;
+  for (auto const& b : hotkeys)
+  {
+    auto kn = hk_node.append_child("key");
+    kn.append_attribute("spec") = tt::core::wideToUtf8(serializeHotKeyBinding(b)).c_str();
   }
 
   std::filesystem::path tmp = path;

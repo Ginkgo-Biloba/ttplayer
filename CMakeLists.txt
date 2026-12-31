@@ -165,12 +165,14 @@ add_executable(TTPlayer WIN32
   src/app/desktop_lyrics_window.cpp
   src/app/dialogs.cpp
   src/app/lyric_menu.cpp
+  src/app/lyric_editor.cpp
+  src/app/hotkeys.cpp
   src/win/dark_dialog.cpp
   src/app/options_dialog.cpp
   src/app/TTPlayer.rc
 )
 tt_configure_target(TTPlayer)
-target_link_libraries(TTPlayer PRIVATE future_lyrics future_playlist future_audio future_render future_visual future_skin future_win future_core user32 gdi32 comctl32 comdlg32 shell32 ole32)
+target_link_libraries(TTPlayer PRIVATE future_lyrics future_playlist future_audio future_render future_visual future_skin future_win future_core user32 gdi32 msimg32 comctl32 comdlg32 shell32 ole32)
 if(MSVC)
   target_link_options(TTPlayer PRIVATE /MANIFEST:NO)
 endif()

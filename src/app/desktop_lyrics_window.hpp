@@ -61,6 +61,8 @@ struct DesktopLyricsCallbacks {
   std::function<void()> on_reset_offset;
   std::function<void()> on_close_mode;
   std::function<void()> on_open_options;
+  std::function<void()> on_toggle_playlist;
+  std::function<std::wstring(int btn_index, wchar_t const* base_tip)> format_bar_tooltip;
 };
 
 class DesktopLyricsWindow {
@@ -131,6 +133,9 @@ private:
   HWND control_hwnd = nullptr;
   HWND paint_hwnd = nullptr;
   HWND bar_hwnd = nullptr;
+  HWND bar_tooltip_hwnd = nullptr;
+  D2D1_RECT_F last_text_rects[2]{};
+  bool has_text_rect[2]{false, false};
   tt::render::GraphicsContext* gfx = nullptr;
   tt::skin::SkinModel const* skin_model = nullptr;
   tt::render::SkinBitmapSet* skin_bitmaps = nullptr;

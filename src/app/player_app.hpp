@@ -3,6 +3,7 @@
 #include "app/desktop_lyrics_window.hpp"
 #include "app/dialogs.hpp"
 #include "app/fullscreen_window.hpp"
+#include "app/lyric_editor.hpp"
 #include "app/lyric_view.hpp"
 #include "app/menu_icons.hpp"
 #include "app/player_config.hpp"
@@ -109,6 +110,19 @@ private:
   void updateLiveState();
   void enterFullscreen(tt::visual::FullscreenMode mode);
   void exitFullscreen();
+  void syncFullscreenPanels(bool hide_panels, bool restore_focus = false);
+  void toggleFullscreenLyricOption(UINT cmd);
+  void onSkinEscapeKey() override;
+  void onGlobalHotKey(int hotkey_id) override;
+  void onSkinWindowMovedOrSized(SkinHost* sender) override;
+  std::wstring getMenuCommandTip(UINT cmd_id) override;
+  std::wstring formatLabelWithHotKey(wchar_t const* label, int hotkey_command) const;
+  void enterLyricEditor();
+  void syncLyricEditorBounds();
+  void registerGlobalHotKeys(bool report_failures = false);
+  void unregisterGlobalHotKeys();
+  bool executeHotKeyCommand(int command);
+  bool tryDispatchLocalHotKey(MSG const& msg);
   void renderFullscreen();
   void showFullscreenContextMenu(POINT screen_pt);
   void onFullscreenExitRequest() override { exitFullscreen(); }
@@ -198,9 +212,13 @@ private:
   bool last_is_paused = false;
   FullscreenWindow fullscreen_win;
   DesktopLyricsWindow desktop_lyrics_win;
+  LyricEditorOverlay lyric_editor;
   tt::lyrics::Lyrics current_lyrics;
+  std::filesystem::path current_lyric_file_path;
+  bool current_lyrics_modified = false;
   std::int64_t current_lyric_advance_us = 0;
   tt::visual::FullscreenMode fullscreen_mode = tt::visual::FullscreenMode::None;
+  bool fs_panels_hidden = false;
   bool fs_saved_mini = false;
   bool fs_saved_player_vis = false;
   bool fs_saved_playlist_vis = false;
@@ -218,6 +236,7 @@ private:
   std::wstring last_taskbar_title;
   bool tray_added = false;
   UINT taskbar_created_msg = 0;
+  std::vector<int> registered_hotkey_ids;
 
   struct ProbeTask {
     std::uint64_t playlist_id = 0;
@@ -228,6 +247,7 @@ private:
     std::uint64_t playlist_id = 0;
     std::uint64_t track_id = 0;
     bool ok = false;
+    std::uint64_t file_mtime = 0;
     tt::audio::TrackMetadata meta;
   };
   std::mutex probe_mutex;

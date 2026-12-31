@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/hotkeys.hpp"
 #include "audio/audio_types.hpp"
 #include "visual/visual_types.hpp"
 
@@ -72,6 +73,7 @@ struct PlayerConfig {
 
   // Hotkeys
   bool global_hotkeys_enabled = false;
+  std::vector<HotKeyBinding> hotkeys = defaultHotKeyBindings();
 
   // Visualization
   tt::visual::VisualMode visual_mode = tt::visual::VisualMode::Spectrum;
@@ -116,6 +118,8 @@ struct PlayerConfig {
   bool lyric_trans_skin = false;
   bool lyric_auto_width = false;
   bool lyric_drag_seek = true;
+  bool lyric_save_compress = false;
+  int lyric_save_modified = 0; // 0 = 提示, 1 = 总是, 2 = 从不
   bool show_lyrics = true;
   bool lyric_topmost = false;
   WindowPosConfig lyric_pos;
