@@ -180,7 +180,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     mix_opts.normalize_matrix = audio.attribute("normalize_matrix").as_bool(false);
     mix_opts.resample_rate = std::max(0, audio.attribute("resample_rate").as_int(0));
     mix_opts.resample_quality = std::clamp(audio.attribute("resample_quality").as_int(2), 0, 4);
-    output_device_id = audio.attribute("output_device_id").as_int(-1);
+    output_device_uid = tt::core::utf8ToWide(audio.attribute("output_device_uid").as_string(""));
     mp3_read_priority = std::clamp(audio.attribute("mp3_read_priority").as_int(0), 0, 1);
     auto_play_on_start = audio.attribute("auto_play_on_start").as_bool(false);
     resume_playback = audio.attribute("resume_playback").as_bool(false);
@@ -424,7 +424,8 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   audio.append_attribute("normalize_matrix") = mix_opts.normalize_matrix;
   audio.append_attribute("resample_rate") = mix_opts.resample_rate;
   audio.append_attribute("resample_quality") = mix_opts.resample_quality;
-  audio.append_attribute("output_device_id") = output_device_id;
+  if (!output_device_uid.empty())
+    audio.append_attribute("output_device_uid") = tt::core::wideToUtf8(output_device_uid).c_str();
   audio.append_attribute("mp3_read_priority") = mp3_read_priority;
   audio.append_attribute("auto_play_on_start") = auto_play_on_start;
   audio.append_attribute("resume_playback") = resume_playback;

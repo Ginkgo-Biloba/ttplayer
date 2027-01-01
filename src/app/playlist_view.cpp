@@ -405,7 +405,8 @@ void PlaylistView::draw(
   tt::win::ComPtr<ID2D1SolidColorBrush> dim_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> hi_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> bg2_brush;
-  tt::win::ComPtr<ID2D1SolidColorBrush> sel_bg_brush;
+  tt::win::ComPtr<ID2D1SolidColorBrush> sel_bg_active_brush;
+  tt::win::ComPtr<ID2D1SolidColorBrush> sel_bg_inactive_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> sel_text_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> dur_brush;
   tt::win::ComPtr<ID2D1SolidColorBrush> sep_brush;
@@ -414,11 +415,17 @@ void PlaylistView::draw(
   rt->CreateSolidColorBrush(detail::argbColor(colors.text, 0.45f), &dim_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.hilight, 1.0f), &hi_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.bkgnd2, 1.0f), &bg2_brush);
-  rt->CreateSolidColorBrush(detail::argbColor(colors.select_bg, 1.0f), &sel_bg_brush);
+  rt->CreateSolidColorBrush(detail::argbColor(colors.select_bg, 1.0f), &sel_bg_active_brush);
+  rt->CreateSolidColorBrush(detail::argbColor(colors.select_bg, 0.45f), &sel_bg_inactive_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.select_text, 1.0f), &sel_text_brush);
   std::uint32_t const dur_col = colors.duration ? colors.duration : colors.text;
   rt->CreateSolidColorBrush(detail::argbColor(dur_col, colors.duration ? 1.0f : 0.78f), &dur_brush);
   rt->CreateSolidColorBrush(detail::argbColor(colors.text, 0.25f), &sep_brush);
+
+  bool const left_active = has_focus && (focused_pane == FocusedPane::Left);
+  bool const right_active = has_focus && (focused_pane == FocusedPane::Right);
+  ID2D1SolidColorBrush* left_sel_bg = left_active ? sel_bg_active_brush.Get() : sel_bg_inactive_brush.Get();
+  ID2D1SolidColorBrush* right_sel_bg = right_active ? sel_bg_active_brush.Get() : sel_bg_inactive_brush.Get();
 
   // Draw left playlist-names pane
   auto const& all_lists = mgr.playlists();
@@ -438,24 +445,21 @@ void PlaylistView::draw(
       float const ly = static_cast<float>(list_bounds.top() + static_cast<int>(i) * row_height);
       if (ly + row_height > static_cast<float>(list_bounds.bottom()))
         break;
-      bool const is_active = (all_lists[i].id == mgr.activePlaylistId());
-      bool const is_selected = is_active && has_focus;
+      bool const is_playing_list = (all_lists[i].id == mgr.playingPlaylistId());
+      bool const is_selected = (all_lists[i].id == mgr.activePlaylistId());
       D2D1_RECT_F const row_rc{left_x + 1.0f, ly, div_x - 1.0f, ly + static_cast<float>(row_height)};
-      if (is_selected && sel_bg_brush)
-        rt->FillRectangle(row_rc, sel_bg_brush.Get());
-      else if ((i % 2) == 1 && bg2_brush)
+      if ((i % 2) == 1 && bg2_brush)
         rt->FillRectangle(row_rc, bg2_brush.Get());
+      if (is_selected && left_sel_bg)
+        rt->FillRectangle(row_rc, left_sel_bg);
       std::wstring label = (i == 0 && all_lists[i].name == L"默认")
                                ? L"[默认]"
                                : all_lists[i].name;
-      ID2D1SolidColorBrush* fg = (is_active && hi_brush) ? hi_brush.Get() : text_brush.Get();
-      if (is_selected)
-      {
-        if (colors.select_text == colors.select_bg && hi_brush)
-          fg = hi_brush.Get();
-        else if (sel_text_brush)
-          fg = sel_text_brush.Get();
-      }
+      ID2D1SolidColorBrush* fg = text_brush.Get();
+      if (is_playing_list && hi_brush)
+        fg = hi_brush.Get();
+      else if (is_selected && left_active && sel_text_brush && colors.select_text != colors.select_bg)
+        fg = sel_text_brush.Get();
       D2D1_RECT_F const trc{left_x + 5.0f, ly - 1.0f, div_x - 5.0f, ly + static_cast<float>(row_height) - 1.0f};
       rt->DrawText(label.c_str(), static_cast<UINT32>(label.size()), cached_title_fmt.Get(), trc, fg);
     }
@@ -536,7 +540,7 @@ void PlaylistView::draw(
   {
     float const row_y = static_cast<float>(right_bounds.top() + i * row_height - scroll_offset_y);
     bool const is_playing = (pl->id == mgr.playingPlaylistId() && i == pl->playing_index);
-    bool const is_selected = has_focus && detail::isSelectedIndex(*pl, i);
+    bool const is_selected = detail::isSelectedIndex(*pl, i);
 
     D2D1_RECT_F const row_rect = D2D1::RectF(
         static_cast<float>(right_bounds.left() + 1),
@@ -545,8 +549,8 @@ void PlaylistView::draw(
         row_y + static_cast<float>(row_height));
     if ((i % 2) == 1 && bg2_brush)
       rt->FillRectangle(row_rect, bg2_brush.Get());
-    if (is_selected && sel_bg_brush)
-      rt->FillRectangle(row_rect, sel_bg_brush.Get());
+    if (is_selected && right_sel_bg)
+      rt->FillRectangle(row_rect, right_sel_bg);
 
     auto const& item = pl->tracks[static_cast<size_t>(i)];
     auto* entry = getOrCreateLayout(
@@ -558,7 +562,7 @@ void PlaylistView::draw(
       fg = dim_brush.Get();
     else if (is_playing && hi_brush)
       fg = hi_brush.Get();
-    else if (is_selected && sel_text_brush)
+    else if (is_selected && right_active && sel_text_brush)
       fg = sel_text_brush.Get();
 
     if (entry && entry->num_layout && title_format_opts.show_number)

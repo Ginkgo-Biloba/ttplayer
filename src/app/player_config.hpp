@@ -94,7 +94,7 @@ struct PlayerConfig {
   bool save_tags = true;
   bool title_number = true;
   bool tag_format = true;
-  std::wstring tag_title_format = L"%A - %T";
+  std::wstring tag_title_format = L"%T - %A";
   std::wstring default_title_format = L"%F";
   std::wstring playlist_font_family;
   int playlist_font_size = 12; // 8..36
@@ -190,7 +190,7 @@ struct PlayerConfig {
   bool muted = false;
   tt::audio::OutputMode output_mode = tt::audio::OutputMode::Shared;
   tt::audio::ChannelMixOptions mix_opts;
-  int output_device_id = -1;
+  std::wstring output_device_uid;
   int mp3_read_priority = 0; // 0 = APEv2 > ID3v2, 1 = ID3v2 > APEv2
   tt::audio::EqSettings eq;
 

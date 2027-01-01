@@ -161,6 +161,8 @@ private:
 
   std::atomic<std::uint64_t> generation_counter{0};
   std::atomic<std::uint64_t> active_generation{0};
+  std::atomic<std::uint64_t> device_generation_counter{0};
+  std::atomic<std::uint64_t> active_device_generation{0};
 
   mutable std::mutex state_mutex;
   PlaybackSnapshot cached_snapshot;

@@ -66,6 +66,8 @@ struct SkinControl {
   int font_size = 12;
   int frame_count = 0;
   int frame_interval = 0;
+  int thumb_resize_center = 0;
+  bool thumb_resize_tile = false;
 };
 
 struct SkinWindow {

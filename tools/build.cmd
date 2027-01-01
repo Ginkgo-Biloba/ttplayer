@@ -24,7 +24,7 @@ if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 
 powershell -NoProfile -Command "$dir = [System.IO.Path]::GetFullPath('%INSTALL_DIR%'); $procs = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) }; foreach ($p in $procs) { $np = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($np) { $null = $np.CloseMainWindow(); if (-not $np.WaitForExit(1500)) { Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue } } }" >nul 2>&1
-"%CMAKE_EXE%" --install "%BUILD_DIR%"
+"%CMAKE_EXE%" --install "%BUILD_DIR%" > nul
 if errorlevel 1 exit /b 1
 
 exit /b 0

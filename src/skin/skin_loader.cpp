@@ -497,6 +497,8 @@ SkinModel SkinLoader::loadFromArchive(
       ctrl.font_size = cnode.attribute("font_size").as_int(12);
       ctrl.frame_count = cnode.attribute("frame_count").as_int(0);
       ctrl.frame_interval = cnode.attribute("frame_interval").as_int(0);
+      ctrl.thumb_resize_center = cnode.attribute("thumb_resize_center").as_int(0);
+      ctrl.thumb_resize_tile = detail::attrBool(cnode, "thumb_resize_tile", false);
 
       detail::resolveImageAsset(ctrl.image, archive, fallback_archive, model);
       detail::resolveImageAsset(ctrl.bar_image, archive, fallback_archive, model);

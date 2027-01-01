@@ -19,6 +19,7 @@ enum PreferredAppMode {
   Max = 4,
 };
 
+using RefreshImmersiveColorPolicyStateFn = void(WINAPI*)();
 using SetPreferredAppModeFn = PreferredAppMode(WINAPI*)(PreferredAppMode);
 using AllowDarkModeForWindowFn = bool(WINAPI*)(HWND, bool);
 using FlushMenuThemesFn = void(WINAPI*)();
@@ -57,16 +58,29 @@ bool resolveDarkMode(int theme_mode)
   return isSystemDarkMode();
 }
 
+bool isImmersiveColorSetChange(LPARAM lparam)
+{
+  if (!lparam)
+    return false;
+  auto const* str = reinterpret_cast<wchar_t const*>(lparam);
+  return _wcsicmp(str, L"ImmersiveColorSet") == 0;
+}
+
 void applyAppTheme(int theme_mode)
 {
   HMODULE ux = detail::uxthemeModule();
   if (!ux)
     return;
 
+  auto* refresh_policy = reinterpret_cast<detail::RefreshImmersiveColorPolicyStateFn>(
+      GetProcAddress(ux, MAKEINTRESOURCEA(104)));
   auto* set_preferred = reinterpret_cast<detail::SetPreferredAppModeFn>(
       GetProcAddress(ux, MAKEINTRESOURCEA(135)));
   auto* flush_menus = reinterpret_cast<detail::FlushMenuThemesFn>(
       GetProcAddress(ux, MAKEINTRESOURCEA(136)));
+
+  if (refresh_policy)
+    refresh_policy();
 
   if (set_preferred)
   {
@@ -100,6 +114,10 @@ void applyWindowDarkTitleBar(HWND hwnd, bool dark)
     if (allow_win)
       allow_win(hwnd, dark);
   }
+
+  SetWindowPos(
+      hwnd, nullptr, 0, 0, 0, 0,
+      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 void applyControlDarkTheme(HWND hwnd, bool dark)

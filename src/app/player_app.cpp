@@ -852,8 +852,18 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
   audio.setBufferMs(config.buffer_ms);
   audio.setThreadPriorityLevel(config.thread_priority);
   audio.setPlaybackRate(config.playback_speed);
-  if (config.output_mode == tt::audio::OutputMode::WasapiExclusive)
-    audio.selectDevice(config.output_mode, config.output_device_id);
+  {
+    int const resolved_id = resolveConfiguredDeviceId();
+    if (!config.output_device_uid.empty() && resolved_id == -1)
+    {
+      TT_LOG_WARN(L"Saved audio device UID not found (%ls), falling back to default device",
+                  config.output_device_uid.c_str());
+      if (config.output_mode == tt::audio::OutputMode::WasapiExclusive)
+        config.output_mode = tt::audio::OutputMode::Shared;
+    }
+    if (config.output_mode != tt::audio::OutputMode::Shared || resolved_id != -1)
+      audio.selectDevice(config.output_mode, resolved_id);
+  }
 
   audio.setTrackEndedCallback([this](std::uint64_t gen, std::uint64_t) {
     if (player_win.hwnd())
@@ -867,21 +877,15 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
   // Load embedded default skin archive for fallback & <DEFAULT_SKIN>
   default_skin_archive = tt::skin::loadEmbeddedDefaultSkin(instance, TT_IDR_DEFAULT_SKIN);
 
-  // Load skin from config -> Skin/ default -> embedded <DEFAULT_SKIN>
+  // Load skin from config -> fallback to embedded <DEFAULT_SKIN>
   bool skin_ok = false;
-  if (config.skin_path == L"<DEFAULT_SKIN>")
+  if (config.skin_path.empty() || config.skin_path == L"<DEFAULT_SKIN>")
   {
     skin_ok = loadDefaultSkin();
   }
-  else if (!config.skin_path.empty())
+  else
   {
     skin_ok = loadSkin(config.skin_path);
-  }
-  if (!skin_ok)
-  {
-    std::filesystem::path const preferred = detail::exeDirectory() / L"Skin" / L"千千仿百度8默认皮肤.skn";
-    if (std::filesystem::exists(preferred))
-      skin_ok = loadSkin(preferred);
   }
   if (!skin_ok)
     loadDefaultSkin();
@@ -1140,6 +1144,7 @@ void PlayerApp::onSkinCommand(
 
 void PlayerApp::onSkinContextMenu(POINT screen_pt, SkinHost* sender)
 {
+  tt::win::applyAppTheme(config.ui_theme);
   if (sender == &lyric_win)
   {
     showLyricContextMenu(screen_pt);
@@ -1292,7 +1297,7 @@ void PlayerApp::onPlaylistToolbarClick(int button_index, RECT button_screen_rect
       }
       AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(switch_sub), L"切换列表");
       addItem(detail::CmdExportM3u8, L"保存列表(&S)...", TT_IDR_SVG_SAVE);
-      addItem(detail::CmdDeletePlaylist, L"删除列表(&D)", TT_IDR_SVG_DELETE, false, active_idx > 0 && all_lists.size() > 1);
+      addItem(detail::CmdDeletePlaylist, L"删除列表(&D)", TT_IDR_SVG_DELETE, false, active_idx > 0);
       AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
       addItem(detail::CmdRenamePlaylist, L"重命名(&R)", TT_IDR_SVG_LYRIC_EDIT);
       AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1824,6 +1829,17 @@ void PlayerApp::switchActivePlaylist(std::uint64_t new_id)
   playlist_win.redraw();
 }
 
+bool PlayerApp::isInPlaylistLeftPane(tt::core::PointI pt, tt::core::RectI const& list_bounds)
+{
+  return list_bounds.contains(pt) && pt.x < (list_bounds.left() + playlist_view.leftPaneWidth());
+}
+
+void PlayerApp::onPlaylistPaneFocus(bool left_pane)
+{
+  playlist_view.setFocusedPane(
+      left_pane ? PlaylistView::FocusedPane::Left : PlaylistView::FocusedPane::Right);
+}
+
 void PlayerApp::onPlaylistListClick(int list_index)
 {
   auto const& all = playlists.playlists();
@@ -2033,6 +2049,43 @@ void PlayerApp::syncConfigFromWindows()
       config.last_track_index = pl->playing_index;
   }
   detail::saveSkinSidecarXml(config.skin_path, player_win, mini_win, playlist_win, eq_win, lyric_win, config, current_skin.playlist_colors, current_skin.visual_colors, current_skin.lyric_colors);
+}
+
+int PlayerApp::resolveConfiguredDeviceId() const
+{
+  if (config.output_device_uid.empty())
+    return -1;
+  auto const devs = audio.enumerateDevices(config.output_mode);
+  for (auto const& d : devs)
+  {
+    if (d.id == -1)
+      continue;
+    std::wstring const& uid = !d.driver.empty() ? d.driver : d.name;
+    if (uid == config.output_device_uid)
+      return d.id;
+  }
+  return -1;
+}
+
+void PlayerApp::reopenAudioOutputAndResume(bool reselect_device)
+{
+  auto const snap = audio.snapshot();
+  bool const was_playing = (snap.state == tt::audio::AudioState::Playing);
+  bool const was_paused = (snap.state == tt::audio::AudioState::Paused);
+  tt::audio::TimeUs const resume_us = std::max<tt::audio::TimeUs>(0, snap.audible_us);
+  if (reselect_device)
+    audio.selectDevice(config.output_mode, resolveConfiguredDeviceId());
+  if (was_playing || was_paused)
+  {
+    if (auto const* ppl = playlists.playingPlaylist();
+        ppl && ppl->playing_index >= 0 && ppl->playing_index < static_cast<int>(ppl->tracks.size()))
+    {
+      auto const& cur_item = ppl->tracks[static_cast<size_t>(ppl->playing_index)];
+      active_audio_gen = audio.open(cur_item.toTrackRef(), was_playing, false);
+      if (resume_us > 0)
+        audio.seek(resume_us);
+    }
+  }
 }
 
 void PlayerApp::playTrackAt(std::uint64_t playlist_id, int index, bool is_auto_switch)
@@ -2369,6 +2422,11 @@ void PlayerApp::openFilesDialog(bool replace_playlist)
     }
   }
 
+  if (count > 0)
+  {
+    playlist_view.invalidateLayoutCache();
+    syncPlaylistScrollState();
+  }
   playlist_win.redraw();
 }
 
@@ -2395,6 +2453,8 @@ void PlayerApp::openFolderDialog()
         for (auto const& f : files)
           playlists.addFileWithProbe(pid, f, probe_now);
       }
+      playlist_view.invalidateLayoutCache();
+      syncPlaylistScrollState();
     }
     playlist_win.redraw();
   }
@@ -3231,7 +3291,7 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(switch_sub), L"切换列表");
 
     addItem(m, detail::CmdExportM3u8, L"保存列表(&S)...", TT_IDR_SVG_SAVE, false, hit_valid_list);
-    addItem(m, detail::CmdDeletePlaylist, L"删除列表(&D)", TT_IDR_SVG_DELETE, false, hit_valid_list && !is_default_list && all_lists.size() > 1);
+    addItem(m, detail::CmdDeletePlaylist, L"删除列表(&D)", TT_IDR_SVG_DELETE, false, hit_valid_list && !is_default_list);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     addItem(m, detail::CmdRenamePlaylist, L"重命名(&R)", TT_IDR_SVG_LYRIC_EDIT, false, hit_valid_list);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -3455,7 +3515,10 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
     HMENU dev_menu = CreatePopupMenu();
     for (size_t i = 0; i < devices.size(); ++i)
     {
-      bool const sel = (config.output_mode == tt::audio::OutputMode::Shared && config.output_device_id == devices[i].id);
+      std::wstring const uid = (devices[i].id == -1)
+          ? L""
+          : (!devices[i].driver.empty() ? devices[i].driver : devices[i].name);
+      bool const sel = (config.output_mode == tt::audio::OutputMode::Shared && config.output_device_uid == uid);
       AppendMenuW(dev_menu, MF_STRING | (sel ? MF_CHECKED : 0), detail::CmdDeviceBase + static_cast<UINT>(i), devices[i].name.c_str());
     }
     addPopup(root, dev_menu, L"音频输出设备", TT_IDR_SVG_VOLUME);
@@ -3577,9 +3640,18 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
     size_t const idx = picked - detail::CmdDeviceBase;
     if (idx < devices.size())
     {
+      std::wstring const new_uid = (devices[idx].id == -1)
+          ? L""
+          : (!devices[idx].driver.empty() ? devices[idx].driver : devices[idx].name);
+      bool const changed =
+          (config.output_mode != tt::audio::OutputMode::Shared ||
+           config.output_device_uid != new_uid ||
+           audio.outputMode() != tt::audio::OutputMode::Shared ||
+           audio.currentDeviceId() != devices[idx].id);
       config.output_mode = tt::audio::OutputMode::Shared;
-      config.output_device_id = devices[idx].id;
-      audio.selectDevice(config.output_mode, config.output_device_id);
+      config.output_device_uid = new_uid;
+      if (changed)
+        reopenAudioOutputAndResume(true);
     }
     return;
   }
@@ -4180,6 +4252,84 @@ void PlayerApp::onPlaylistTypeChar(wchar_t ch, int view_height)
 
 void PlayerApp::onPlaylistKeyDown(UINT vk, bool ctrl, bool shift, int view_height)
 {
+  if (playlist_view.focusedPane() == PlaylistView::FocusedPane::Left)
+  {
+    auto const& all_lists = playlists.playlists();
+    if (all_lists.empty())
+      return;
+    int cur_idx = 0;
+    for (int i = 0; i < static_cast<int>(all_lists.size()); ++i)
+    {
+      if (all_lists[static_cast<size_t>(i)].id == playlists.activePlaylistId())
+      {
+        cur_idx = i;
+        break;
+      }
+    }
+
+    if (vk == VK_DELETE)
+    {
+      if (cur_idx > 0)
+      {
+        auto const target_id = all_lists[static_cast<size_t>(cur_idx)].id;
+        std::wstring const msg = L"确定要删除播放列表「" + all_lists[static_cast<size_t>(cur_idx)].name + L"」吗？";
+        int const ans = MessageBoxW(
+            playlist_win.hwnd(),
+            msg.c_str(),
+            L"删除播放列表",
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        if (ans == IDYES && playlists.removePlaylist(target_id))
+        {
+          playlist_view.invalidateLayoutCache();
+          syncPlaylistScrollState();
+          playlist_win.redraw();
+        }
+      }
+      return;
+    }
+
+    if (vk == VK_F2)
+    {
+      auto const target_id = all_lists[static_cast<size_t>(cur_idx)].id;
+      std::wstring const cur_name = all_lists[static_cast<size_t>(cur_idx)].name;
+      playlist_win.beginPlaylistInlineEdit(
+          cur_idx, playlist_view.rowHeight(), playlist_view.leftPaneWidth(), cur_name,
+          [this, target_id](std::wstring const& txt, bool accepted) {
+            if (accepted && !txt.empty())
+              playlists.renamePlaylist(target_id, txt);
+            playlist_view.invalidateLayoutCache();
+            playlist_win.redraw();
+          });
+      return;
+    }
+
+    if (vk == VK_RETURN)
+    {
+      auto const& target_pl = all_lists[static_cast<size_t>(cur_idx)];
+      if (!target_pl.tracks.empty())
+      {
+        int const track_idx = (target_pl.playing_index >= 0 && target_pl.playing_index < static_cast<int>(target_pl.tracks.size()))
+            ? target_pl.playing_index
+            : 0;
+        playTrackAt(target_pl.id, track_idx);
+      }
+      return;
+    }
+
+    int next_idx = cur_idx;
+    switch (vk)
+    {
+      case VK_UP: next_idx = std::max(0, cur_idx - 1); break;
+      case VK_DOWN: next_idx = std::min(static_cast<int>(all_lists.size()) - 1, cur_idx + 1); break;
+      case VK_HOME: next_idx = 0; break;
+      case VK_END: next_idx = static_cast<int>(all_lists.size()) - 1; break;
+      default: return;
+    }
+    if (next_idx != cur_idx)
+      switchActivePlaylist(all_lists[static_cast<size_t>(next_idx)].id);
+    return;
+  }
+
   auto* pl = playlists.activePlaylist();
   if (!pl || pl->tracks.empty())
     return;
@@ -4746,6 +4896,11 @@ void PlayerApp::onSkinWindowMovedOrSized(SkinHost* sender)
     syncLyricEditorBounds();
 }
 
+void PlayerApp::onSystemThemeChanged()
+{
+  tt::win::applyAppTheme(config.ui_theme);
+}
+
 void PlayerApp::syncLyricEditorBounds()
 {
   if (!lyric_editor.hwnd())
@@ -5097,7 +5252,9 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
   auto const shared_devs = audio.enumerateDevices(tt::audio::OutputMode::Shared);
   auto const wasapi_devs = audio.enumerateDevices(tt::audio::OutputMode::WasapiExclusive);
   auto prev_mode = config.output_mode;
-  int prev_dev = config.output_device_id;
+  std::wstring prev_uid = config.output_device_uid;
+  int prev_buf = config.buffer_ms;
+  auto prev_mix = config.mix_opts;
   int prev_fs_display_mode = config.fs_display_mode;
 
   OptionsDialogParams params;
@@ -5117,22 +5274,36 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     else
       loadSkin(std::filesystem::path(sp));
   };
-  auto applySavedConfig = [this, prev_mode = std::ref(prev_mode), prev_dev = std::ref(prev_dev), prev_fs_display_mode = std::ref(prev_fs_display_mode)]() mutable {
+  auto applySavedConfig = [this, prev_mode = std::ref(prev_mode), prev_uid = std::ref(prev_uid), prev_buf = std::ref(prev_buf), prev_mix = std::ref(prev_mix), prev_fs_display_mode = std::ref(prev_fs_display_mode)]() mutable {
     applyTopmostForCurrentMode();
     tt::win::applyAppTheme(config.ui_theme);
     for (SkinHost* h : all_windows)
       h->setCustomScalePercent(config.ui_scale_percent);
-    if (config.output_mode != prev_mode.get() || config.output_device_id != prev_dev.get())
-    {
-      audio.selectDevice(config.output_mode, config.output_device_id);
-      prev_mode.get() = config.output_mode;
-      prev_dev.get() = config.output_device_id;
-    }
+    int const resolved_dev = resolveConfiguredDeviceId();
+    bool const dev_changed =
+        (config.output_mode != prev_mode.get() ||
+         config.output_device_uid != prev_uid.get() ||
+         config.output_mode != audio.outputMode() ||
+         resolved_dev != audio.currentDeviceId());
+    bool const stream_cfg_changed =
+        (config.buffer_ms != prev_buf.get() ||
+         config.mix_opts.channels != prev_mix.get().channels ||
+         config.mix_opts.normalize_matrix != prev_mix.get().normalize_matrix ||
+         config.mix_opts.resample_rate != prev_mix.get().resample_rate ||
+         config.mix_opts.resample_quality != prev_mix.get().resample_quality);
     audio.setChannelMixOptions(config.mix_opts);
     audio.setReplayGainOptions({config.replay_gain_mode, config.replay_gain_preamp_db});
     audio.setBufferMs(config.buffer_ms);
     audio.setThreadPriorityLevel(config.thread_priority);
     audio.setPlaybackRate(config.playback_speed);
+    if (dev_changed || stream_cfg_changed)
+    {
+      prev_mode.get() = config.output_mode;
+      prev_uid.get() = config.output_device_uid;
+      prev_buf.get() = config.buffer_ms;
+      prev_mix.get() = config.mix_opts;
+      reopenAudioOutputAndResume(dev_changed);
+    }
     if (config.minimize_to_tray)
       addTrayIcon();
     else

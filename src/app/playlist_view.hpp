@@ -33,6 +33,13 @@ public:
   int leftPaneWidth() const { return left_pane_width; }
   bool isOnSplitter(tt::core::PointI pt, tt::core::RectI const& list_bounds) const;
 
+  enum class FocusedPane {
+    Right,
+    Left,
+  };
+  void setFocusedPane(FocusedPane pane) { focused_pane = pane; }
+  FocusedPane focusedPane() const { return focused_pane; }
+
   // Hit-tests a logical point inside list_bounds; returns left-pane list index or -1.
   int hitTestListIndex(
       tt::core::PointI pt,
@@ -98,6 +105,7 @@ private:
   float cached_num_col_w = 0.0f;
   int anchor_index = -1;
   int drag_insert_index = -1;
+  FocusedPane focused_pane = FocusedPane::Right;
   mutable int first_visible_row = 0;
   mutable int last_visible_row = -1;
 

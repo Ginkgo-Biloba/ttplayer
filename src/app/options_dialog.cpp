@@ -571,8 +571,12 @@ void populateOptDevices(OptDialogState& st, bool wasapi)
   for (size_t i = 0; i < list->size(); ++i)
   {
     SendMessageW(st.combo_dev, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>((*list)[i].name.c_str()));
-    if ((*list)[i].id == st.draft.output_device_id)
-      sel = static_cast<int>(i);
+    if (!st.draft.output_device_uid.empty())
+    {
+      std::wstring const& uid = !(*list)[i].driver.empty() ? (*list)[i].driver : (*list)[i].name;
+      if ((*list)[i].id != -1 && uid == st.draft.output_device_uid)
+        sel = static_cast<int>(i);
+    }
   }
   if (!list->empty())
     SendMessageW(st.combo_dev, CB_SETCURSEL, sel, 0);
@@ -877,7 +881,10 @@ void collectDraftFromControls(OptDialogState& st)
   int const dsel = static_cast<int>(SendMessageW(st.combo_dev, CB_GETCURSEL, 0, 0));
   auto const* devs = wasapi ? st.params.wasapi_devices : st.params.shared_devices;
   if (devs && dsel >= 0 && dsel < static_cast<int>(devs->size()))
-    st.draft.output_device_id = (*devs)[static_cast<size_t>(dsel)].id;
+  {
+    auto const& chosen = (*devs)[static_cast<size_t>(dsel)];
+    st.draft.output_device_uid = (chosen.id == -1) ? L"" : (!chosen.driver.empty() ? chosen.driver : chosen.name);
+  }
 
   // Page 10: 全屏显示
   st.draft.fs_unified = isChk(st.chk_fs_unified);
@@ -2554,8 +2561,41 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         if (st->params.lyric_colors)
           *st->params.lyric_colors = st->draft_lrc_colors;
         st->accepted = true;
-        bool const new_dark = tt::win::resolveDarkMode(st->draft.ui_theme);
-        tt::win::applyAppTheme(st->draft.ui_theme);
+        auto const applyThemeNow = [&](int theme_mode) {
+          bool const new_dark = tt::win::resolveDarkMode(theme_mode);
+          tt::win::applyAppTheme(theme_mode);
+          if (new_dark != st->is_dark)
+          {
+            st->is_dark = new_dark;
+            tt::win::applyWindowDarkTitleBar(hwnd, new_dark);
+            EnumChildWindows(
+                hwnd,
+                [](HWND child, LPARAM lp) -> BOOL {
+                  tt::win::applyControlDarkTheme(child, lp != 0);
+                  return TRUE;
+                },
+                new_dark ? 1 : 0);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+          }
+        };
+        applyThemeNow(st->draft.ui_theme);
+        if (st->params.on_save)
+          st->params.on_save();
+        return 0;
+      }
+      if (LOWORD(wparam) == IDCANCEL)
+      {
+        st->done = true;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    case WM_SETTINGCHANGE:
+      if (st && tt::win::isImmersiveColorSetChange(lparam))
+      {
+        int const theme_mode = st->params.config ? st->params.config->ui_theme : st->draft.ui_theme;
+        tt::win::applyAppTheme(theme_mode);
+        bool const new_dark = tt::win::resolveDarkMode(theme_mode);
         if (new_dark != st->is_dark)
         {
           st->is_dark = new_dark;
@@ -2567,16 +2607,8 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 return TRUE;
               },
               new_dark ? 1 : 0);
-          RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+          RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
         }
-        if (st->params.on_save)
-          st->params.on_save();
-        return 0;
-      }
-      if (LOWORD(wparam) == IDCANCEL)
-      {
-        st->done = true;
-        DestroyWindow(hwnd);
         return 0;
       }
       break;
@@ -3274,7 +3306,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     EnableWindow(st.combo_resample_q, rsel > 0);
   }
 
-  st.lv_dev_info = addP(8, CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL, ox(7), oy(102), ow(261), oh(92), dlg, nullptr, params.instance, nullptr));
+  st.lv_dev_info = addP(8, CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL, ox(7), oy(102), ow(261), oh(106), dlg, nullptr, params.instance, nullptr));
   ListView_SetExtendedListViewStyle(st.lv_dev_info, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
   {
     LVCOLUMNW col{};
@@ -3284,7 +3316,6 @@ bool showOptionsDialog(OptionsDialogParams const& params)
     detail::populateOptDeviceProps(st);
   }
   ListView_SetColumnWidth(st.lv_dev_info, 1, LVSCW_AUTOSIZE_USEHEADER);
-  mkLbl(8, 7, 199, 266, 14, L"对输出设备、缓冲长度、输出声道、重采样率的更改下次播放才会生效");
 
   // ==================== Page 9: 皮肤 (DLG 261) ====================
   mkLbl(9, 7, 7, 68, 10, L"请选择程序皮肤");
@@ -3319,7 +3350,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   // ==================== Page 10: 全屏显示 (DLG 263) ====================
   mkGrp(10, 7, 7, 266, 54, L"视觉效果与歌词同屏显示");
   mkLbl(10, 13, 20, 36, 13, L"视觉效果");
-  st.combo_fs_visual = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(20), ow(84), oh(88), dlg, reinterpret_cast<HMENU>(detail::kIdFsVisualCombo), params.instance, nullptr));
+  st.combo_fs_visual = addP(10, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(52), oy(20), ow(72), oh(88), dlg, reinterpret_cast<HMENU>(detail::kIdFsVisualCombo), params.instance, nullptr));
   for (wchar_t const* vt : detail::kFsVisualTypeLabels)
     SendMessageW(st.combo_fs_visual, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(vt));
   SendMessageW(st.combo_fs_visual, CB_SETCURSEL, static_cast<size_t>(std::clamp(st.draft.fs_edit_visual_type - 1, 0, 3)), 0);

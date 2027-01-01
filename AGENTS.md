@@ -20,8 +20,8 @@
 
 - **构建工具**：先运行 `C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\VC\Auxiliary\Build\vcvars64.bat`，再使用 `C:\appdata\cmake-4.5.2\bin\cmake.exe` + `-G Ninja`（注意：本机 VS 2019 实例注册缺失，勿用 Visual Studio 生成器）。
 - **目录规范**：
-  - 构建输出：`build/Debug`、`build/Release`（均开启 `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`）。
-  - 安装输出：`install/Debug`、`install/Release`（`install` 必须原样复制 `Skin/` 目录，暂不复制第三方 DLL）。
+  - 构建输出：`build/Debug`、`build/Release`（均开启 `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`）；日常开发默认仅构建与安装 Debug，Release 由用户手动构建。
+  - 安装输出：`install/Debug`、`install/Release`（`install` 同步复制 `Skin/` 目录、所需第三方音频/标签 DLL 及 MSVC x64 运行时 DLL；Debug 版通过 `TT_DEBUG_SUFFIX=d` 安装 `*d.dll` 与 `ucrtbased.dll`）。
   - 第三方库：`C:\appdata\3rdparty\`（`x64-include`、`x64-lib`、`x64-bin` 已在 `PATH`）。
 - **Python 环境**：`D:\AppData\PyEnv\amd64\`（`uv` 管理），仅用于 `tools/` 下的辅助脚本；**禁止自动装包**，缺库时提示用户安装。
 - **临时文件**：所有临时文件放到 `workdir/`（不存在则创建），禁止使用系统临时目录。

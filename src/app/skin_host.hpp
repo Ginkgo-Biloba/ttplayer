@@ -50,6 +50,7 @@ public:
   virtual void onSkinEscapeKey() {}
   virtual void onGlobalHotKey(int hotkey_id) { (void)hotkey_id; }
   virtual void onSkinWindowMovedOrSized(SkinHost* sender) { (void)sender; }
+  virtual void onSystemThemeChanged() {}
   virtual std::wstring getMenuCommandTip(UINT cmd_id)
   {
     (void)cmd_id;
@@ -62,6 +63,13 @@ public:
     (void)button_screen_rect;
   }
 
+  virtual bool isInPlaylistLeftPane(tt::core::PointI pt, tt::core::RectI const& list_bounds)
+  {
+    (void)pt;
+    (void)list_bounds;
+    return false;
+  }
+  virtual void onPlaylistPaneFocus(bool left_pane) { (void)left_pane; }
   virtual int hitTestPlaylistList(tt::core::PointI pt, tt::core::RectI const& list_bounds)
   {
     (void)pt;

@@ -2,6 +2,7 @@
 #include "core/fonts.hpp"
 #include "skin_viewer/resource_ids.hpp"
 #include "win/dpi.hpp"
+#include "win/theme.hpp"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -447,10 +448,24 @@ void SkinHost::rebuildControls()
     tt::core::RectI const anchored = anchorControlBounds(ctrl);
     if (ctrl.type == tt::skin::SkinControlType::Button)
     {
+      tt::core::RectI btn_rc = anchored;
+      bool const single_frame = (ctrl.tag == L"title" || ctrl.tag == L"toolbar");
+      if (!single_frame && bitmaps && !ctrl.image.empty())
+      {
+        tt::core::SizeI const isz = bitmaps->getImageSize(ctrl.image);
+        if (isz.width >= 4 && isz.height > 0)
+        {
+          int const fw = isz.width / 4;
+          int const fh = isz.height;
+          bool const align_right = (ctrl.align.find(L"right") != std::wstring::npos);
+          int const left = (align_right && anchored.width > fw) ? (anchored.right() - fw) : anchored.left();
+          btn_rc = {left, anchored.top(), fw, fh};
+        }
+      }
       ControlBinding b;
       b.tag = ctrl.tag;
       b.is_slider = false;
-      b.button = tt::core::ButtonController(anchored, ctrl.command);
+      b.button = tt::core::ButtonController(btn_rc, ctrl.command);
       controls.push_back(std::move(b));
     }
     else if (ctrl.type == tt::skin::SkinControlType::Slider)
@@ -990,19 +1005,24 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
       tt::core::RectI const list_rc = playlistListBounds();
       if (list_rc.contains(pt_i))
       {
+        if (GetFocus() != window_hwnd)
+          SetFocus(window_hwnd);
         if (delegate->isOnPlaylistSplitter(pt_i, list_rc))
         {
           dragging_splitter = true;
           SetCapture(window_hwnd);
           return;
         }
-        int const list_idx = delegate->hitTestPlaylistList(pt_i, list_rc);
-        if (list_idx >= 0)
+        if (delegate->isInPlaylistLeftPane(pt_i, list_rc))
         {
-          delegate->onPlaylistListClick(list_idx);
+          delegate->onPlaylistPaneFocus(true);
+          int const list_idx = delegate->hitTestPlaylistList(pt_i, list_rc);
+          if (list_idx >= 0)
+            delegate->onPlaylistListClick(list_idx);
           redraw();
           return;
         }
+        delegate->onPlaylistPaneFocus(false);
         int const row = delegate->hitTestPlaylistRow(pt_i, list_rc);
         bool const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool const shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -1623,12 +1643,24 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       ClientToScreen(window_hwnd, &pt);
       if (window_kind == tt::skin::SkinWindowKind::Playlist && delegate)
       {
+        if (GetFocus() != window_hwnd)
+          SetFocus(window_hwnd);
         tt::core::PointI const design_pt = screenToDesignPoint(pt);
         tt::core::RectI const list_rc = playlistListBounds();
-        int const row = delegate->hitTestPlaylistRow(design_pt, list_rc);
-        if (row >= 0 && !delegate->isPlaylistRowSelected(row))
+        if (delegate->isInPlaylistLeftPane(design_pt, list_rc))
         {
-          delegate->onPlaylistRowClick(row, false, false);
+          delegate->onPlaylistPaneFocus(true);
+          int const list_idx = delegate->hitTestPlaylistList(design_pt, list_rc);
+          if (list_idx >= 0)
+            delegate->onPlaylistListClick(list_idx);
+          redraw();
+        }
+        else
+        {
+          delegate->onPlaylistPaneFocus(false);
+          int const row = delegate->hitTestPlaylistRow(design_pt, list_rc);
+          if (row >= 0 && !delegate->isPlaylistRowSelected(row))
+            delegate->onPlaylistRowClick(row, false, false);
           redraw();
         }
       }
@@ -1684,6 +1716,16 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       DragFinish(hdrop);
       if (!paths.empty() && delegate)
         delegate->onSkinDropFiles(paths, this, false);
+      return 0;
+    }
+
+    case WM_SETTINGCHANGE:
+    {
+      if (window_kind == tt::skin::SkinWindowKind::Player &&
+          tt::win::isImmersiveColorSetChange(lparam) && delegate)
+      {
+        delegate->onSystemThemeChanged();
+      }
       return 0;
     }
 
@@ -1770,26 +1812,66 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_SETCURSOR:
     {
-      if (LOWORD(lparam) == HTCLIENT && window_kind == tt::skin::SkinWindowKind::Lyric && dragging_lyric)
+      if (LOWORD(lparam) == HTCLIENT)
       {
-        SetCursor(LoadCursorW(nullptr, IDC_HAND));
-        return TRUE;
-      }
-      if (LOWORD(lparam) == HTCLIENT && window_kind == tt::skin::SkinWindowKind::Playlist && delegate)
-      {
+        if (window_kind == tt::skin::SkinWindowKind::Lyric && dragging_lyric)
+        {
+          SetCursor(LoadCursorW(nullptr, IDC_HAND));
+          return TRUE;
+        }
         POINT pt{};
         GetCursorPos(&pt);
         ScreenToClient(window_hwnd, &pt);
-        int const dpi = tt::win::windowDpi(window_hwnd);
-        float const scale = static_cast<float>(dpi) / 96.0f;
+        float const scale = effectiveScale();
         tt::core::PointI const design_pt{
             static_cast<int>(std::lround(static_cast<float>(pt.x) / scale)),
             static_cast<int>(std::lround(static_cast<float>(pt.y) / scale))};
-        tt::core::RectI const list_rc = playlistListBounds();
-        if (dragging_splitter || delegate->isOnPlaylistSplitter(design_pt, list_rc))
+        if (window_kind == tt::skin::SkinWindowKind::Playlist && delegate)
         {
-          SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
-          return TRUE;
+          tt::core::RectI const list_rc = playlistListBounds();
+          if (dragging_splitter || delegate->isOnPlaylistSplitter(design_pt, list_rc))
+          {
+            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+            return TRUE;
+          }
+        }
+        if (skin_win && !render_state.hide_skin_chrome &&
+            (window_kind == tt::skin::SkinWindowKind::Player ||
+             window_kind == tt::skin::SkinWindowKind::Mini))
+        {
+          for (auto const& b : controls)
+          {
+            if (b.tag == L"title" || b.tag == L"toolbar")
+              continue;
+            if (b.tag == L"pause" && !render_state.is_playing)
+              continue;
+            if (b.tag == L"play" && render_state.is_playing)
+              continue;
+            if (b.tag == L"mute" && render_state.is_muted)
+              continue;
+            if (b.tag == L"unmute" && !render_state.is_muted)
+              continue;
+            if (b.tag.rfind(L"mode_", 0) == 0 && b.tag != render_state.active_play_mode_tag)
+              continue;
+            tt::core::RectI const& r = b.is_slider ? b.slider.bounds() : b.button.bounds();
+            if (r.contains(design_pt))
+            {
+              SetCursor(LoadCursorW(nullptr, IDC_HAND));
+              return TRUE;
+            }
+          }
+          for (auto const& c : skin_win->controls)
+          {
+            if (c.type == tt::skin::SkinControlType::Icon)
+            {
+              tt::core::RectI const r = anchorControlBounds(c);
+              if (r.contains(design_pt))
+              {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+              }
+            }
+          }
         }
       }
       break;

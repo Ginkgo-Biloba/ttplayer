@@ -65,6 +65,8 @@ private:
   std::wstring getSkinTooltipText(std::wstring_view tag) override;
   std::wstring getPlaylistRowTooltipText(int index) override;
   std::vector<SkinHost*> const& getSkinSiblings() override;
+  bool isInPlaylistLeftPane(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
+  void onPlaylistPaneFocus(bool left_pane) override;
   int hitTestPlaylistList(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
   void onPlaylistListClick(int list_index) override;
   int hitTestPlaylistRow(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
@@ -90,6 +92,8 @@ private:
   void syncConfigFromWindows();
 
   void playTrackAt(std::uint64_t playlist_id, int index, bool is_auto_switch = false);
+  int resolveConfiguredDeviceId() const;
+  void reopenAudioOutputAndResume(bool reselect_device);
   void playPauseToggle();
   void stopPlayback();
   void playNext(bool auto_advance);
@@ -115,6 +119,7 @@ private:
   void onSkinEscapeKey() override;
   void onGlobalHotKey(int hotkey_id) override;
   void onSkinWindowMovedOrSized(SkinHost* sender) override;
+  void onSystemThemeChanged() override;
   std::wstring getMenuCommandTip(UINT cmd_id) override;
   std::wstring formatLabelWithHotKey(wchar_t const* label, int hotkey_command) const;
   void enterLyricEditor();

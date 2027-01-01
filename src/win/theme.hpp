@@ -12,6 +12,7 @@ enum class AppThemeMode {
 
 bool isSystemDarkMode();
 bool resolveDarkMode(int theme_mode);
+bool isImmersiveColorSetChange(LPARAM lparam);
 
 // Applies preferred app mode for native Win32 context menus (HMENU) on Win10 1809+.
 // Safely no-ops on older builds (1703-1803).

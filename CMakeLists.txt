@@ -17,6 +17,7 @@ add_compile_definitions(
 
 set(TT_3RDPARTY_INCLUDE "C:/appdata/3rdparty/x64-include")
 set(TT_3RDPARTY_LIB "C:/appdata/3rdparty/x64-lib")
+set(TT_3RDPARTY_BIN "C:/appdata/3rdparty/x64-bin")
 
 # Third-party C/C++ sources compiled without strict project warnings
 add_library(tt_thirdparty STATIC
@@ -180,6 +181,81 @@ endif()
 # Install rules
 install(TARGETS TTPlayer SkinViewer AudioTest SvgDump RUNTIME DESTINATION .)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Skin/" DESTINATION Skin)
+
+# Third-party audio & tag runtime DLLs
+install(FILES
+  "${TT_3RDPARTY_BIN}/bass.dll"
+  "${TT_3RDPARTY_BIN}/bass_fx.dll"
+  "${TT_3RDPARTY_BIN}/bassmix.dll"
+  "${TT_3RDPARTY_BIN}/basswasapi.dll"
+  "${TT_3RDPARTY_BIN}/bassflac.dll"
+  "${TT_3RDPARTY_BIN}/bassape.dll"
+  "${TT_3RDPARTY_BIN}/bassalac.dll"
+  "${TT_3RDPARTY_BIN}/basswv.dll"
+  "${TT_3RDPARTY_BIN}/bassopus.dll"
+  "${TT_3RDPARTY_BIN}/bass_aac.dll"
+  DESTINATION .
+)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(TT_DEBUG_SUFFIX "d")
+else()
+  set(TT_DEBUG_SUFFIX "")
+endif()
+
+install(FILES "${TT_3RDPARTY_BIN}/tag${TT_DEBUG_SUFFIX}.dll" DESTINATION .)
+
+# MSVC C++ runtime DLLs for standalone deployment (Debug installs *d.dll + ucrtbased.dll)
+if(MSVC)
+  set(_tt_crt_dir "")
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_tt_crt_subpath "debug_nonredist/x64/Microsoft.VC*.DebugCRT")
+  else()
+    set(_tt_crt_subpath "x64/Microsoft.VC*.CRT")
+  endif()
+  if(DEFINED ENV{VCToolsRedistDir})
+    file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" _tt_redist_root)
+    file(GLOB _tt_crt_candidates LIST_DIRECTORIES true "${_tt_redist_root}/${_tt_crt_subpath}")
+    if(_tt_crt_candidates)
+      list(GET _tt_crt_candidates 0 _tt_crt_dir)
+    endif()
+  endif()
+  if(NOT _tt_crt_dir)
+    # Fallback: derive VC/Redist/MSVC/*/<subpath> from cl.exe path
+    get_filename_component(_tt_vc_dir "${CMAKE_CXX_COMPILER}/../../../../../.." ABSOLUTE)
+    file(GLOB _tt_crt_candidates LIST_DIRECTORIES true "${_tt_vc_dir}/Redist/MSVC/*/${_tt_crt_subpath}")
+    if(_tt_crt_candidates)
+      list(SORT _tt_crt_candidates)
+      list(GET _tt_crt_candidates -1 _tt_crt_dir)
+    endif()
+  endif()
+  if(_tt_crt_dir)
+    foreach(_tt_crt_base IN ITEMS msvcp140 vcruntime140 vcruntime140_1)
+      set(_tt_crt_dll "${_tt_crt_dir}/${_tt_crt_base}${TT_DEBUG_SUFFIX}.dll")
+      if(EXISTS "${_tt_crt_dll}")
+        install(FILES "${_tt_crt_dll}" DESTINATION .)
+      endif()
+    endforeach()
+  else()
+    message(WARNING "Could not locate MSVC x64 CRT directory (${_tt_crt_subpath})")
+  endif()
+
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_tt_ucrt_debug "")
+    if(DEFINED ENV{WindowsSdkDir} AND DEFINED ENV{WindowsSDKVersion})
+      file(TO_CMAKE_PATH "$ENV{WindowsSdkDir}" _tt_sdk_root)
+      string(REGEX REPLACE "[/\\\\]+$" "" _tt_sdk_ver "$ENV{WindowsSDKVersion}")
+      if(EXISTS "${_tt_sdk_root}/bin/${_tt_sdk_ver}/x64/ucrt/ucrtbased.dll")
+        set(_tt_ucrt_debug "${_tt_sdk_root}/bin/${_tt_sdk_ver}/x64/ucrt/ucrtbased.dll")
+      endif()
+    endif()
+    if(NOT _tt_ucrt_debug AND EXISTS "C:/Windows/System32/ucrtbased.dll")
+      set(_tt_ucrt_debug "C:/Windows/System32/ucrtbased.dll")
+    endif()
+    if(_tt_ucrt_debug)
+      install(FILES "${_tt_ucrt_debug}" DESTINATION .)
+    endif()
+  endif()
+endif()
 
 # Unit tests
 enable_testing()

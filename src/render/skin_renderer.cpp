@@ -68,7 +68,9 @@ static void drawSlicedButton(
     ID2D1RenderTarget* rt,
     ID2D1Bitmap* bmp,
     tt::core::RectI const& dst,
-    tt::core::ControlState state) {
+    tt::core::ControlState state,
+    std::wstring_view align,
+    bool single_frame) {
   if (!bmp || dst.empty())
     return;
 
@@ -76,9 +78,10 @@ static void drawSlicedButton(
   if (sz.width <= 0.0f || sz.height <= 0.0f)
     return;
 
-  // TTPlayer button strips are fixed 4-state (Normal, Hover, Pressed, Disabled)
-  // unless it is a single-frame image matching the control width.
-  int const frames = (dst.width > 0 && sz.width >= static_cast<float>(dst.width) * 3.5f) ? 4 : 1;
+  // Original TTPlayer SkinButton strips are 4-state horizontal strips
+  // (Normal, Hover, Pressed, Disabled) drawn at native frame dimensions;
+  // <title> and <toolbar> are single-frame images.
+  int const frames = (!single_frame && sz.width >= 4.0f) ? 4 : 1;
 
   int frame_idx = 0;
   if (frames == 4) {
@@ -99,16 +102,19 @@ static void drawSlicedButton(
   }
 
   float const fw = sz.width / static_cast<float>(frames);
+  float const fh = sz.height;
   D2D1_RECT_F const src = D2D1::RectF(
       fw * static_cast<float>(frame_idx),
       0.0f,
       fw * static_cast<float>(frame_idx + 1),
-      sz.height);
-  D2D1_RECT_F target_rect = toD2DRect(dst);
-  if (frames == 1 && sz.height > static_cast<float>(dst.height)) {
-    target_rect.right = target_rect.left + fw;
-    target_rect.bottom = target_rect.top + sz.height;
-  }
+      fh);
+
+  bool const align_right = (align.find(L"right") != std::wstring_view::npos);
+  float const left = (align_right && static_cast<float>(dst.width) > fw)
+      ? (static_cast<float>(dst.right()) - fw)
+      : static_cast<float>(dst.left());
+  float const top = static_cast<float>(dst.top());
+  D2D1_RECT_F const target_rect = D2D1::RectF(left, top, left + fw, top + fh);
   rt->DrawBitmap(bmp, target_rect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src);
 }
 
@@ -438,7 +444,8 @@ void SkinRenderer::drawSkinWindow(
       if (it != state.button_states.end())
         st = it->second;
       ID2D1Bitmap* bmp = bitmaps.getBitmap(rt, ctrl.image);
-      detail::drawSlicedButton(rt, bmp, ctrl.bounds, st);
+      bool const single_frame = (ctrl.tag == L"title" || ctrl.tag == L"toolbar");
+      detail::drawSlicedButton(rt, bmp, ctrl.bounds, st, ctrl.align, single_frame);
     } else if (ctrl.type == tt::skin::SkinControlType::Slider) {
       float val = 0.5f;
       auto const it = state.slider_values.find(ctrl.tag);
@@ -745,8 +752,50 @@ void SkinRenderer::drawSkinWindow(
           float const travel = std::max(0.0f, track_h - th);
           float const ty = sb_y + arrow_h + (state.use_live_data ? travel * std::clamp(state.playlist_scroll_ratio, 0.0f, 1.0f) : 0.0f);
           int const tf = std::clamp(state.playlist_sb_thumb_frame, 0, 2);
-          D2D1_RECT_F const src_t = D2D1::RectF(tw * static_cast<float>(tf), 0.0f, tw * static_cast<float>(tf + 1), tsz.height);
-          rt->DrawBitmap(sb_thumb, D2D1::RectF(sb_x, ty, sb_x + tw, ty + th), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_t);
+          float const sx0 = tw * static_cast<float>(tf);
+          float const sx1 = sx0 + tw;
+          float const src_h = tsz.height;
+          if (th <= src_h || src_h <= 4.0f) {
+            D2D1_RECT_F const src_t = D2D1::RectF(sx0, 0.0f, sx1, src_h);
+            rt->DrawBitmap(sb_thumb, D2D1::RectF(sb_x, ty, sb_x + tw, ty + th), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_t);
+          } else {
+            float center = 0.0f;
+            if (scrollbar_ctrl->thumb_resize_center > 0) {
+              center = std::clamp(static_cast<float>(scrollbar_ctrl->thumb_resize_center), 1.0f, src_h);
+            } else {
+              float const cap = std::clamp(std::floor(src_h / 6.0f), 2.0f, 6.0f);
+              center = std::max(1.0f, src_h - cap * 2.0f);
+            }
+            float const top_cap = std::floor((src_h - center) * 0.5f);
+            float const bottom_cap = src_h - top_cap - center;
+            float const dst_center = std::max(0.0f, th - top_cap - bottom_cap);
+            if (top_cap > 0.0f) {
+              D2D1_RECT_F const s_top = D2D1::RectF(sx0, 0.0f, sx1, top_cap);
+              D2D1_RECT_F const d_top = D2D1::RectF(sb_x, ty, sb_x + tw, ty + top_cap);
+              rt->DrawBitmap(sb_thumb, d_top, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &s_top);
+            }
+            if (dst_center > 0.0f) {
+              float const cy = ty + top_cap;
+              if (scrollbar_ctrl->thumb_resize_tile) {
+                for (float written = 0.0f; written < dst_center;) {
+                  float const chunk = std::min(center, dst_center - written);
+                  D2D1_RECT_F const s_mid = D2D1::RectF(sx0, top_cap, sx1, top_cap + chunk);
+                  D2D1_RECT_F const d_mid = D2D1::RectF(sb_x, cy + written, sb_x + tw, cy + written + chunk);
+                  rt->DrawBitmap(sb_thumb, d_mid, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &s_mid);
+                  written += chunk;
+                }
+              } else {
+                D2D1_RECT_F const s_mid = D2D1::RectF(sx0, top_cap, sx1, top_cap + center);
+                D2D1_RECT_F const d_mid = D2D1::RectF(sb_x, cy, sb_x + tw, cy + dst_center);
+                rt->DrawBitmap(sb_thumb, d_mid, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &s_mid);
+              }
+            }
+            if (bottom_cap > 0.0f) {
+              D2D1_RECT_F const s_bot = D2D1::RectF(sx0, src_h - bottom_cap, sx1, src_h);
+              D2D1_RECT_F const d_bot = D2D1::RectF(sb_x, ty + th - bottom_cap, sb_x + tw, ty + th);
+              rt->DrawBitmap(sb_thumb, d_bot, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &s_bot);
+            }
+          }
         }
       }
 

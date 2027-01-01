@@ -100,6 +100,8 @@ bool BassEngine::initialize(void* notify_hwnd)
     return true;
 
   owner_hwnd = notify_hwnd;
+  // Follow Windows default output device automatically when using device -1 (e.g. headphone plug/unplug).
+  BASS_SetConfig(BASS_CONFIG_DEV_DEFAULT, TRUE);
   if (!initOutputDevice(OutputMode::Shared, -1, 44100))
   {
     TT_LOG_ERROR(L"Failed to initialize BASS output device: %ls",
@@ -351,12 +353,12 @@ void BassEngine::setThreadPriorityLevel(int level_0_to_5)
 
 void BassEngine::selectDevice(OutputMode mode, int device_id)
 {
-  std::uint64_t const gen = ++generation_counter;
-  active_generation.store(gen, std::memory_order_release);
+  std::uint64_t const dev_gen = ++device_generation_counter;
+  active_device_generation.store(dev_gen, std::memory_order_release);
 
   Command cmd;
   cmd.type = CmdType::SelectDevice;
-  cmd.generation = gen;
+  cmd.generation = dev_gen;
   cmd.mode = mode;
   cmd.device_id = device_id;
   {
@@ -487,6 +489,9 @@ std::vector<AudioDeviceInfo> BassEngine::enumerateDevices(OutputMode mode) const
     for (DWORD dev = 1; BASS_GetDeviceInfo(dev, &info); ++dev)
     {
       if ((info.flags & BASS_DEVICE_ENABLED) == 0)
+        continue;
+      // Skip BASS's virtual "Default" entry added by BASS_CONFIG_DEV_DEFAULT (we already expose id = -1).
+      if (!info.driver && (info.flags & BASS_DEVICE_DEFAULT) != 0)
         continue;
       AudioDeviceInfo item;
       item.id = static_cast<int>(dev);
@@ -1157,21 +1162,32 @@ void BassEngine::processCommand(Command const& cmd)
 
     case CmdType::SelectDevice:
     {
-      if (cmd.generation != active_generation.load(std::memory_order_acquire))
+      if (cmd.generation != active_device_generation.load(std::memory_order_acquire))
         return;
       freeStream();
       freeOutputDevice();
+      int applied_dev = cmd.device_id;
       bool ok = true;
       if (cmd.mode == OutputMode::Shared)
+      {
         ok = initOutputDevice(OutputMode::Shared, cmd.device_id, 44100);
+        if (!ok && cmd.device_id != -1)
+        {
+          TT_LOG_WARN(L"Failed to init shared device %d, falling back to default device", cmd.device_id);
+          applied_dev = -1;
+          ok = initOutputDevice(OutputMode::Shared, -1, 44100);
+        }
+      }
       else
+      {
         ok = initOutputDevice(OutputMode::Shared, -1, 44100); // Decoding handle uses no-sound or default shared
+      }
 
       std::lock_guard<std::mutex> lock(state_mutex);
       if (ok)
       {
         current_mode = cmd.mode;
-        current_device_id = cmd.device_id;
+        current_device_id = applied_dev;
       }
       cached_snapshot.state = AudioState::Idle;
       cached_snapshot.audible_us = 0;
