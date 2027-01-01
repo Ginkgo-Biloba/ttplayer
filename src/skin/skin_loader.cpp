@@ -462,6 +462,11 @@ SkinModel SkinLoader::loadFromArchive(
 
     for (pugi::xml_node const cnode : wnode.children()) {
       std::wstring const ctag = tt::core::utf8ToWide(cnode.name());
+      if (kind == SkinWindowKind::Lyric && ctag == L"mini_border") {
+        model.lyric_colors.mini_border_left_top = detail::parseHexColor(detail::attrWide(cnode, "left_top_color"), 0U);
+        model.lyric_colors.mini_border_right_bottom = detail::parseHexColor(detail::attrWide(cnode, "right_bottom_color"), 0U);
+        continue;
+      }
       SkinControl ctrl;
       ctrl.tag = ctag;
       detail::classifyControl(ctag, ctrl.type, ctrl.command);

@@ -54,61 +54,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
 
   auto root = doc.child("ttplayer_config");
   if (!root)
-  {
-    // Compatible fallback: import shared keys from original TTPlayer 5.x <ttplayer> XML
-    if (auto legacy = doc.child("ttplayer"))
-    {
-      if (auto p = legacy.child("Player"))
-      {
-        mini_mode = p.attribute("MiniMode").as_int(0) != 0;
-        show_playlist = p.attribute("PlayListVisible").as_int(1) != 0;
-        show_equalizer = p.attribute("EqualizerVisible").as_int(0) != 0;
-        always_on_top = p.attribute("TopMost").as_int(0) != 0;
-        mini_always_on_top = p.attribute("TopMost2").as_int(1) != 0;
-        follow_cursor = p.attribute("PlayFollowCursor").as_int(0) != 0;
-        auto_switch_list = p.attribute("AutoSwitchList").as_int(0) != 0;
-        muted = p.attribute("Mute").as_int(0) != 0;
-        volume = std::clamp(p.attribute("Volume").as_float(80.0f) / 100.0f, 0.0f, 1.0f);
-        countdown_time = p.attribute("ShowElapsedTime").as_int(1) == 0;
-        active_playlist_index = std::max(0, p.attribute("ActiveList").as_int(0));
-        play_mode = std::clamp(p.attribute("PlayMode").as_int(3), 0, 4);
-      }
-      if (auto g = legacy.child("General"))
-      {
-        start_minimized = g.attribute("StartupMinimize").as_int(0) != 0;
-        minimize_to_tray = g.attribute("TrayIcon").as_int(0) != 0;
-        show_hotkey_in_tips = g.attribute("ShowHotKeyInTips").as_int(0) != 0;
-        tips_on_open = g.attribute("TipsOnOpen").as_int(0) != 0;
-        menu_tips = g.attribute("MenuTips").as_int(1) != 0;
-        scroll_taskbar_title = g.attribute("ScrollTitle").as_int(1) != 0;
-        int const snap_raw = g.attribute("Snap_Windows").as_int(65546);
-        snap_windows = (snap_raw & 0x10000) != 0;
-        snap_px = std::clamp(snap_raw & 0xFFFF, 0, 50);
-        int const slide_raw = g.attribute("TitleSlideInterval").as_int(65541);
-        title_slide_enabled = (slide_raw & 0x10000) != 0;
-        title_slide_sec = std::clamp(slide_raw & 0xFFFF, 1, 60);
-      }
-      if (auto pl = legacy.child("Playlist"))
-      {
-        enable_drag_drop = pl.attribute("EnableDragDrop").as_int(1) != 0;
-        disable_delete_file = pl.attribute("DisableDelFile").as_int(0) != 0;
-        skip_invalid = pl.attribute("IgnoreBadFiles").as_int(1) != 0;
-        item_tips = pl.attribute("ItemTips").as_int(1) != 0;
-        read_info_mode = std::clamp(pl.attribute("ReadInfoMode").as_int(0), 0, 2);
-        save_tags = pl.attribute("SaveTags").as_int(1) != 0;
-        title_number = pl.attribute("TitleNumber").as_int(1) != 0;
-        tag_format = pl.attribute("TagFormat").as_int(1) != 0;
-        std::wstring const tf = tt::core::utf8ToWide(pl.attribute("TagTitleFormat").as_string());
-        if (!tf.empty())
-          tag_title_format = tf;
-        std::wstring const df = tt::core::utf8ToWide(pl.attribute("DefTitleFormat").as_string());
-        if (!df.empty())
-          default_title_format = df;
-      }
-      return true;
-    }
     return false;
-  }
 
   if (auto ui = root.child("ui"))
   {
@@ -261,6 +207,9 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     show_lyrics = lrc.attribute("show_lyrics").as_bool(true);
     lyric_topmost = lrc.attribute("topmost").as_bool(false);
     detail::loadWindowPos(lrc, "win_pos", lyric_pos);
+    mini_show_lyrics = lrc.attribute("mini_show_lyrics").as_bool(false);
+    mini_lyric_topmost = lrc.attribute("mini_topmost").as_bool(true);
+    detail::loadWindowPos(lrc, "mini_win_pos", mini_lyric_pos);
     lyric_search_dirs = tt::core::utf8ToWide(lrc.attribute("search_dirs").as_string());
     lyric_encoding = std::clamp(lrc.attribute("encoding").as_int(0), 0, 5);
     lyric_auto_load = lrc.attribute("auto_load").as_bool(true);
@@ -497,6 +446,9 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   lrc.append_attribute("show_lyrics") = show_lyrics;
   lrc.append_attribute("topmost") = lyric_topmost;
   detail::saveWindowPos(lrc, "win_pos", lyric_pos);
+  lrc.append_attribute("mini_show_lyrics") = mini_show_lyrics;
+  lrc.append_attribute("mini_topmost") = mini_lyric_topmost;
+  detail::saveWindowPos(lrc, "mini_win_pos", mini_lyric_pos);
   if (!lyric_search_dirs.empty())
     lrc.append_attribute("search_dirs") = tt::core::wideToUtf8(lyric_search_dirs).c_str();
   lrc.append_attribute("encoding") = lyric_encoding;

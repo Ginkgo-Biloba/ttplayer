@@ -138,12 +138,17 @@ public:
     (void)shift;
     (void)view_height;
   }
-  virtual bool onLyricDragBegin(int logical_y)
+  virtual bool onLyricDragBegin(int logical_x, int logical_y)
   {
+    (void)logical_x;
     (void)logical_y;
     return false;
   }
-  virtual void onLyricDragMove(int logical_y) { (void)logical_y; }
+  virtual void onLyricDragMove(int logical_x, int logical_y)
+  {
+    (void)logical_x;
+    (void)logical_y;
+  }
   virtual void onLyricDragEnd() {}
   virtual void onLyricDragCancel() {}
 };
@@ -175,6 +180,7 @@ public:
   void setPosition(int x, int y);
   POINT position() const;
   void setDesignSizeOverride(int w, int h);
+  void setMiniLyricMode(bool enable, int fixed_design_height = 0);
   tt::core::SizeI activeDesignSize() const;
   void setSliderValue(std::wstring const& tag, float val);
   tt::render::WindowRenderState& renderState() { return render_state; }
@@ -258,6 +264,7 @@ private:
   bool tracking_mouse = false;
   bool dragging_window = false;
   bool dragging_lyric = false;
+  int mini_lyric_fixed_h = 0;
   bool dragging_splitter = false;
   bool dragging_scrollbar = false;
   bool pending_track_drag = false;

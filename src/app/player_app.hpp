@@ -81,8 +81,8 @@ private:
   void onPlaylistTrackDragDrop(tt::core::PointI pt, tt::core::RectI const& list_bounds) override;
   void onPlaylistTypeChar(wchar_t ch, int view_height) override;
   void onPlaylistKeyDown(UINT vk, bool ctrl, bool shift, int view_height) override;
-  bool onLyricDragBegin(int logical_y) override;
-  void onLyricDragMove(int logical_y) override;
+  bool onLyricDragBegin(int logical_x, int logical_y) override;
+  void onLyricDragMove(int logical_x, int logical_y) override;
   void onLyricDragEnd() override;
   void onLyricDragCancel() override;
   bool loadSkin(std::filesystem::path const& path);
@@ -230,6 +230,7 @@ private:
   bool fs_saved_eq_vis = false;
   bool fs_saved_lyric_vis = false;
   bool fs_saved_desklrc_vis = false;
+  bool applying_lyric_state = false;
   std::wstring type_ahead_buf;
   ULONGLONG type_ahead_tick = 0;
   PlaylistFindQuery playlist_find_query;

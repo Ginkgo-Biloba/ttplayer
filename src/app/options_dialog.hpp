@@ -26,7 +26,6 @@ struct OptionsDialogParams {
   tt::skin::LyricColors* lyric_colors = nullptr;
   std::function<void(std::wstring const& skin_path)> on_apply_skin;
   std::function<void(tt::audio::ChannelMixOptions const& opts)> on_live_mix_opts;
-  std::function<void(double rate)> on_live_playback_rate;
   std::function<void(PlayerConfig const& cfg)> on_live_desklrc;
   std::function<void(PlayerConfig const& cfg, tt::skin::LyricColors const& lrc_colors)> on_live_winlrc;
   std::function<void(PlayerConfig const& cfg)> on_live_fullscreen;
@@ -38,5 +37,9 @@ struct OptionsDialogParams {
 
 // Shows 11-page TTPlayer Options dialog (1:1 layout); returns true if user clicked 全部保存.
 bool showOptionsDialog(OptionsDialogParams const& params);
+
+// Syncs skin-scoped draft state (skin_path, playlist/visual/lyric colors, fonts)
+// when the active skin changes while the modeless Options dialog is open.
+void notifyOptionsDialogSkinChanged();
 
 } // namespace tt::app

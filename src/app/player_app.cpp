@@ -315,7 +315,11 @@ void saveSkinSidecarXml(
   if (auto s = formatSidecarRect(mini_win.hwnd()); !s.empty()) setAttr(p, "PlayerWnd2", s);
   if (auto s = formatSidecarRect(eq_win.hwnd()); !s.empty()) setAttr(p, "EqualizerWnd", s);
   if (auto s = formatSidecarRect(playlist_win.hwnd()); !s.empty()) setAttr(p, "PlayListWnd", s);
-  if (auto s = formatSidecarRect(lyric_win.hwnd()); !s.empty()) setAttr(p, "LyricWnd", s);
+  if (!lyric_win.renderState().mini_lyric_mode)
+  {
+    if (auto s = formatSidecarRect(lyric_win.hwnd()); !s.empty())
+      setAttr(p, "LyricWnd", s);
+  }
   setIntAttr(p, "EqualizerVisible", config.show_equalizer ? 1 : 0);
   setIntAttr(p, "PlayListVisible", config.show_playlist ? 1 : 0);
   setIntAttr(p, "LyricVisible", config.show_lyrics ? 1 : 0);
@@ -482,7 +486,7 @@ bool loadSkinSidecarXml(
     if (dw > 80 && dh > 80)
       playlist_win.setDesignSizeOverride(dw, dh);
   }
-  if (parseSidecarRect(p.attribute("LyricWnd").as_string(), rc))
+  if (!lyric_win.renderState().mini_lyric_mode && parseSidecarRect(p.attribute("LyricWnd").as_string(), rc))
   {
     lyric_win.setPosition(rc.left, rc.top);
     int const dpi = lyric_win.hwnd() ? tt::win::windowDpi(lyric_win.hwnd()) : 96;
@@ -778,6 +782,7 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
     st.fade_current = config.lyric_fade_current;
     st.karaoke = config.lyric_karaoke;
     st.transparent = config.lyric_transparent;
+    st.horizontal = lyric_win.renderState().mini_lyric_mode;
     st.color_text = current_skin.lyric_colors.text;
     st.color_hilight = current_skin.lyric_colors.hilight;
     st.color_bg = current_skin.lyric_colors.bkgnd;
@@ -1056,7 +1061,10 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
     };
     lrc_cb.on_close_mode = [this]() {
       config.desklrc_mode = false;
-      config.show_lyrics = true;
+      if (config.mini_mode)
+        config.mini_show_lyrics = true;
+      else
+        config.show_lyrics = true;
       applyDesktopLyricsConfig();
       applyWindowLyricsState();
       config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
@@ -1937,6 +1945,9 @@ bool PlayerApp::loadSkin(std::filesystem::path const& path)
     layoutDefaultWindowPositions();
   applyFontSettings();
   playlist_view.invalidateLayoutCache();
+  if (player_win.isVisible() || mini_win.isVisible())
+    applyWindowLyricsState();
+  notifyOptionsDialogSkinChanged();
   return true;
 }
 
@@ -1955,6 +1966,9 @@ bool PlayerApp::loadDefaultSkin()
     layoutDefaultWindowPositions();
   applyFontSettings();
   playlist_view.invalidateLayoutCache();
+  if (player_win.isVisible() || mini_win.isVisible())
+    applyWindowLyricsState();
+  notifyOptionsDialogSkinChanged();
   return true;
 }
 
@@ -2031,11 +2045,14 @@ void PlayerApp::syncConfigFromWindows()
     POINT p = eq_win.position();
     config.eq_pos = {true, p.x, p.y};
   }
-  if (lyric_win.hwnd())
+  if (lyric_win.hwnd() && lyric_win.isVisible())
   {
     POINT p = lyric_win.position();
     tt::core::SizeI const dsz = lyric_win.activeDesignSize();
-    config.lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
+    if (lyric_win.renderState().mini_lyric_mode)
+      config.mini_lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
+    else
+      config.lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
   }
   if (desktop_lyrics_win.controlHwnd())
   {
@@ -2635,24 +2652,21 @@ void PlayerApp::handleControlCommand(
       break;
 
     case tt::core::CommandId::ToggleLyrics:
-      if (config.desklrc_mode)
-      {
-        config.desklrc_mode = false;
-        config.show_lyrics = true;
-        applyDesktopLyricsConfig();
-        applyWindowLyricsState();
-      }
+      if (config.mini_mode)
+        config.mini_show_lyrics = !config.mini_show_lyrics;
       else
-      {
         config.show_lyrics = !config.show_lyrics;
-        applyWindowLyricsState();
-      }
+      applyDesktopLyricsConfig();
+      applyWindowLyricsState();
       break;
 
     case tt::core::CommandId::ToggleAlwaysOnTop:
       if (sender == &lyric_win)
       {
-        config.lyric_topmost = !config.lyric_topmost;
+        if (config.mini_mode)
+          config.mini_lyric_topmost = !config.mini_lyric_topmost;
+        else
+          config.lyric_topmost = !config.lyric_topmost;
         applyTopmostForCurrentMode();
         config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
       }
@@ -2668,7 +2682,9 @@ void PlayerApp::handleControlCommand(
 
     case tt::core::CommandId::ToggleDesktopLyrics:
       config.desklrc_mode = !config.desklrc_mode;
-      if (!config.desklrc_mode)
+      if (config.mini_mode)
+        config.mini_show_lyrics = true;
+      else
         config.show_lyrics = true;
       applyDesktopLyricsConfig();
       applyWindowLyricsState();
@@ -2681,6 +2697,7 @@ void PlayerApp::handleControlCommand(
       mini_win.setVisible(config.mini_mode);
       playlist_win.setVisible(!config.mini_mode && config.show_playlist);
       eq_win.setVisible(!config.mini_mode && config.show_equalizer);
+      applyDesktopLyricsConfig();
       applyWindowLyricsState();
       applyTopmostForCurrentMode();
       break;
@@ -3551,7 +3568,8 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
 
     // 查看子菜单
     HMENU view_menu = CreatePopupMenu();
-    addItem(view_menu, detail::CmdToggleLyricsPlaceholder, L"歌词秀(&L)\tF2", TT_IDR_SVG_LYRICS, !config.desklrc_mode && config.show_lyrics);
+    bool const cur_show_lrc = config.mini_mode ? config.mini_show_lyrics : config.show_lyrics;
+    addItem(view_menu, detail::CmdToggleLyricsPlaceholder, L"歌词秀(&L)\tF2", TT_IDR_SVG_LYRICS, cur_show_lrc);
     addItem(view_menu, detail::CmdToggleEqualizer, L"均衡器(&E)\tF3", TT_IDR_SVG_EQUALIZER, config.show_equalizer);
     addItem(view_menu, detail::CmdTogglePlaylist, L"播放列表(&P)\tF4", TT_IDR_SVG_PLAYLIST, config.show_playlist);
     AppendMenuW(view_menu, MF_SEPARATOR, 0, nullptr);
@@ -3733,18 +3751,7 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
       playlist_win.setVisible(!config.mini_mode && config.show_playlist);
       break;
     case detail::CmdToggleLyricsPlaceholder:
-      if (config.desklrc_mode)
-      {
-        config.desklrc_mode = false;
-        config.show_lyrics = true;
-        applyDesktopLyricsConfig();
-        applyWindowLyricsState();
-      }
-      else
-      {
-        config.show_lyrics = !config.show_lyrics;
-        applyWindowLyricsState();
-      }
+      handleControlCommand(tt::core::CommandId::ToggleLyrics, L"lyric", 1.0f, false, sender);
       break;
     case detail::CmdToggleEqualizer:
       config.show_equalizer = !config.show_equalizer;
@@ -3764,12 +3771,7 @@ void PlayerApp::showContextMenu(POINT screen_pt, SkinHost* sender, HWND owner_ov
       applyTopmostForCurrentMode();
       break;
     case detail::CmdToggleDeskLrcMode:
-      config.desklrc_mode = !config.desklrc_mode;
-      if (!config.desklrc_mode)
-        config.show_lyrics = true;
-      applyDesktopLyricsConfig();
-      applyWindowLyricsState();
-      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+      handleControlCommand(tt::core::CommandId::ToggleDesktopLyrics, L"desklrc", 1.0f, false, sender);
       break;
     case detail::CmdLockDeskLrc:
       if (config.desklrc_mode)
@@ -4395,14 +4397,15 @@ void PlayerApp::onPlaylistKeyDown(UINT vk, bool ctrl, bool shift, int view_heigh
 void PlayerApp::applyTopmostForCurrentMode()
 {
   bool const top = config.mini_mode ? config.mini_always_on_top : config.always_on_top;
+  bool const lrc_top = config.mini_mode ? config.mini_lyric_topmost : config.lyric_topmost;
   for (SkinHost* h : all_windows)
   {
     if (h == &lyric_win)
-      h->setTopmost(top || config.lyric_topmost);
+      h->setTopmost(top || lrc_top);
     else
       h->setTopmost(top);
   }
-  lyric_win.setButtonToggled(L"ontop", config.lyric_topmost);
+  lyric_win.setButtonToggled(L"ontop", lrc_top);
   lyric_win.setButtonToggled(L"desklrc", config.desklrc_mode);
 }
 
@@ -4801,15 +4804,116 @@ void PlayerApp::applyDesktopLyricsConfig()
   st.lyric_advance_us = current_lyric_advance_us;
   st.dark_menu = tt::win::resolveDarkMode(config.ui_theme);
   desktop_lyrics_win.applyStyle(st);
-  bool const should_show = config.desklrc_mode && (!config.lyric_auto_visible || !current_lyrics.empty());
+  bool const active_show = config.mini_mode ? config.mini_show_lyrics : config.show_lyrics;
+  bool const should_show = config.desklrc_mode && active_show && (!config.lyric_auto_visible || !current_lyrics.empty());
   desktop_lyrics_win.setVisible(should_show);
 }
 
 void PlayerApp::applyWindowLyricsState()
 {
+  applying_lyric_state = true;
+  struct Guard {
+    bool& flag;
+    ~Guard() { flag = false; }
+  } guard{applying_lyric_state};
+
   bool const has_lrc_win = (current_skin.findWindow(tt::skin::SkinWindowKind::Lyric) != nullptr);
   bool const auto_ok = (!config.lyric_auto_visible || !current_lyrics.empty());
-  bool const should_show = has_lrc_win && !config.mini_mode && !config.desklrc_mode && config.show_lyrics && auto_ok;
+  bool const want_mini_lrc = config.mini_mode;
+  bool const was_mini_lrc = lyric_win.renderState().mini_lyric_mode;
+
+  if (want_mini_lrc)
+  {
+    int const mini_h = std::max(16, mini_win.designSize().height);
+    bool const should_show = has_lrc_win && !config.desklrc_mode && config.mini_show_lyrics && auto_ok;
+
+    if (!was_mini_lrc)
+    {
+      if (lyric_win.hwnd() && lyric_win.isVisible())
+      {
+        POINT const p = lyric_win.position();
+        tt::core::SizeI const dsz = lyric_win.activeDesignSize();
+        config.lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
+      }
+      lyric_win.setMiniLyricMode(true, mini_h);
+    }
+    else
+    {
+      lyric_win.setMiniLyricMode(true, mini_h);
+    }
+
+    if (should_show)
+    {
+      if (config.mini_lyric_pos.valid && config.mini_lyric_pos.width >= 50)
+      {
+        lyric_win.setDesignSizeOverride(config.mini_lyric_pos.width, mini_h);
+        lyric_win.setPosition(config.mini_lyric_pos.x, config.mini_lyric_pos.y);
+      }
+      else
+      {
+        int const default_w = 300;
+        lyric_win.setDesignSizeOverride(default_w, mini_h);
+        RECT mr{};
+        if (mini_win.hwnd() && GetWindowRect(mini_win.hwnd(), &mr))
+        {
+          RECT lr{};
+          GetWindowRect(lyric_win.hwnd(), &lr);
+          int const lrc_px_w = std::max(50, static_cast<int>(lr.right - lr.left));
+          int nx = mr.right;
+          int ny = mr.top;
+          HMONITOR mon = MonitorFromWindow(mini_win.hwnd(), MONITOR_DEFAULTTONEAREST);
+          MONITORINFO mi{};
+          mi.cbSize = sizeof(mi);
+          if (GetMonitorInfoW(mon, &mi) && nx + lrc_px_w > mi.rcWork.right)
+          {
+            if (mr.left - lrc_px_w >= mi.rcWork.left)
+              nx = mr.left - lrc_px_w;
+            else
+              nx = std::max<int>(mi.rcWork.left, mi.rcWork.right - lrc_px_w);
+          }
+          lyric_win.setPosition(nx, ny);
+        }
+      }
+    }
+
+    lyric_win.renderState().hide_skin_chrome = (config.lyric_transparent && config.lyric_trans_skin);
+    lyric_win.renderState().clear_lyric_bg = config.lyric_transparent;
+    lyric_win.setVisible(should_show);
+    if (should_show)
+      lyric_win.redraw();
+    mini_win.setButtonToggled(L"lyric", config.mini_show_lyrics && auto_ok);
+    player_win.setButtonToggled(L"lyric", config.show_lyrics && auto_ok);
+    return;
+  }
+
+  if (was_mini_lrc)
+  {
+    if (lyric_win.hwnd() && lyric_win.isVisible())
+    {
+      POINT const p = lyric_win.position();
+      tt::core::SizeI const dsz = lyric_win.activeDesignSize();
+      config.mini_lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
+    }
+    WindowPosConfig const saved_normal_pos = config.lyric_pos;
+    lyric_win.setMiniLyricMode(false, 0);
+    tt::core::SizeI const def_sz = lyric_win.designSize();
+    if (saved_normal_pos.valid)
+    {
+      int const w = saved_normal_pos.width > 0 ? saved_normal_pos.width : def_sz.width;
+      int const h = saved_normal_pos.height > 0 ? saved_normal_pos.height : def_sz.height;
+      lyric_win.setDesignSizeOverride(w, h);
+      lyric_win.setPosition(saved_normal_pos.x, saved_normal_pos.y);
+    }
+    else
+    {
+      lyric_win.setDesignSizeOverride(def_sz.width, def_sz.height);
+      RECT pr{};
+      if (player_win.hwnd() && GetWindowRect(player_win.hwnd(), &pr))
+        lyric_win.setPosition(pr.right, pr.top);
+    }
+  }
+
+  bool const should_show = has_lrc_win && !config.desklrc_mode && config.show_lyrics && auto_ok;
   lyric_win.renderState().hide_skin_chrome = (config.lyric_transparent && config.lyric_trans_skin);
   lyric_win.renderState().clear_lyric_bg = config.lyric_transparent;
   lyric_win.setVisible(should_show);
@@ -4884,7 +4988,8 @@ void PlayerApp::applyWindowLyricsState()
 
   if (should_show)
     lyric_win.redraw();
-  player_win.setButtonToggled(L"lyric", config.desklrc_mode || should_show);
+  player_win.setButtonToggled(L"lyric", config.show_lyrics && auto_ok);
+  mini_win.setButtonToggled(L"lyric", config.mini_show_lyrics && auto_ok);
   lyric_win.setButtonToggled(L"ontop", config.lyric_topmost);
   lyric_win.setButtonToggled(L"desklrc", config.desklrc_mode);
   syncLyricEditorBounds();
@@ -4893,7 +4998,18 @@ void PlayerApp::applyWindowLyricsState()
 void PlayerApp::onSkinWindowMovedOrSized(SkinHost* sender)
 {
   if (sender == &lyric_win)
+  {
+    if (!applying_lyric_state && lyric_win.hwnd() && lyric_win.isVisible())
+    {
+      POINT const p = lyric_win.position();
+      tt::core::SizeI const dsz = lyric_win.activeDesignSize();
+      if (lyric_win.renderState().mini_lyric_mode)
+        config.mini_lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
+      else
+        config.lyric_pos = {true, p.x, p.y, dsz.width, dsz.height};
+    }
     syncLyricEditorBounds();
+  }
 }
 
 void PlayerApp::onSystemThemeChanged()
@@ -5072,17 +5188,17 @@ void PlayerApp::reloadCurrentLyrics()
   renderFullscreen();
 }
 
-bool PlayerApp::onLyricDragBegin(int logical_y)
+bool PlayerApp::onLyricDragBegin(int logical_x, int logical_y)
 {
   if (!config.lyric_drag_seek || current_lyrics.empty())
     return false;
-  lyric_view.beginDrag(logical_y);
+  lyric_view.beginDrag(logical_x, logical_y);
   return lyric_view.isDragging();
 }
 
-void PlayerApp::onLyricDragMove(int logical_y)
+void PlayerApp::onLyricDragMove(int logical_x, int logical_y)
 {
-  lyric_view.updateDrag(logical_y);
+  lyric_view.updateDrag(logical_x, logical_y);
 }
 
 void PlayerApp::onLyricDragEnd()
@@ -5223,12 +5339,7 @@ void PlayerApp::showLyricContextMenu(POINT screen_pt)
       config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
       break;
     case kLrcDeskMode:
-      config.desklrc_mode = !config.desklrc_mode;
-      if (!config.desklrc_mode)
-        config.show_lyrics = true;
-      applyDesktopLyricsConfig();
-      applyWindowLyricsState();
-      config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
+      handleControlCommand(tt::core::CommandId::ToggleDesktopLyrics, L"desklrc", 1.0f, false, &lyric_win);
       break;
     case kLrcFsLyrics:
       enterFullscreen(tt::visual::FullscreenMode::LyricsOnly);
@@ -5251,8 +5362,6 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
 {
   auto const shared_devs = audio.enumerateDevices(tt::audio::OutputMode::Shared);
   auto const wasapi_devs = audio.enumerateDevices(tt::audio::OutputMode::WasapiExclusive);
-  auto prev_mode = config.output_mode;
-  std::wstring prev_uid = config.output_device_uid;
   int prev_buf = config.buffer_ms;
   auto prev_mix = config.mix_opts;
   int prev_fs_display_mode = config.fs_display_mode;
@@ -5274,16 +5383,14 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     else
       loadSkin(std::filesystem::path(sp));
   };
-  auto applySavedConfig = [this, prev_mode = std::ref(prev_mode), prev_uid = std::ref(prev_uid), prev_buf = std::ref(prev_buf), prev_mix = std::ref(prev_mix), prev_fs_display_mode = std::ref(prev_fs_display_mode)]() mutable {
+  auto applySavedConfig = [this, prev_buf = std::ref(prev_buf), prev_mix = std::ref(prev_mix), prev_fs_display_mode = std::ref(prev_fs_display_mode)]() mutable {
     applyTopmostForCurrentMode();
     tt::win::applyAppTheme(config.ui_theme);
     for (SkinHost* h : all_windows)
       h->setCustomScalePercent(config.ui_scale_percent);
     int const resolved_dev = resolveConfiguredDeviceId();
     bool const dev_changed =
-        (config.output_mode != prev_mode.get() ||
-         config.output_device_uid != prev_uid.get() ||
-         config.output_mode != audio.outputMode() ||
+        (config.output_mode != audio.outputMode() ||
          resolved_dev != audio.currentDeviceId());
     bool const stream_cfg_changed =
         (config.buffer_ms != prev_buf.get() ||
@@ -5298,8 +5405,6 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     audio.setPlaybackRate(config.playback_speed);
     if (dev_changed || stream_cfg_changed)
     {
-      prev_mode.get() = config.output_mode;
-      prev_uid.get() = config.output_device_uid;
       prev_buf.get() = config.buffer_ms;
       prev_mix.get() = config.mix_opts;
       reopenAudioOutputAndResume(dev_changed);
@@ -5346,9 +5451,6 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
   };
   params.on_live_mix_opts = [this](tt::audio::ChannelMixOptions const& opts) {
     audio.setChannelMixOptions(opts);
-  };
-  params.on_live_playback_rate = [this](double rate) {
-    audio.setPlaybackRate(rate);
   };
   params.on_live_desklrc = [this](PlayerConfig const& live) {
     DesktopLyricsStyle st;

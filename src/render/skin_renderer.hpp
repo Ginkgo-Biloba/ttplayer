@@ -72,6 +72,7 @@ struct WindowRenderState {
       custom_playlist_draw;
   bool hide_skin_chrome = false;
   bool clear_lyric_bg = false;
+  bool mini_lyric_mode = false;
   std::function<void(
       ID2D1RenderTarget* rt,
       IDWriteFactory3* dwrite,

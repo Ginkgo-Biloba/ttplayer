@@ -49,8 +49,6 @@ constexpr UINT_PTR kIdComboResample = 311;
 constexpr UINT_PTR kIdComboDevice = 312;
 constexpr UINT_PTR kIdChkNormMatrix = 313;
 constexpr UINT_PTR kIdComboResampleQ = 314;
-constexpr UINT_PTR kIdComboSpeed = 315;
-constexpr UINT_PTR kIdEditSpeed = 316;
 constexpr UINT_PTR kIdChkTagFormat = 317;
 constexpr UINT_PTR kIdVisSubTab = 318;
 constexpr UINT_PTR kIdFsVisualCombo = 320;
@@ -69,11 +67,6 @@ constexpr std::array<IntOption, 3> kReadInfoOptions = {{
     {2, L"播放"},
 }};
 
-struct FloatOption {
-  float value;
-  wchar_t const* label;
-};
-
 constexpr std::array<IntOption, 3> kThemeOptions = {{
     {0, L"自动"},
     {1, L"浅色"},
@@ -90,15 +83,6 @@ constexpr std::array<IntOption, 9> kUiScaleOptions = {{
     {250, L"250%"},
     {300, L"300%"},
     {400, L"400%"},
-}};
-
-constexpr std::array<FloatOption, 6> kSpeedPresets = {{
-    {0.5f, L"0.5"},
-    {0.8f, L"0.8"},
-    {1.0f, L"1.0"},
-    {1.2f, L"1.2"},
-    {1.5f, L"1.5"},
-    {2.0f, L"2.0"},
 }};
 
 constexpr std::array kVisBarOptions = {128, 256, 512};
@@ -223,6 +207,7 @@ struct NumSpinBinding {
   double max_val = 100.0;
   double step = 1.0;
   bool is_float = false;
+  int float_decimals = 1;
 };
 
 struct OptDialogState {
@@ -231,6 +216,10 @@ struct OptDialogState {
   tt::skin::PlaylistColors draft_pl_colors;
   tt::skin::VisualColors draft_vis_colors;
   tt::skin::LyricColors draft_lrc_colors;
+  PlayerConfig base_config;
+  tt::skin::PlaylistColors base_pl_colors;
+  tt::skin::VisualColors base_vis_colors;
+  tt::skin::LyricColors base_lrc_colors;
   HWND dlg = nullptr;
   HWND cat_list = nullptr;
   HWND page_header = nullptr;
@@ -266,12 +255,11 @@ struct OptDialogState {
   HWND chk_stop_on_error = nullptr;
   HWND ed_track_interval = nullptr;
   HWND combo_priority = nullptr;
-  HWND combo_speed = nullptr;
   HWND ed_speed = nullptr;
   HWND chk_rg_enable = nullptr;
   HWND combo_rg_mode = nullptr;
   HWND ed_rg_preamp = nullptr;
-  bool updating_speed_ui = false;
+  bool syncing_skin_ui = false;
 
   // Page 3: 快捷键
   HWND lv_hotkeys = nullptr;
@@ -740,15 +728,11 @@ void collectDraftFromControls(OptDialogState& st)
     st.draft.thread_priority = std::clamp(static_cast<int>(SendMessageW(st.combo_priority, CB_GETCURSEL, 0, 0)), 0, 5);
   if (st.ed_dev_buf)
     st.draft.buffer_ms = std::clamp(_wtoi(getOptEditStr(st.ed_dev_buf).c_str()), 100, 5000);
+  if (st.ed_speed)
   {
-    size_t const ssel = st.combo_speed ? static_cast<size_t>(SendMessageW(st.combo_speed, CB_GETCURSEL, 0, 0)) : kSpeedPresets.size();
-    if (ssel < kSpeedPresets.size())
-      st.draft.playback_speed = kSpeedPresets[ssel].value;
-    else
-    {
-      float const spd = static_cast<float>(_wtof(getOptEditStr(st.ed_speed).c_str()));
-      st.draft.playback_speed = std::clamp(spd > 0.0f ? spd : 1.0f, 0.25f, 4.0f);
-    }
+    float const spd = static_cast<float>(_wtof(getOptEditStr(st.ed_speed).c_str()));
+    st.draft.playback_speed = std::clamp(spd > 0.0f ? spd : 1.0f, 0.25f, 4.0f);
+    SetWindowTextW(st.ed_speed, tt::core::formatString(L"%.2f", st.draft.playback_speed).c_str());
   }
   if (!isChk(st.chk_rg_enable))
     st.draft.replay_gain_mode = 0;
@@ -959,6 +943,224 @@ void collectDraftFromControls(OptDialogState& st)
     else if (cb.id == kIdVisColorBtm) st.draft_vis_colors.spectrum_btm = cb.color;
     else if (cb.id == kIdVisColorWave) st.draft_vis_colors.blur_scope = cb.color;
     else if (cb.id == kIdVisColorText) st.draft_vis_colors.text = cb.color;
+  }
+}
+
+bool hotkeysEqual(std::vector<HotKeyBinding> const& a, std::vector<HotKeyBinding> const& b)
+{
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+  {
+    if (a[i].command != b[i].command || a[i].local != b[i].local || a[i].global != b[i].global)
+      return false;
+  }
+  return true;
+}
+
+bool deskLrcProfilesEqual(std::array<DeskLrcProfile, 3> const& a, std::array<DeskLrcProfile, 3> const& b)
+{
+  for (size_t i = 0; i < a.size(); ++i)
+  {
+    if (a[i].text != b[i].text || a[i].hilight != b[i].hilight || a[i].outline != b[i].outline)
+      return false;
+  }
+  return true;
+}
+
+void commitChangedDraft(OptDialogState& st)
+{
+  auto syncField = [](auto& dst, auto const& draft_val, auto& base_val) {
+    if (draft_val != base_val)
+    {
+      dst = draft_val;
+      base_val = draft_val;
+    }
+  };
+
+  if (st.params.config)
+  {
+    PlayerConfig& dst = *st.params.config;
+    PlayerConfig const& dr = st.draft;
+    PlayerConfig& bs = st.base_config;
+
+    // Page 1: 常规
+    syncField(dst.font_family, dr.font_family, bs.font_family);
+    syncField(dst.start_minimized, dr.start_minimized, bs.start_minimized);
+    syncField(dst.minimize_to_tray, dr.minimize_to_tray, bs.minimize_to_tray);
+    syncField(dst.close_to_tray, dr.close_to_tray, bs.close_to_tray);
+    syncField(dst.tips_on_open, dr.tips_on_open, bs.tips_on_open);
+    syncField(dst.show_hotkey_in_tips, dr.show_hotkey_in_tips, bs.show_hotkey_in_tips);
+    syncField(dst.menu_tips, dr.menu_tips, bs.menu_tips);
+    syncField(dst.ui_theme, dr.ui_theme, bs.ui_theme);
+    syncField(dst.ui_scale_percent, dr.ui_scale_percent, bs.ui_scale_percent);
+    syncField(dst.snap_windows, dr.snap_windows, bs.snap_windows);
+    syncField(dst.snap_px, dr.snap_px, bs.snap_px);
+    syncField(dst.scroll_taskbar_title, dr.scroll_taskbar_title, bs.scroll_taskbar_title);
+    syncField(dst.title_slide_enabled, dr.title_slide_enabled, bs.title_slide_enabled);
+    syncField(dst.title_slide_sec, dr.title_slide_sec, bs.title_slide_sec);
+    syncField(dst.cmdline_clear_playlist, dr.cmdline_clear_playlist, bs.cmdline_clear_playlist);
+    syncField(dst.cmdline_target_list, dr.cmdline_target_list, bs.cmdline_target_list);
+
+    // Page 2: 播放
+    syncField(dst.auto_play_on_start, dr.auto_play_on_start, bs.auto_play_on_start);
+    syncField(dst.resume_playback, dr.resume_playback, bs.resume_playback);
+    syncField(dst.stop_on_error, dr.stop_on_error, bs.stop_on_error);
+    syncField(dst.track_interval_sec, dr.track_interval_sec, bs.track_interval_sec);
+    syncField(dst.thread_priority, dr.thread_priority, bs.thread_priority);
+    syncField(dst.buffer_ms, dr.buffer_ms, bs.buffer_ms);
+    syncField(dst.playback_speed, dr.playback_speed, bs.playback_speed);
+    syncField(dst.replay_gain_mode, dr.replay_gain_mode, bs.replay_gain_mode);
+    syncField(dst.replay_gain_preamp_db, dr.replay_gain_preamp_db, bs.replay_gain_preamp_db);
+
+    // Page 3: 快捷键
+    syncField(dst.global_hotkeys_enabled, dr.global_hotkeys_enabled, bs.global_hotkeys_enabled);
+    if (!hotkeysEqual(dr.hotkeys, bs.hotkeys))
+    {
+      dst.hotkeys = dr.hotkeys;
+      bs.hotkeys = dr.hotkeys;
+    }
+
+    // Page 4: 视觉效果
+    syncField(dst.visual_mode, dr.visual_mode, bs.visual_mode);
+    syncField(dst.visual_fps, dr.visual_fps, bs.visual_fps);
+    syncField(dst.dream_logical_preset, dr.dream_logical_preset, bs.dream_logical_preset);
+    syncField(dst.spectrum_bars, dr.spectrum_bars, bs.spectrum_bars);
+    syncField(dst.spectrum_peak_hold, dr.spectrum_peak_hold, bs.spectrum_peak_hold);
+    syncField(dst.scope_samples, dr.scope_samples, bs.scope_samples);
+    syncField(dst.scope_line_width, dr.scope_line_width, bs.scope_line_width);
+
+    // Page 5: 播放列表
+    syncField(dst.enable_drag_drop, dr.enable_drag_drop, bs.enable_drag_drop);
+    syncField(dst.disable_delete_file, dr.disable_delete_file, bs.disable_delete_file);
+    syncField(dst.skip_invalid, dr.skip_invalid, bs.skip_invalid);
+    syncField(dst.item_tips, dr.item_tips, bs.item_tips);
+    syncField(dst.read_info_mode, dr.read_info_mode, bs.read_info_mode);
+    syncField(dst.save_tags, dr.save_tags, bs.save_tags);
+    syncField(dst.title_number, dr.title_number, bs.title_number);
+    syncField(dst.tag_format, dr.tag_format, bs.tag_format);
+    syncField(dst.tag_title_format, dr.tag_title_format, bs.tag_title_format);
+    syncField(dst.default_title_format, dr.default_title_format, bs.default_title_format);
+    syncField(dst.playlist_font_family, dr.playlist_font_family, bs.playlist_font_family);
+    syncField(dst.playlist_font_size, dr.playlist_font_size, bs.playlist_font_size);
+
+    // Page 6: 歌词秀
+    syncField(dst.lyric_align, dr.lyric_align, bs.lyric_align);
+    syncField(dst.lyric_fade_mode, dr.lyric_fade_mode, bs.lyric_fade_mode);
+    syncField(dst.lyric_line_space, dr.lyric_line_space, bs.lyric_line_space);
+    syncField(dst.lyric_fade_current, dr.lyric_fade_current, bs.lyric_fade_current);
+    syncField(dst.lyric_karaoke, dr.lyric_karaoke, bs.lyric_karaoke);
+    syncField(dst.lyric_transparent, dr.lyric_transparent, bs.lyric_transparent);
+    syncField(dst.lyric_trans_skin, dr.lyric_trans_skin, bs.lyric_trans_skin);
+    syncField(dst.lyric_auto_width, dr.lyric_auto_width, bs.lyric_auto_width);
+    syncField(dst.lyric_drag_seek, dr.lyric_drag_seek, bs.lyric_drag_seek);
+    syncField(dst.lyric_save_compress, dr.lyric_save_compress, bs.lyric_save_compress);
+    syncField(dst.lyric_save_modified, dr.lyric_save_modified, bs.lyric_save_modified);
+    syncField(dst.lyric_font_family, dr.lyric_font_family, bs.lyric_font_family);
+    syncField(dst.lyric_font_size, dr.lyric_font_size, bs.lyric_font_size);
+    syncField(dst.lyric_font_weight, dr.lyric_font_weight, bs.lyric_font_weight);
+    syncField(dst.lyric_font_italic, dr.lyric_font_italic, bs.lyric_font_italic);
+    syncField(dst.lyric_auto_load, dr.lyric_auto_load, bs.lyric_auto_load);
+    syncField(dst.lyric_trim_spaces, dr.lyric_trim_spaces, bs.lyric_trim_spaces);
+    syncField(dst.lyric_auto_visible, dr.lyric_auto_visible, bs.lyric_auto_visible);
+
+    syncField(dst.desklrc_two_lines, dr.desklrc_two_lines, bs.desklrc_two_lines);
+    syncField(dst.desklrc_align, dr.desklrc_align, bs.desklrc_align);
+    syncField(dst.desklrc_font_family, dr.desklrc_font_family, bs.desklrc_font_family);
+    syncField(dst.desklrc_font_size, dr.desklrc_font_size, bs.desklrc_font_size);
+    syncField(dst.desklrc_font_weight, dr.desklrc_font_weight, bs.desklrc_font_weight);
+    syncField(dst.desklrc_font_italic, dr.desklrc_font_italic, bs.desklrc_font_italic);
+    syncField(dst.desklrc_color_text, dr.desklrc_color_text, bs.desklrc_color_text);
+    syncField(dst.desklrc_color_hilight, dr.desklrc_color_hilight, bs.desklrc_color_hilight);
+    syncField(dst.desklrc_color_outline, dr.desklrc_color_outline, bs.desklrc_color_outline);
+    syncField(dst.desklrc_color_bg, dr.desklrc_color_bg, bs.desklrc_color_bg);
+    syncField(dst.desklrc_karaoke, dr.desklrc_karaoke, bs.desklrc_karaoke);
+    syncField(dst.desklrc_auto_width, dr.desklrc_auto_width, bs.desklrc_auto_width);
+    syncField(dst.desklrc_unlock_on_close, dr.desklrc_unlock_on_close, bs.desklrc_unlock_on_close);
+    syncField(dst.desklrc_outline, dr.desklrc_outline, bs.desklrc_outline);
+    syncField(dst.desklrc_shadow, dr.desklrc_shadow, bs.desklrc_shadow);
+    syncField(dst.desklrc_show_bg, dr.desklrc_show_bg, bs.desklrc_show_bg);
+    syncField(dst.desklrc_text_alpha, dr.desklrc_text_alpha, bs.desklrc_text_alpha);
+    syncField(dst.desklrc_bg_alpha, dr.desklrc_bg_alpha, bs.desklrc_bg_alpha);
+    if (!deskLrcProfilesEqual(dr.desklrc_profiles, bs.desklrc_profiles))
+    {
+      dst.desklrc_profiles = dr.desklrc_profiles;
+      bs.desklrc_profiles = dr.desklrc_profiles;
+    }
+
+    // Page 7: 歌词搜索
+    syncField(dst.lyric_search_dirs, dr.lyric_search_dirs, bs.lyric_search_dirs);
+    syncField(dst.lyric_search_auto, dr.lyric_search_auto, bs.lyric_search_auto);
+    syncField(dst.lyric_search_save_to_song_dir, dr.lyric_search_save_to_song_dir, bs.lyric_search_save_to_song_dir);
+
+    // Page 8: 音频设备
+    syncField(dst.output_mode, dr.output_mode, bs.output_mode);
+    syncField(dst.output_device_uid, dr.output_device_uid, bs.output_device_uid);
+    syncField(dst.mix_opts.channels, dr.mix_opts.channels, bs.mix_opts.channels);
+    syncField(dst.mix_opts.normalize_matrix, dr.mix_opts.normalize_matrix, bs.mix_opts.normalize_matrix);
+    syncField(dst.mix_opts.resample_rate, dr.mix_opts.resample_rate, bs.mix_opts.resample_rate);
+    syncField(dst.mix_opts.resample_quality, dr.mix_opts.resample_quality, bs.mix_opts.resample_quality);
+
+    // Page 9: 更换皮肤
+    syncField(dst.skin_path, dr.skin_path, bs.skin_path);
+
+    // Page 10: 全屏显示
+    syncField(dst.fs_unified, dr.fs_unified, bs.fs_unified);
+    syncField(dst.fs_edit_visual_type, dr.fs_edit_visual_type, bs.fs_edit_visual_type);
+    syncField(dst.fs_pos_relation, dr.fs_pos_relation, bs.fs_pos_relation);
+    syncField(dst.fs_lyric_percent, dr.fs_lyric_percent, bs.fs_lyric_percent);
+    syncField(dst.fs_lyric_scroll_mode, dr.fs_lyric_scroll_mode, bs.fs_lyric_scroll_mode);
+    syncField(dst.fs_lyric_font_size, dr.fs_lyric_font_size, bs.fs_lyric_font_size);
+    syncField(dst.fs_lyric_align, dr.fs_lyric_align, bs.fs_lyric_align);
+    syncField(dst.fs_lyric_fade_mode, dr.fs_lyric_fade_mode, bs.fs_lyric_fade_mode);
+    syncField(dst.fs_lyric_line_space, dr.fs_lyric_line_space, bs.fs_lyric_line_space);
+    syncField(dst.fs_lyric_fade_current, dr.fs_lyric_fade_current, bs.fs_lyric_fade_current);
+    syncField(dst.fs_lyric_karaoke, dr.fs_lyric_karaoke, bs.fs_lyric_karaoke);
+    syncField(dst.fs_lyric_transparent, dr.fs_lyric_transparent, bs.fs_lyric_transparent);
+    syncField(dst.fs_lyric_auto_font, dr.fs_lyric_auto_font, bs.fs_lyric_auto_font);
+    syncField(dst.fs_lyric_color_text, dr.fs_lyric_color_text, bs.fs_lyric_color_text);
+    syncField(dst.fs_lyric_color_hilight, dr.fs_lyric_color_hilight, bs.fs_lyric_color_hilight);
+    syncField(dst.fs_lyric_color_bg, dr.fs_lyric_color_bg, bs.fs_lyric_color_bg);
+    syncField(dst.fs_lyric_font_family, dr.fs_lyric_font_family, bs.fs_lyric_font_family);
+    syncField(dst.fs_render_scale_percent, dr.fs_render_scale_percent, bs.fs_render_scale_percent);
+    syncField(dst.fs_display_mode, dr.fs_display_mode, bs.fs_display_mode);
+  }
+
+  if (st.params.playlist_colors)
+  {
+    auto& dst = *st.params.playlist_colors;
+    auto const& dr = st.draft_pl_colors;
+    auto& bs = st.base_pl_colors;
+    syncField(dst.text, dr.text, bs.text);
+    syncField(dst.hilight, dr.hilight, bs.hilight);
+    syncField(dst.duration, dr.duration, bs.duration);
+    syncField(dst.select_bg, dr.select_bg, bs.select_bg);
+    syncField(dst.bkgnd, dr.bkgnd, bs.bkgnd);
+    syncField(dst.bkgnd2, dr.bkgnd2, bs.bkgnd2);
+  }
+
+  if (st.params.visual_colors)
+  {
+    auto& dst = *st.params.visual_colors;
+    auto const& dr = st.draft_vis_colors;
+    auto& bs = st.base_vis_colors;
+    syncField(dst.spectrum_peak, dr.spectrum_peak, bs.spectrum_peak);
+    syncField(dst.spectrum_top, dr.spectrum_top, bs.spectrum_top);
+    syncField(dst.spectrum_mid, dr.spectrum_mid, bs.spectrum_mid);
+    syncField(dst.spectrum_btm, dr.spectrum_btm, bs.spectrum_btm);
+    syncField(dst.blur_scope, dr.blur_scope, bs.blur_scope);
+    syncField(dst.text, dr.text, bs.text);
+    syncField(dst.scope_fade, dr.scope_fade, bs.scope_fade);
+  }
+
+  if (st.params.lyric_colors)
+  {
+    auto& dst = *st.params.lyric_colors;
+    auto const& dr = st.draft_lrc_colors;
+    auto& bs = st.base_lrc_colors;
+    syncField(dst.text, dr.text, bs.text);
+    syncField(dst.hilight, dr.hilight, bs.hilight);
+    syncField(dst.bkgnd, dr.bkgnd, bs.bkgnd);
   }
 }
 
@@ -1338,7 +1540,9 @@ void stepNumSpin(NumSpinBinding const& b, int delta_steps)
   double next = std::clamp(cur + static_cast<double>(delta_steps) * b.step, b.min_val, b.max_val);
   if (b.is_float)
   {
-    std::wstring txt = tt::core::formatString(L"%.1f", next);
+    std::wstring txt = (b.float_decimals == 2)
+        ? tt::core::formatString(L"%.2f", next)
+        : tt::core::formatString(L"%.1f", next);
     SetWindowTextW(b.edit, txt.c_str());
   }
   else
@@ -2247,43 +2451,6 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         }
         return 0;
       }
-      if (LOWORD(wparam) == kIdComboSpeed && HIWORD(wparam) == CBN_SELCHANGE && !st->updating_speed_ui)
-      {
-        int const ssel = static_cast<int>(SendMessageW(st->combo_speed, CB_GETCURSEL, 0, 0));
-        bool const is_custom = (ssel == static_cast<int>(kSpeedPresets.size()));
-        if (st->ed_speed)
-        {
-          EnableWindow(st->ed_speed, is_custom);
-          if (!is_custom && ssel >= 0 && ssel < static_cast<int>(kSpeedPresets.size()))
-          {
-            st->updating_speed_ui = true;
-            SetWindowTextW(st->ed_speed, tt::core::formatString(L"%.2f", kSpeedPresets[static_cast<size_t>(ssel)].value).c_str());
-            st->updating_speed_ui = false;
-          }
-        }
-        double rate = 1.0;
-        if (ssel >= 0 && ssel < static_cast<int>(kSpeedPresets.size()))
-          rate = static_cast<double>(kSpeedPresets[static_cast<size_t>(ssel)].value);
-        else if (st->ed_speed)
-        {
-          double const v = _wtof(getOptEditStr(st->ed_speed).c_str());
-          rate = std::clamp(v > 0.0 ? v : 1.0, 0.25, 4.0);
-        }
-        if (st->params.on_live_playback_rate)
-          st->params.on_live_playback_rate(rate);
-        return 0;
-      }
-      if (LOWORD(wparam) == kIdEditSpeed && HIWORD(wparam) == EN_CHANGE && !st->updating_speed_ui)
-      {
-        int const ssel = st->combo_speed ? static_cast<int>(SendMessageW(st->combo_speed, CB_GETCURSEL, 0, 0)) : static_cast<int>(kSpeedPresets.size());
-        if (ssel == static_cast<int>(kSpeedPresets.size()) && st->ed_speed)
-        {
-          double const v = _wtof(getOptEditStr(st->ed_speed).c_str());
-          if (v >= 0.25 && v <= 4.0 && st->params.on_live_playback_rate)
-            st->params.on_live_playback_rate(v);
-        }
-        return 0;
-      }
       if (LOWORD(wparam) == kIdBtnUiFont && HIWORD(wparam) == BN_CLICKED)
       {
         LOGFONTW lf{};
@@ -2364,7 +2531,14 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           pushLivePlaylist(*st);
           return 0;
         }
-        if (HIWORD(wparam) == EN_CHANGE && IsWindowVisible(src))
+        if (HIWORD(wparam) == EN_KILLFOCUS && src == st->ed_speed)
+        {
+          double const v = _wtof(getOptEditStr(st->ed_speed).c_str());
+          double const clamped = std::clamp(v > 0.0 ? v : 1.0, 0.25, 4.0);
+          SetWindowTextW(st->ed_speed, tt::core::formatString(L"%.2f", clamped).c_str());
+          return 0;
+        }
+        if (HIWORD(wparam) == EN_CHANGE && IsWindowVisible(src) && !st->syncing_skin_ui)
         {
           if (src == st->ed_pl_font_size)
           {
@@ -2543,23 +2717,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
       if (LOWORD(wparam) == IDOK)
       {
         collectDraftFromControls(*st);
-        if (st->params.config)
-        {
-          bool const cur_desk_mode = st->params.config->desklrc_mode;
-          bool const cur_desk_locked = st->params.config->desklrc_locked;
-          *st->params.config = st->draft;
-          // Preserve live runtime toggles changed outside this modeless dialog.
-          st->params.config->desklrc_mode = cur_desk_mode;
-          st->params.config->desklrc_locked = cur_desk_locked;
-          st->draft.desklrc_mode = cur_desk_mode;
-          st->draft.desklrc_locked = cur_desk_locked;
-        }
-        if (st->params.playlist_colors)
-          *st->params.playlist_colors = st->draft_pl_colors;
-        if (st->params.visual_colors)
-          *st->params.visual_colors = st->draft_vis_colors;
-        if (st->params.lyric_colors)
-          *st->params.lyric_colors = st->draft_lrc_colors;
+        commitChangedDraft(*st);
         st->accepted = true;
         auto const applyThemeNow = [&](int theme_mode) {
           bool const new_dark = tt::win::resolveDarkMode(theme_mode);
@@ -2578,7 +2736,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
           }
         };
-        applyThemeNow(st->draft.ui_theme);
+        applyThemeNow(st->params.config ? st->params.config->ui_theme : st->draft.ui_theme);
         if (st->params.on_save)
           st->params.on_save();
         return 0;
@@ -2620,17 +2778,130 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+HWND active_options_dlg = nullptr;
+
 } // namespace detail
+
+void notifyOptionsDialogSkinChanged()
+{
+  HWND const dlg = detail::active_options_dlg;
+  if (!dlg || !IsWindow(dlg))
+    return;
+  auto* st = reinterpret_cast<detail::OptDialogState*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
+  if (!st)
+    return;
+
+  if (st->params.config)
+  {
+    st->draft.skin_path = st->params.config->skin_path;
+    st->draft.playlist_font_family = st->params.config->playlist_font_family;
+    st->draft.playlist_font_size = st->params.config->playlist_font_size;
+    st->draft.lyric_font_family = st->params.config->lyric_font_family;
+    st->draft.lyric_font_size = st->params.config->lyric_font_size;
+    st->base_config.skin_path = st->draft.skin_path;
+    st->base_config.playlist_font_family = st->draft.playlist_font_family;
+    st->base_config.playlist_font_size = st->draft.playlist_font_size;
+    st->base_config.lyric_font_family = st->draft.lyric_font_family;
+    st->base_config.lyric_font_size = st->draft.lyric_font_size;
+  }
+  if (st->params.playlist_colors)
+  {
+    st->draft_pl_colors = *st->params.playlist_colors;
+    st->base_pl_colors = st->draft_pl_colors;
+  }
+  if (st->params.visual_colors)
+  {
+    st->draft_vis_colors = *st->params.visual_colors;
+    st->base_vis_colors = st->draft_vis_colors;
+  }
+  if (st->params.lyric_colors)
+  {
+    st->draft_lrc_colors = *st->params.lyric_colors;
+    st->base_lrc_colors = st->draft_lrc_colors;
+  }
+
+  for (auto& cb : st->color_btns)
+  {
+    bool updated = true;
+    if (cb.id == detail::kIdColorBtnBase + 0)
+      cb.color = st->draft_lrc_colors.text;
+    else if (cb.id == detail::kIdColorBtnBase + 1)
+      cb.color = st->draft_lrc_colors.hilight;
+    else if (cb.id == detail::kIdColorBtnBase + 2)
+      cb.color = st->draft_lrc_colors.bkgnd;
+    else if (cb.id == detail::kIdPlColorText)
+      cb.color = st->draft_pl_colors.text;
+    else if (cb.id == detail::kIdPlColorHilight)
+      cb.color = st->draft_pl_colors.hilight;
+    else if (cb.id == detail::kIdPlColorDuration)
+      cb.color = st->draft_pl_colors.duration ? st->draft_pl_colors.duration : st->draft_pl_colors.text;
+    else if (cb.id == detail::kIdPlColorSelect)
+      cb.color = st->draft_pl_colors.select_bg;
+    else if (cb.id == detail::kIdPlColorBg)
+      cb.color = st->draft_pl_colors.bkgnd;
+    else if (cb.id == detail::kIdPlColorBg2)
+      cb.color = st->draft_pl_colors.bkgnd2;
+    else if (cb.id == detail::kIdVisColorPeak)
+      cb.color = st->draft_vis_colors.spectrum_peak;
+    else if (cb.id == detail::kIdVisColorTop)
+      cb.color = st->draft_vis_colors.spectrum_top;
+    else if (cb.id == detail::kIdVisColorMid)
+      cb.color = st->draft_vis_colors.spectrum_mid;
+    else if (cb.id == detail::kIdVisColorBtm)
+      cb.color = st->draft_vis_colors.spectrum_btm;
+    else if (cb.id == detail::kIdVisColorWave)
+      cb.color = st->draft_vis_colors.blur_scope;
+    else if (cb.id == detail::kIdVisColorText)
+      cb.color = st->draft_vis_colors.text;
+    else
+      updated = false;
+    if (updated)
+    {
+      if (HWND btn = GetDlgItem(dlg, static_cast<int>(cb.id)))
+        InvalidateRect(btn, nullptr, FALSE);
+    }
+  }
+
+  st->syncing_skin_ui = true;
+  if (st->ed_pl_font)
+    SetWindowTextW(st->ed_pl_font, st->draft.playlist_font_family.c_str());
+  if (st->ed_pl_font_size)
+    SetWindowTextW(st->ed_pl_font_size, std::to_wstring(st->draft.playlist_font_size).c_str());
+  if (st->ed_win_lrc_font)
+    SetWindowTextW(st->ed_win_lrc_font, st->draft.lyric_font_family.c_str());
+  if (st->ed_win_lrc_size)
+    SetWindowTextW(st->ed_win_lrc_size, std::to_wstring(st->draft.lyric_font_size).c_str());
+  if (st->combo_vis_fade)
+    SendMessageW(st->combo_vis_fade, CB_SETCURSEL, static_cast<size_t>(st->draft_vis_colors.scope_fade), 0);
+  if (st->list_skins)
+  {
+    int active_idx = 0;
+    for (size_t i = 0; i < st->skin_paths.size(); ++i)
+    {
+      if (_wcsicmp(st->skin_paths[i].c_str(), st->draft.skin_path.c_str()) == 0)
+      {
+        active_idx = static_cast<int>(i);
+        break;
+      }
+    }
+    int const cur_sel = static_cast<int>(SendMessageW(st->list_skins, LB_GETCURSEL, 0, 0));
+    if (cur_sel != active_idx)
+    {
+      SendMessageW(st->list_skins, LB_SETCURSEL, active_idx, 0);
+      detail::updateSkinSelectionPreview(*st);
+    }
+  }
+  st->syncing_skin_ui = false;
+}
 
 bool showOptionsDialog(OptionsDialogParams const& params)
 {
   if (!params.config)
     return false;
 
-  static HWND active_options_dlg = nullptr;
-  if (active_options_dlg && IsWindow(active_options_dlg))
+  if (detail::active_options_dlg && IsWindow(detail::active_options_dlg))
   {
-    SetForegroundWindow(active_options_dlg);
+    SetForegroundWindow(detail::active_options_dlg);
     return false;
   }
 
@@ -2743,14 +3014,14 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   auto mkEd = [&](int p, int x0, int y0, int w0, int h0, std::wstring const& val, DWORD extra = 0) {
     return addP(p, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", val.c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | extra, ox(x0), oy(y0), ow(w0), oh(h0), dlg, nullptr, params.instance, nullptr));
   };
-  auto mkSpinEd = [&](int p, int x0, int y0, int w0, int h0, std::wstring const& val, double min_v, double max_v, double step, bool is_float = false, DWORD extra = ES_NUMBER) {
+  auto mkSpinEd = [&](int p, int x0, int y0, int w0, int h0, std::wstring const& val, double min_v, double max_v, double step, bool is_float = false, DWORD extra = ES_NUMBER, int float_decimals = 1) {
     int const spin_w = 11;
     int const ed_w = std::max(16, w0 - spin_w);
     HWND ed = mkEd(p, x0, y0, ed_w, h0, val, extra);
     HWND sp = addP(p, CreateWindowExW(0, UPDOWN_CLASSW, L"", WS_CHILD | UDS_ARROWKEYS, ox(x0 + ed_w), oy(y0), ow(spin_w), oh(h0), dlg, nullptr, params.instance, nullptr));
     SendMessageW(sp, UDM_SETRANGE32, static_cast<WPARAM>(-100000), 100000);
     SendMessageW(sp, UDM_SETPOS32, 0, 0);
-    st.num_spins.push_back({ed, sp, min_v, max_v, step, is_float});
+    st.num_spins.push_back({ed, sp, min_v, max_v, step, is_float, float_decimals});
     return ed;
   };
   auto mkBtn = [&](int p, int x0, int y0, int w0, int h0, wchar_t const* txt, UINT_PTR id = 0) {
@@ -2772,7 +3043,30 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   mkLbl(0, 53, 45, 24, 12, L"版本");
   mkLbl(0, 78, 45, 64, 12, L"Rebuild (x64)");
   mkLbl(0, 146, 45, 38, 12, L"构建日期");
-  std::wstring const build_date = tt::core::utf8ToWide(__DATE__);
+  std::wstring build_date = tt::core::utf8ToWide(__DATE__);
+  {
+    constexpr std::array<char const*, 12> kMonths = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    };
+    char const* raw = __DATE__;
+    if (std::strlen(raw) >= 11)
+    {
+      int month = 0;
+      for (int i = 0; i < 12; ++i)
+      {
+        if (std::strncmp(raw, kMonths[static_cast<size_t>(i)], 3) == 0)
+        {
+          month = i + 1;
+          break;
+        }
+      }
+      int const day = std::atoi(raw + 4);
+      int const year = std::atoi(raw + 7);
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year > 0)
+        build_date = tt::core::formatString(L"%04d-%02d-%02d", year, month, day);
+    }
+  }
   mkLbl(0, 186, 45, 68, 12, build_date.c_str());
   mkGrp(0, 7, 58, 266, 150, L"简介");
   std::wstring const about_text =
@@ -2846,23 +3140,10 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   for (wchar_t const* pr : {L"空闲", L"低于普通", L"普通", L"高于普通", L"最高", L"实时"})
     SendMessageW(st.combo_priority, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(pr));
   SendMessageW(st.combo_priority, CB_SETCURSEL, std::clamp(st.draft.thread_priority, 0, 5), 0);
-  mkLbl(2, 146, 47, 36, 13, L"播放速度");
-  st.combo_speed = addP(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(183), oy(47), ow(36), oh(110), dlg, reinterpret_cast<HMENU>(detail::kIdComboSpeed), params.instance, nullptr));
-  {
-    int ssel = static_cast<int>(detail::kSpeedPresets.size());
-    for (size_t i = 0; i < detail::kSpeedPresets.size(); ++i)
-    {
-      SendMessageW(st.combo_speed, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(detail::kSpeedPresets[i].label));
-      if (std::abs(st.draft.playback_speed - detail::kSpeedPresets[i].value) < 1e-3f)
-        ssel = static_cast<int>(i);
-    }
-    SendMessageW(st.combo_speed, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自定义"));
-    SendMessageW(st.combo_speed, CB_SETCURSEL, ssel, 0);
-    st.ed_speed = addP(2, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", tt::core::formatString(L"%.2f", st.draft.playback_speed).c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, ox(226), oy(47), ow(30), oh(13), dlg, reinterpret_cast<HMENU>(detail::kIdEditSpeed), params.instance, nullptr));
-    EnableWindow(st.ed_speed, ssel == static_cast<int>(detail::kSpeedPresets.size()));
-  }
+  mkLbl(2, 146, 47, 68, 13, L"播放速度 (0.25-4.00)");
+  st.ed_speed = mkSpinEd(2, 218, 47, 36, 13, tt::core::formatString(L"%.2f", st.draft.playback_speed), 0.25, 4.0, 0.05, true, 0, 2);
 
-  mkGrp(2, 7, 74, 266, 78, L"回放增益(自动音量)");
+  mkGrp(2, 7, 74, 266, 78, L"回放增益");
   st.chk_rg_enable = mkChk(2, 13, 86, 240, 11, L"启用回放增益(使用增益信息将不同文件的音量调节到相同水平)", st.draft.replay_gain_mode > 0);
   mkLbl(2, 13, 100, 44, 13, L"增益模式");
   st.combo_rg_mode = addP(2, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(48), oy(100), ow(68), oh(60), dlg, nullptr, params.instance, nullptr));
@@ -3442,9 +3723,17 @@ bool showOptionsDialog(OptionsDialogParams const& params)
         },
         0);
   }
+  st.syncing_skin_ui = true;
+  detail::collectDraftFromControls(st);
+  st.syncing_skin_ui = false;
+  st.base_config = st.draft;
+  st.base_pl_colors = st.draft_pl_colors;
+  st.base_vis_colors = st.draft_vis_colors;
+  st.base_lrc_colors = st.draft_lrc_colors;
+
   detail::showOptPage(st, init_pg);
 
-  active_options_dlg = dlg;
+  detail::active_options_dlg = dlg;
   ShowWindow(dlg, SW_SHOW);
 
   MSG msg{};
@@ -3479,7 +3768,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   bool const got_quit = (!st.done && msg.message == WM_QUIT);
   if (IsWindow(dlg))
     DestroyWindow(dlg);
-  active_options_dlg = nullptr;
+  detail::active_options_dlg = nullptr;
   if (!got_quit && params.owner && IsWindow(params.owner))
     SetForegroundWindow(params.owner);
 

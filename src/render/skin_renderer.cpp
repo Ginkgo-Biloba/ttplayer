@@ -352,6 +352,44 @@ void SkinRenderer::drawSkinWindow(
     return;
   }
 
+  if (state.mini_lyric_mode && win.kind == tt::skin::SkinWindowKind::Lyric) {
+    if (!state.clear_lyric_bg) {
+      tt::win::ComPtr<ID2D1SolidColorBrush> bg_br;
+      rt->CreateSolidColorBrush(detail::argbToD2DColor(model.lyric_colors.bkgnd, 1.0f), bg_br.GetAddressOf());
+      if (bg_br)
+        rt->FillRectangle(detail::toD2DRect(dst_full), bg_br.Get());
+    }
+    tt::core::RectI const inner{
+        2, 2,
+        std::max(0, design_sz.width - 4),
+        std::max(0, design_sz.height - 4)};
+    if (state.custom_lyric_draw && inner.width > 0 && inner.height > 0)
+      state.custom_lyric_draw(rt, dwrite, inner);
+
+    std::uint32_t lt_col = model.lyric_colors.text;
+    std::uint32_t rb_col = model.lyric_colors.text;
+    if (model.lyric_colors.mini_border_left_top != 0U &&
+        model.lyric_colors.mini_border_right_bottom != 0U) {
+      lt_col = model.lyric_colors.mini_border_left_top;
+      rb_col = model.lyric_colors.mini_border_right_bottom;
+    }
+    tt::win::ComPtr<ID2D1SolidColorBrush> lt_br;
+    tt::win::ComPtr<ID2D1SolidColorBrush> rb_br;
+    rt->CreateSolidColorBrush(detail::argbToD2DColor(lt_col, 1.0f), lt_br.GetAddressOf());
+    rt->CreateSolidColorBrush(detail::argbToD2DColor(rb_col, 1.0f), rb_br.GetAddressOf());
+    float const w = static_cast<float>(design_sz.width);
+    float const h = static_cast<float>(design_sz.height);
+    if (lt_br && w >= 2.0f && h >= 2.0f) {
+      rt->DrawLine(D2D1::Point2F(0.5f, h - 0.5f), D2D1::Point2F(0.5f, 0.5f), lt_br.Get(), 1.0f);
+      rt->DrawLine(D2D1::Point2F(0.5f, 0.5f), D2D1::Point2F(w - 0.5f, 0.5f), lt_br.Get(), 1.0f);
+    }
+    if (rb_br && w >= 2.0f && h >= 2.0f) {
+      rt->DrawLine(D2D1::Point2F(w - 0.5f, 0.5f), D2D1::Point2F(w - 0.5f, h - 0.5f), rb_br.Get(), 1.0f);
+      rt->DrawLine(D2D1::Point2F(w - 0.5f, h - 0.5f), D2D1::Point2F(0.5f, h - 0.5f), rb_br.Get(), 1.0f);
+    }
+    return;
+  }
+
   tt::core::SizeI const bg_design_sz = bitmaps.getImageSize(win.image);
 
   // If lyric area background transparency is active, carve out the LyricArea rect when drawing the skin background

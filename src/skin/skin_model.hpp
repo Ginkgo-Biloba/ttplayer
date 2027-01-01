@@ -103,6 +103,8 @@ struct LyricColors {
   std::uint32_t text = 0xFFCCCCCCU;
   std::uint32_t hilight = 0xFFFFFFFFU;
   std::uint32_t bkgnd = 0xFF1A2436U;
+  std::uint32_t mini_border_left_top = 0;     // 0 = fallback to text color
+  std::uint32_t mini_border_right_bottom = 0; // 0 = fallback to text color
 };
 
 enum class ScopeFadeMode : int {

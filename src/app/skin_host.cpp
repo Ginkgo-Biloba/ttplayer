@@ -239,12 +239,27 @@ void SkinHost::setPosition(int x, int y)
   tt::win::clampWindowToVisibleWorkArea(window_hwnd);
 }
 
+void SkinHost::setMiniLyricMode(bool enable, int fixed_design_height)
+{
+  render_state.mini_lyric_mode = enable;
+  mini_lyric_fixed_h = enable ? std::max(16, fixed_design_height) : 0;
+  rebuildControls();
+}
+
 void SkinHost::setDesignSizeOverride(int w, int h)
 {
   if (w <= 0 || h <= 0)
     return;
-  tt::core::SizeI const min_d = designSize();
-  render_state.override_design_size = {std::max(min_d.width, w), std::max(min_d.height, h)};
+  if (window_kind == tt::skin::SkinWindowKind::Lyric && render_state.mini_lyric_mode)
+  {
+    int const fh = mini_lyric_fixed_h > 0 ? mini_lyric_fixed_h : std::max(16, h);
+    render_state.override_design_size = {std::max(50, w), fh};
+  }
+  else
+  {
+    tt::core::SizeI const min_d = designSize();
+    render_state.override_design_size = {std::max(min_d.width, w), std::max(min_d.height, h)};
+  }
   rebuildControls();
   updateWindowSizeForDpi();
   redraw();
@@ -312,6 +327,19 @@ tt::core::RectI SkinHost::lyricAreaBoundsPublic() const
 {
   if (!skin_win)
     return {};
+  if (render_state.mini_lyric_mode)
+  {
+    tt::core::SizeI const cur = (render_state.override_design_size.width > 0 && render_state.override_design_size.height > 0)
+        ? render_state.override_design_size
+        : designSize();
+    if (render_state.hide_skin_chrome)
+      return {0, 0, cur.width, cur.height};
+    // Leave thin border band (left/top/bottom 4px, right 5px) so dragging the edge moves/resizes the mini lyric bar.
+    int const pad_l = 4;
+    int const pad_r = 5;
+    int const pad_v = std::min(4, std::max(1, cur.height / 5));
+    return {pad_l, pad_v, std::max(0, cur.width - pad_l - pad_r), std::max(0, cur.height - pad_v * 2)};
+  }
   if (render_state.hide_skin_chrome)
   {
     tt::core::SizeI const cur = (render_state.override_design_size.width > 0 && render_state.override_design_size.height > 0)
@@ -439,6 +467,8 @@ void SkinHost::rebuildControls()
   active_control_idx = -1;
   render_state.button_states.clear();
   if (!skin_win)
+    return;
+  if (window_kind == tt::skin::SkinWindowKind::Lyric && render_state.mini_lyric_mode)
     return;
 
   for (auto const& ctrl : skin_win->controls)
@@ -782,11 +812,12 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
 
   if (dragging_lyric)
   {
+    int const lx = static_cast<int>(std::lround(design_pt.x));
     int const ly = static_cast<int>(std::lround(design_pt.y));
     if (type == tt::core::PointerEventType::Move)
     {
       if (delegate)
-        delegate->onLyricDragMove(ly);
+        delegate->onLyricDragMove(lx, ly);
       SetCursor(LoadCursorW(nullptr, IDC_HAND));
       redraw();
     }
@@ -1048,7 +1079,7 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
       tt::core::RectI const lrc_rc = lyricAreaBoundsPublic();
       if (!lrc_rc.empty() && lrc_rc.contains(pt_i))
       {
-        if (delegate->onLyricDragBegin(pt_i.y))
+        if (delegate->onLyricDragBegin(pt_i.x, pt_i.y))
         {
           dragging_lyric = true;
           SetCapture(window_hwnd);
@@ -1771,6 +1802,16 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_NCHITTEST:
     {
+      if (window_kind == tt::skin::SkinWindowKind::Lyric && render_state.mini_lyric_mode)
+      {
+        RECT wr{};
+        GetWindowRect(window_hwnd, &wr);
+        int const x = static_cast<short>(LOWORD(lparam));
+        int const border = std::max(5, static_cast<int>(std::lround(5.0f * effectiveScale())));
+        if (x <= wr.right && x > wr.right - border)
+          return HTRIGHT;
+        return HTCLIENT;
+      }
       if ((window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) &&
           skin_win && skin_win->has_resize_rect)
       {
@@ -1797,6 +1838,18 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_GETMINMAXINFO:
     {
+      if (window_kind == tt::skin::SkinWindowKind::Lyric && render_state.mini_lyric_mode)
+      {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+        float const scale = effectiveScale();
+        int const min_w = std::max(50, static_cast<int>(std::lround(50.0f * scale)));
+        int const dh = mini_lyric_fixed_h > 0 ? mini_lyric_fixed_h : activeDesignSize().height;
+        int const fixed_h = std::max(16, static_cast<int>(std::lround(static_cast<float>(dh) * scale)));
+        mmi->ptMinTrackSize.x = min_w;
+        mmi->ptMinTrackSize.y = fixed_h;
+        mmi->ptMaxTrackSize.y = fixed_h;
+        return 0;
+      }
       if ((window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) && skin_win)
       {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -1882,6 +1935,16 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       if ((window_kind == tt::skin::SkinWindowKind::Playlist || window_kind == tt::skin::SkinWindowKind::Lyric) && delegate)
       {
         RECT* rc = reinterpret_cast<RECT*>(lparam);
+        if (window_kind == tt::skin::SkinWindowKind::Lyric && render_state.mini_lyric_mode)
+        {
+          float const scale = effectiveScale();
+          int const dh = mini_lyric_fixed_h > 0 ? mini_lyric_fixed_h : activeDesignSize().height;
+          int const fixed_h = std::max(16, static_cast<int>(std::lround(static_cast<float>(dh) * scale)));
+          rc->bottom = rc->top + fixed_h;
+          int const min_w = std::max(50, static_cast<int>(std::lround(50.0f * scale)));
+          if (rc->right - rc->left < min_w)
+            rc->right = rc->left + min_w;
+        }
         bool const sizing_left = (wparam == WMSZ_LEFT || wparam == WMSZ_TOPLEFT || wparam == WMSZ_BOTTOMLEFT);
         bool const sizing_right = (wparam == WMSZ_RIGHT || wparam == WMSZ_TOPRIGHT || wparam == WMSZ_BOTTOMRIGHT);
         bool const sizing_top = (wparam == WMSZ_TOP || wparam == WMSZ_TOPLEFT || wparam == WMSZ_TOPRIGHT);

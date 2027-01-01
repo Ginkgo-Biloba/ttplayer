@@ -22,6 +22,7 @@ struct WindowLyricStyle {
   bool fade_current = true;
   bool karaoke = true;
   bool transparent = false;
+  bool horizontal = false;
   std::uint32_t color_text = 0xFF80A6D5;
   std::uint32_t color_hilight = 0xFFFFFFFF;
   std::uint32_t color_bg = 0xFF1F314B;
@@ -34,8 +35,8 @@ public:
   void invalidateFormatCache();
 
   bool isDragging() const { return dragging; }
-  void beginDrag(int logical_y);
-  void updateDrag(int logical_y);
+  void beginDrag(int logical_x, int logical_y);
+  void updateDrag(int logical_x, int logical_y);
   std::optional<std::int64_t> endDrag();
   void cancelDrag();
 
@@ -57,9 +58,12 @@ private:
   float cached_px = 0.0f;
 
   bool dragging = false;
+  int drag_start_x = 0;
   int drag_start_y = 0;
+  int drag_offset_x = 0;
   int drag_offset_y = 0;
   double drag_base_row = 0.0;
+  double drag_base_x = 0.0;
   std::int64_t drag_target_us = 0;
   float last_row_h = 24.0f;
   size_t last_line_count = 0;

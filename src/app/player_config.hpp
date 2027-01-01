@@ -123,6 +123,9 @@ struct PlayerConfig {
   bool show_lyrics = true;
   bool lyric_topmost = false;
   WindowPosConfig lyric_pos;
+  bool mini_show_lyrics = false;
+  bool mini_lyric_topmost = true;
+  WindowPosConfig mini_lyric_pos;
   std::wstring lyric_search_dirs;
   int lyric_encoding = 0; // 0 = auto
   bool lyric_auto_load = true;
