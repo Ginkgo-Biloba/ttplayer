@@ -2,6 +2,7 @@
 #include "core/logger.hpp"
 
 #include <d3dcompiler.h>
+#include <dxgi1_3.h>
 
 #include <algorithm>
 #include <array>
@@ -444,6 +445,10 @@ void StarfieldRenderer::releaseOutputBitmaps() {
 }
 
 void StarfieldRenderer::releaseTargets() {
+  if (tex_w > 0 || tex_h > 0 || logical_w > 0 || logical_h > 0) {
+    TT_LOG_DEBUG(L"[Starfield] releaseTargets old render=%dx%d logic=%dx%d",
+                 tex_w, tex_h, logical_w, logical_h);
+  }
   releaseOutputBitmaps();
   for (int i = 0; i < 2; ++i) {
     maps_srv[i].Reset();
@@ -480,6 +485,9 @@ bool StarfieldRenderer::ensureTargets(int width_px, int height_px) {
     return true;
 
   if (render_changed) {
+    TT_LOG_DEBUG(L"[Starfield] ensureTargets render %dx%d -> %dx%d (logic %dx%d -> %dx%d)",
+                 tex_w, tex_h, w, h, logical_w, logical_h, lsz.width, lsz.height);
+    bool const had_old_targets = (out_tex != nullptr || lights_tex != nullptr || hist_tex[0] != nullptr);
     releaseOutputBitmaps();
     lights_srv.Reset();
     lights_rtv.Reset();
@@ -492,6 +500,13 @@ bool StarfieldRenderer::ensureTargets(int width_px, int height_px) {
     out_rtv.Reset();
     out_tex.Reset();
     staging_tex.Reset();
+    if (had_old_targets && context) {
+      context->ClearState();
+      context->Flush();
+      tt::win::ComPtr<IDXGIDevice3> dxgi_dev3;
+      if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi_dev3.GetAddressOf()))) && dxgi_dev3)
+        dxgi_dev3->Trim();
+    }
 
     auto makeTex = [&](DXGI_FORMAT fmt, int tw, int th,
                        tt::win::ComPtr<ID3D11Texture2D>& tex,
@@ -519,20 +534,6 @@ bool StarfieldRenderer::ensureTargets(int width_px, int height_px) {
         !makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, hist_tex[0], hist_rtv[0], &hist_srv[0]) ||
         !makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, hist_tex[1], hist_rtv[1], &hist_srv[1]) ||
         !makeTex(DXGI_FORMAT_B8G8R8A8_UNORM, w, h, out_tex, out_rtv, nullptr)) {
-      releaseTargets();
-      return false;
-    }
-
-    D3D11_TEXTURE2D_DESC stdsc{};
-    stdsc.Width = static_cast<UINT>(w);
-    stdsc.Height = static_cast<UINT>(h);
-    stdsc.MipLevels = 1;
-    stdsc.ArraySize = 1;
-    stdsc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    stdsc.SampleDesc.Count = 1;
-    stdsc.Usage = D3D11_USAGE_STAGING;
-    stdsc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(device->CreateTexture2D(&stdsc, nullptr, staging_tex.GetAddressOf()))) {
       releaseTargets();
       return false;
     }
@@ -789,8 +790,22 @@ void StarfieldRenderer::drawToDeviceContext(ID2D1DeviceContext* dc, D2D1_RECT_F 
 }
 
 void StarfieldRenderer::drawToRenderTarget(ID2D1RenderTarget* rt, D2D1_RECT_F const& dst_rect) {
-  if (!rt || !context || !has_frame || !out_tex || !staging_tex)
+  if (!rt || !device || !context || !has_frame || !out_tex || tex_w <= 0 || tex_h <= 0)
     return;
+
+  if (!staging_tex) {
+    D3D11_TEXTURE2D_DESC stdsc{};
+    stdsc.Width = static_cast<UINT>(tex_w);
+    stdsc.Height = static_cast<UINT>(tex_h);
+    stdsc.MipLevels = 1;
+    stdsc.ArraySize = 1;
+    stdsc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    stdsc.SampleDesc.Count = 1;
+    stdsc.Usage = D3D11_USAGE_STAGING;
+    stdsc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device->CreateTexture2D(&stdsc, nullptr, staging_tex.GetAddressOf())) || !staging_tex)
+      return;
+  }
 
   context->CopyResource(staging_tex.Get(), out_tex.Get());
   D3D11_MAPPED_SUBRESOURCE mapped{};

@@ -102,6 +102,8 @@ bool BassEngine::initialize(void* notify_hwnd)
   owner_hwnd = notify_hwnd;
   // Follow Windows default output device automatically when using device -1 (e.g. headphone plug/unplug).
   BASS_SetConfig(BASS_CONFIG_DEV_DEFAULT, TRUE);
+  // Default BASS update period is 100 ms, which starves a 100 ms playback buffer; keep it responsive.
+  BASS_SetConfig(BASS_CONFIG_UPDATEPERIOD, 50);
   if (!initOutputDevice(OutputMode::Shared, -1, 44100))
   {
     TT_LOG_ERROR(L"Failed to initialize BASS output device: %ls",
@@ -935,6 +937,7 @@ void BassEngine::processCommand(Command const& cmd)
         mixer_handle = mix_h;
         active_mixer_channels = mixer_out_ch;
         source_decode_handle = (mix_h && src_dec) ? src_dec : 0;
+        mixer_pos_origin_us = cmd.track.begin_us;
         is_tempo_stream = tempo_used;
         stream_sample_rate = sr;
         stream_channels = ch;
@@ -1050,6 +1053,12 @@ void BassEngine::processCommand(Command const& cmd)
       {
         QWORD const pos = BASS_ChannelSeconds2Bytes(source_decode_handle, sec);
         BASS_Mixer_ChannelSetPosition(source_decode_handle, pos, BASS_POS_BYTE);
+        BASS_ChannelSetPosition(stream_handle, 0, BASS_POS_BYTE);
+        QWORD const stream_pos = BASS_ChannelGetPosition(stream_handle, BASS_POS_BYTE);
+        double const stream_sec = (stream_pos != static_cast<QWORD>(-1))
+            ? BASS_ChannelBytes2Seconds(stream_handle, stream_pos)
+            : 0.0;
+        mixer_pos_origin_us = target - static_cast<TimeUs>(stream_sec * 1000000.0);
       }
       else
       {
@@ -1141,7 +1150,8 @@ void BassEngine::processCommand(Command const& cmd)
 
     case CmdType::SetBufferMs:
     {
-      BASS_SetConfig(BASS_CONFIG_BUFFER, static_cast<DWORD>(std::clamp(cmd.device_id, 100, 5000)));
+      int const buf_ms = std::clamp(cmd.device_id, 100, 5000);
+      BASS_SetConfig(BASS_CONFIG_BUFFER, static_cast<DWORD>(buf_ms));
       break;
     }
 
@@ -1322,6 +1332,7 @@ void BassEngine::freeStream()
     mixer_handle = 0;
     active_mixer_channels = 0;
     source_decode_handle = 0;
+    mixer_pos_origin_us = 0;
     is_tempo_stream = false;
   }
 }
@@ -1419,11 +1430,12 @@ void BassEngine::applySurroundLocked()
     return;
   }
 
-  size_t const delay_samples = static_cast<size_t>(std::max(64, stream_sample_rate * 8 / 1000));
+  size_t const delay_samples = static_cast<size_t>(std::max(64, stream_sample_rate * 16 / 1000));
   if (surround_delay_buf.size() != delay_samples)
   {
     surround_delay_buf.assign(delay_samples, 0.0f);
     surround_delay_pos = 0;
+    surround_lp_state = 0.0f;
   }
 
   if (!surround_dsp_handle)
@@ -1452,13 +1464,15 @@ void __stdcall BassEngine::onSurroundDsp(
     return;
 
   float const strength = static_cast<float>(level) / 16.0f;
-  float const width = 1.0f + strength * 0.65f;
-  float const delay_mix = strength * 0.28f;
+  float const width = 1.0f + strength * 1.10f;
+  float const delay_mix = strength * 0.45f;
+  float const norm = 1.0f / (1.0f + strength * 0.18f);
 
   float* samples = static_cast<float*>(buffer);
   size_t const frames = length / (sizeof(float) * 2);
   size_t const dlen = self->surround_delay_buf.size();
   size_t dpos = self->surround_delay_pos;
+  float lp = self->surround_lp_state;
 
   for (size_t i = 0; i < frames; ++i)
   {
@@ -1467,14 +1481,19 @@ void __stdcall BassEngine::onSurroundDsp(
     float const mid = 0.5f * (l + r);
     float const side = 0.5f * (l - r) * width;
     float const delayed = self->surround_delay_buf[dpos];
-    self->surround_delay_buf[dpos] = side;
+    self->surround_delay_buf[dpos] = mid;
     if (++dpos >= dlen)
       dpos = 0;
 
-    samples[i * 2] = std::clamp(mid + side + delayed * delay_mix, -1.0f, 1.0f);
-    samples[i * 2 + 1] = std::clamp(mid - side - delayed * delay_mix, -1.0f, 1.0f);
+    // One-pole low-pass on the 16ms delayed mono sum (similar to classic pseudo-surround)
+    lp += 0.25f * (delayed - lp);
+    float const ambient = lp * delay_mix;
+
+    samples[i * 2] = std::clamp((mid + side + ambient) * norm, -1.0f, 1.0f);
+    samples[i * 2 + 1] = std::clamp((mid - side - ambient) * norm, -1.0f, 1.0f);
   }
   self->surround_delay_pos = dpos;
+  self->surround_lp_state = lp;
 }
 
 void BassEngine::applyDownmixMatrixLocked()
@@ -1582,14 +1601,14 @@ void BassEngine::updateSnapshotLocked()
 {
   if (!stream_handle)
     return;
-  HSTREAM const pos_handle = (mixer_handle && source_decode_handle) ? source_decode_handle : stream_handle;
-  QWORD const bytes = (mixer_handle && source_decode_handle)
-      ? BASS_Mixer_ChannelGetPosition(source_decode_handle, BASS_POS_BYTE)
-      : BASS_ChannelGetPosition(stream_handle, BASS_POS_BYTE);
+  QWORD const bytes = BASS_ChannelGetPosition(stream_handle, BASS_POS_BYTE);
   if (bytes != static_cast<QWORD>(-1))
   {
-    double const sec = BASS_ChannelBytes2Seconds(pos_handle, bytes);
-    TimeUs const file_us = static_cast<TimeUs>(sec * 1000000.0);
+    double const sec = BASS_ChannelBytes2Seconds(stream_handle, bytes);
+    TimeUs const played_us = static_cast<TimeUs>(sec * 1000000.0);
+    TimeUs const file_us = (mixer_handle && source_decode_handle)
+        ? (mixer_pos_origin_us + played_us)
+        : played_us;
     cached_snapshot.audible_us = std::max<TimeUs>(0, file_us - current_track.begin_us);
   }
   cached_snapshot.sampled_at = std::chrono::steady_clock::now();

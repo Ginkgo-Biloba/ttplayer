@@ -62,7 +62,8 @@ void ScopeRenderer::draw(
     std::vector<float> const& samples,
     float dt_sec,
     bool is_paused,
-    float line_width) {
+    float line_width,
+    bool allow_resize) {
   if (!rt)
     return;
 
@@ -71,8 +72,12 @@ void ScopeRenderer::draw(
   if (rw <= 1.0f || rh <= 1.0f)
     return;
 
-  int const pw = std::max(2, static_cast<int>(std::roundf(rw)));
-  int const ph = std::max(2, static_cast<int>(std::roundf(rh)));
+  int pw = std::max(2, static_cast<int>(std::roundf(rw)));
+  int ph = std::max(2, static_cast<int>(std::roundf(rh)));
+  if (!allow_resize && bound_rt == rt && rt_a && rt_b && target_w > 0 && target_h > 0) {
+    pw = target_w;
+    ph = target_h;
+  }
   if (!ensureTargets(rt, pw, ph))
     return;
 

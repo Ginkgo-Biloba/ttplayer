@@ -19,6 +19,18 @@ void GraphicsContext::shutdown() {
   d3d_device.Reset();
 }
 
+void GraphicsContext::trim() {
+  if (d3d_context) {
+    d3d_context->ClearState();
+    d3d_context->Flush();
+  }
+  if (d3d_device) {
+    tt::win::ComPtr<IDXGIDevice3> dxgi_dev3;
+    if (SUCCEEDED(d3d_device.As(&dxgi_dev3)) && dxgi_dev3)
+      dxgi_dev3->Trim();
+  }
+}
+
 bool GraphicsContext::createDeviceResources() {
   UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 #ifdef _DEBUG

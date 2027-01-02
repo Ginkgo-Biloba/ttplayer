@@ -1,5 +1,6 @@
 #include "app/fullscreen_window.hpp"
 #include "core/fonts.hpp"
+#include "core/logger.hpp"
 #include "skin_viewer/resource_ids.hpp"
 #include "visual/spectrum.hpp"
 #include "win/dpi.hpp"
@@ -362,6 +363,19 @@ void FullscreenWindow::hide() {
       has_windowed_rect = true;
     ShowWindow(window_hwnd, SW_HIDE);
   }
+  in_size_move = false;
+  starfield_renderer.releaseTargets();
+  scope_renderer.reset();
+  offscreen_rt.Reset();
+  offscreen_w = 0;
+  offscreen_h = 0;
+  releaseLayeredSurface();
+  cover_d2d.Reset();
+  cover_dirty = has_cover_decoded;
+  swap_chain.reset();
+  if (gfx)
+    gfx->trim();
+  TT_LOG_DEBUG(L"[Fullscreen] hide() released GPU targets and trimmed DXGI");
 }
 
 bool FullscreenWindow::isVisible() const {
@@ -450,16 +464,37 @@ void FullscreenWindow::render(
     return;
   }
 
+  bool need_trim = false;
+  if (!layout.draw_visual || visual_mode != VisualMode::Starfield) {
+    if (starfield_renderer.hasTargets()) {
+      starfield_renderer.releaseTargets();
+      need_trim = true;
+    }
+  }
+  if (!layout.draw_visual || visual_mode != VisualMode::Oscilloscope) {
+    if (scope_renderer.hasTargets()) {
+      scope_renderer.reset();
+      need_trim = true;
+    }
+  }
+
   if (layout.draw_visual && visual_mode == VisualMode::Starfield) {
     D2D1_RECT_F const& vr = layout.visual_rect;
     float const vw = vr.right - vr.left;
     float const vh = vr.bottom - vr.top;
     if (vw > 1.0f && vh > 1.0f) {
-      float const req_scale = static_cast<float>(std::clamp(render_scale_percent, 5, 100)) * 0.01f;
-      float const min_dim = std::min(vw, vh);
-      float const effective_scale = std::min(std::max(10.0f / std::max(1.0f, min_dim), req_scale), 1.0f);
-      int const rt_w = std::max(8, static_cast<int>(std::roundf(vw * effective_scale)));
-      int const rt_h = std::max(8, static_cast<int>(std::roundf(vh * effective_scale)));
+      int rt_w = 0;
+      int rt_h = 0;
+      if (in_size_move && starfield_renderer.hasTargets()) {
+        rt_w = starfield_renderer.renderWidth();
+        rt_h = starfield_renderer.renderHeight();
+      } else {
+        float const req_scale = static_cast<float>(std::clamp(render_scale_percent, 20, 100)) * 0.01f;
+        float const min_dim = std::min(vw, vh);
+        float const effective_scale = std::min(std::max(10.0f / std::max(1.0f, min_dim), req_scale), 1.0f);
+        rt_w = std::max(8, static_cast<int>(std::roundf(vw * effective_scale)));
+        rt_h = std::max(8, static_cast<int>(std::roundf(vh * effective_scale)));
+      }
       starfield_renderer.setMaxLogicalPixels(dream_logical_pixels);
       starfield_renderer.updateAndRender(rt_w, rt_h, dt_sec, is_playing, is_paused, bins, waveform_samples);
     }
@@ -477,9 +512,15 @@ void FullscreenWindow::render(
     float const vh = vr.bottom - vr.top;
     if (vw > 1.0f && vh > 1.0f) {
       if (visual_mode == VisualMode::Starfield) {
+        if (offscreen_rt) {
+          offscreen_rt.Reset();
+          offscreen_w = 0;
+          offscreen_h = 0;
+          need_trim = true;
+        }
         starfield_renderer.drawToDeviceContext(dc, vr);
       } else {
-      float const req_scale = static_cast<float>(std::clamp(render_scale_percent, 5, 100)) * 0.01f;
+      float const req_scale = static_cast<float>(std::clamp(render_scale_percent, 20, 100)) * 0.01f;
       float const min_dim = std::min(vw, vh);
       float const effective_scale = std::min(std::max(10.0f / std::max(1.0f, min_dim), req_scale), 1.0f);
 
@@ -509,7 +550,7 @@ void FullscreenWindow::render(
           }
         } else if (visual_mode == VisualMode::Oscilloscope) {
           float const fs_line_w = scope_line_width * (th / vh);
-          scope_renderer.draw(target, target_rect, colors, waveform_samples, dt_sec, is_paused, fs_line_w);
+          scope_renderer.draw(target, target_rect, colors, waveform_samples, dt_sec, is_paused, fs_line_w, !in_size_move);
         } else if (visual_mode != VisualMode::Off) {
           tt::visual::drawSpectrumBars(target, target_rect, colors, bins, peaks, peak_hold, 0.0f);
         }
@@ -517,16 +558,20 @@ void FullscreenWindow::render(
 
       bool drawn = false;
       if (use_offscreen) {
-        if (!offscreen_rt || offscreen_w != rt_w || offscreen_h != rt_h) {
+        int const cur_w = (in_size_move && offscreen_rt && offscreen_w > 0) ? offscreen_w : rt_w;
+        int const cur_h = (in_size_move && offscreen_rt && offscreen_h > 0) ? offscreen_h : rt_h;
+        if (!offscreen_rt || offscreen_w != cur_w || offscreen_h != cur_h) {
+          if (offscreen_rt)
+            need_trim = true;
           offscreen_rt.Reset();
           offscreen_w = 0;
           offscreen_h = 0;
           HRESULT hr = dc->CreateCompatibleRenderTarget(
-              D2D1::SizeF(static_cast<float>(rt_w), static_cast<float>(rt_h)),
+              D2D1::SizeF(static_cast<float>(cur_w), static_cast<float>(cur_h)),
               &offscreen_rt);
           if (SUCCEEDED(hr) && offscreen_rt) {
-            offscreen_w = rt_w;
-            offscreen_h = rt_h;
+            offscreen_w = cur_w;
+            offscreen_h = cur_h;
           }
         }
         if (offscreen_rt) {
@@ -534,7 +579,7 @@ void FullscreenWindow::render(
           offscreen_rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
           drawVisualInto(
               offscreen_rt.Get(),
-              D2D1::RectF(0.0f, 0.0f, static_cast<float>(rt_w), static_cast<float>(rt_h)));
+              D2D1::RectF(0.0f, 0.0f, static_cast<float>(offscreen_w), static_cast<float>(offscreen_h)));
           if (SUCCEEDED(offscreen_rt->EndDraw())) {
             tt::win::ComPtr<ID2D1Bitmap> off_bmp;
             if (SUCCEEDED(offscreen_rt->GetBitmap(&off_bmp)) && off_bmp) {
@@ -547,12 +592,22 @@ void FullscreenWindow::render(
             }
           }
         }
+      } else if (offscreen_rt) {
+        offscreen_rt.Reset();
+        offscreen_w = 0;
+        offscreen_h = 0;
+        need_trim = true;
       }
 
       if (!drawn)
         drawVisualInto(dc, vr);
       }
     }
+  } else if (offscreen_rt) {
+    offscreen_rt.Reset();
+    offscreen_w = 0;
+    offscreen_h = 0;
+    need_trim = true;
   }
 
   if (layout.draw_lyric)
@@ -561,6 +616,11 @@ void FullscreenWindow::render(
     has_last_lyric_rect = false;
 
   swap_chain.endDraw();
+  if (need_trim && gfx) {
+    gfx->trim();
+    TT_LOG_DEBUG(L"[Fullscreen] render() trimmed DXGI after mode/target release (mode=%d, scale=%d%%)",
+                 static_cast<int>(visual_mode), render_scale_percent);
+  }
 }
 
 void FullscreenWindow::ensureLyricTextFormat(std::wstring const& family_csv, float px_size) {
@@ -966,17 +1026,34 @@ LRESULT FullscreenWindow::wndProc(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_NCLBUTTONDOWN:
       if (is_windowed &&
           (wparam == HTCAPTION || (wparam >= HTLEFT && wparam <= HTBOTTOMRIGHT))) {
+        bool const is_resize_hit = (wparam >= HTLEFT && wparam <= HTBOTTOMRIGHT);
+        if (is_resize_hit)
+          in_size_move = true;
         SetTimer(window_hwnd, 100, frame_interval_ms, nullptr);
         LRESULT const res = DefWindowProcW(window_hwnd, msg, wparam, lparam);
         KillTimer(window_hwnd, 100);
+        if (in_size_move) {
+          in_size_move = false;
+          if (gfx)
+            gfx->trim();
+          if (delegate)
+            delegate->onFullscreenPaintRequest();
+        }
         return res;
       }
       break;
     case WM_ENTERSIZEMOVE:
+      in_size_move = true;
       SetTimer(window_hwnd, 100, frame_interval_ms, nullptr);
       return 0;
     case WM_EXITSIZEMOVE:
+      in_size_move = false;
       KillTimer(window_hwnd, 100);
+      if (gfx)
+        gfx->trim();
+      TT_LOG_DEBUG(L"[Fullscreen] WM_EXITSIZEMOVE final=%dx%d", width_px, height_px);
+      if (delegate)
+        delegate->onFullscreenPaintRequest();
       return 0;
     case WM_TIMER:
       if (wparam == 100 && delegate) {

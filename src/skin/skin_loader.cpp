@@ -144,12 +144,9 @@ static void classifyControl(std::wstring_view tag, SkinControlType& type_out, tt
   } else if (tag == L"volume") {
     type_out = SkinControlType::Slider;
     cmd_out = CommandId::Volume;
-  } else if (tag == L"eqfactor" || tag == L"preamp") {
+  } else if (tag == L"eqfactor" || tag == L"preamp" || tag == L"balance" || tag == L"surround") {
     type_out = SkinControlType::Slider;
     cmd_out = CommandId::EqBand;
-  } else if (tag == L"balance" || tag == L"surround") {
-    type_out = SkinControlType::Slider;
-    cmd_out = CommandId::None;
   } else if (tag == L"info" || tag == L"stereo" || tag == L"status") {
     type_out = SkinControlType::Text;
     cmd_out = CommandId::None;

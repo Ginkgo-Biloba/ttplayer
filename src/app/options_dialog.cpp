@@ -915,7 +915,7 @@ void collectDraftFromControls(OptDialogState& st)
   st.draft.fs_lyric_auto_font = isChk(st.chk_fs_autofont);
   st.draft.fs_lyric_font_family = tt::core::normalizeFontFamilyList(getOptEditStr(st.ed_fs_font));
   if (st.ed_fs_font) SetWindowTextW(st.ed_fs_font, st.draft.fs_lyric_font_family.c_str());
-  st.draft.fs_render_scale_percent = std::clamp(_wtoi(getOptEditStr(st.ed_fs_render_scale).c_str()), 5, 100);
+  st.draft.fs_render_scale_percent = std::clamp(_wtoi(getOptEditStr(st.ed_fs_render_scale).c_str()), 20, 100);
   st.draft.fs_display_mode = std::clamp(static_cast<int>(SendMessageW(st.combo_fs_display_mode, CB_GETCURSEL, 0, 0)), 0, 1);
 
   // Color buttons sync
@@ -1268,7 +1268,7 @@ void pushLiveFullscreen(OptDialogState& st)
   if (st.chk_fs_trans) st.draft.fs_lyric_transparent = isChk(st.chk_fs_trans);
   if (st.chk_fs_autofont) st.draft.fs_lyric_auto_font = isChk(st.chk_fs_autofont);
   if (st.ed_fs_render_scale)
-    st.draft.fs_render_scale_percent = std::clamp(_wtoi(getOptEditStr(st.ed_fs_render_scale).c_str()), 5, 100);
+    st.draft.fs_render_scale_percent = std::clamp(_wtoi(getOptEditStr(st.ed_fs_render_scale).c_str()), 20, 100);
   if (st.combo_fs_display_mode)
     st.draft.fs_display_mode = std::clamp(static_cast<int>(SendMessageW(st.combo_fs_display_mode, CB_GETCURSEL, 0, 0)), 0, 1);
   for (auto const& cb : st.color_btns)
@@ -1581,7 +1581,7 @@ LRESULT CALLBACK darkEditSubclassProc(
             pushLiveDeskLrc(*st);
           else if (nb.edit == st->ed_win_lrc_size || nb.edit == st->ed_lrc_space)
             pushLiveWinLrc(*st);
-          else if (nb.edit == st->ed_fs_font_size || nb.edit == st->ed_fs_space || nb.edit == st->ed_fs_render_scale)
+          else if (nb.edit == st->ed_fs_font_size || nb.edit == st->ed_fs_space)
             pushLiveFullscreen(*st);
           else if (nb.edit == st->ed_pl_font_size)
             pushLivePlaylist(*st);
@@ -2161,7 +2161,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 pushLiveDeskLrc(*st);
               else if (nb.edit == st->ed_win_lrc_size || nb.edit == st->ed_lrc_space)
                 pushLiveWinLrc(*st);
-              else if (nb.edit == st->ed_fs_font_size || nb.edit == st->ed_fs_space || nb.edit == st->ed_fs_render_scale)
+              else if (nb.edit == st->ed_fs_font_size || nb.edit == st->ed_fs_space)
                 pushLiveFullscreen(*st);
               else if (nb.edit == st->ed_pl_font_size)
                 pushLivePlaylist(*st);
@@ -2358,7 +2358,6 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           }
           SendMessageW(st->combo_fs_pct, CB_SETCURSEL, pct_sel, 0);
         }
-        pushLiveFullscreen(*st);
         return 0;
       }
       if (LOWORD(wparam) == kIdChkTagFormat && HIWORD(wparam) == BN_CLICKED)
@@ -2501,9 +2500,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           return 0;
         }
         if ((HIWORD(wparam) == CBN_SELCHANGE &&
-             (src == st->combo_fs_pos || src == st->combo_fs_pct ||
-              src == st->combo_fs_align || src == st->combo_fs_fade ||
-              src == st->combo_fs_display_mode)) ||
+             (src == st->combo_fs_align || src == st->combo_fs_fade)) ||
             (HIWORD(wparam) == BN_CLICKED &&
              (src == st->chk_fs_fade_cur || src == st->chk_fs_karaoke ||
               src == st->chk_fs_trans || src == st->chk_fs_autofont)))
@@ -2531,12 +2528,32 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
           pushLivePlaylist(*st);
           return 0;
         }
-        if (HIWORD(wparam) == EN_KILLFOCUS && src == st->ed_speed)
+        if (HIWORD(wparam) == EN_KILLFOCUS)
         {
-          double const v = _wtof(getOptEditStr(st->ed_speed).c_str());
-          double const clamped = std::clamp(v > 0.0 ? v : 1.0, 0.25, 4.0);
-          SetWindowTextW(st->ed_speed, tt::core::formatString(L"%.2f", clamped).c_str());
-          return 0;
+          for (auto const& ns : st->num_spins)
+          {
+            if (ns.edit != src)
+              continue;
+            std::wstring const raw = getOptEditStr(ns.edit);
+            if (ns.is_float)
+            {
+              double v = _wtof(raw.c_str());
+              if (ns.edit == st->ed_speed && v <= 0.0)
+                v = 1.0;
+              double const clamped = std::clamp(v, ns.min_val, ns.max_val);
+              wchar_t fmt[16]{};
+              swprintf_s(fmt, L"%%.%df", std::clamp(ns.float_decimals, 0, 4));
+              SetWindowTextW(ns.edit, tt::core::formatString(fmt, clamped).c_str());
+            }
+            else
+            {
+              int const min_i = static_cast<int>(std::lround(ns.min_val));
+              int const max_i = static_cast<int>(std::lround(ns.max_val));
+              int const clamped = std::clamp(_wtoi(raw.c_str()), min_i, max_i);
+              SetWindowTextW(ns.edit, std::to_wstring(clamped).c_str());
+            }
+            return 0;
+          }
         }
         if (HIWORD(wparam) == EN_CHANGE && IsWindowVisible(src) && !st->syncing_skin_ui)
         {
@@ -2555,7 +2572,7 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             pushLiveWinLrc(*st);
             return 0;
           }
-          if (src == st->ed_fs_font_size || src == st->ed_fs_space || src == st->ed_fs_render_scale)
+          if (src == st->ed_fs_font_size || src == st->ed_fs_space)
           {
             pushLiveFullscreen(*st);
             return 0;
@@ -2716,6 +2733,29 @@ LRESULT CALLBACK optionsWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
       }
       if (LOWORD(wparam) == IDOK)
       {
+        for (auto const& ns : st->num_spins)
+        {
+          if (!ns.edit)
+            continue;
+          std::wstring const raw = getOptEditStr(ns.edit);
+          if (ns.is_float)
+          {
+            double v = _wtof(raw.c_str());
+            if (ns.edit == st->ed_speed && v <= 0.0)
+              v = 1.0;
+            double const clamped = std::clamp(v, ns.min_val, ns.max_val);
+            wchar_t fmt[16]{};
+            swprintf_s(fmt, L"%%.%df", std::clamp(ns.float_decimals, 0, 4));
+            SetWindowTextW(ns.edit, tt::core::formatString(fmt, clamped).c_str());
+          }
+          else
+          {
+            int const min_i = static_cast<int>(std::lround(ns.min_val));
+            int const max_i = static_cast<int>(std::lround(ns.max_val));
+            int const clamped = std::clamp(_wtoi(raw.c_str()), min_i, max_i);
+            SetWindowTextW(ns.edit, std::to_wstring(clamped).c_str());
+          }
+        }
         collectDraftFromControls(*st);
         commitChangedDraft(*st);
         st->accepted = true;
@@ -3236,7 +3276,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   mkLbl(4, 152, 51, 18, 9, L"60");
 
   mkLbl(4, 13, 65, 53, 13, L"最大渲染尺寸");
-  st.ed_fs_render_scale = mkSpinEd(4, 68, 65, 34, 13, std::to_wstring(st.draft.fs_render_scale_percent), 5, 100, 5);
+  st.ed_fs_render_scale = mkSpinEd(4, 68, 65, 34, 13, std::to_wstring(st.draft.fs_render_scale_percent), 20, 100, 5);
   mkLbl(4, 105, 65, 14, 13, L"%");
 
   st.vis_sub_tab = addP(4, CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_TABSTOP, ox(7), oy(92), ow(266), oh(66), dlg, reinterpret_cast<HMENU>(detail::kIdVisSubTab), params.instance, nullptr));
@@ -3254,7 +3294,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
   auto const& vc = st.draft_vis_colors;
   // Sub-tab 0: 梦幻星空
   mkVisSubLbl(0, 14, 116, 52, 13, L"逻辑像素数量");
-  st.combo_vis_dream_pixels = addVisSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(68), oy(116), ow(48), oh(120), dlg, nullptr, params.instance, nullptr));
+  st.combo_vis_dream_pixels = addVisSub(0, CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_TABSTOP, ox(68), oy(116), ow(64), oh(120), dlg, nullptr, params.instance, nullptr));
   size_t dream_sel = 0;
   for (size_t i = 0; i < tt::visual::DreamLogicalPresetLen; ++i)
   {
@@ -3264,7 +3304,7 @@ bool showOptionsDialog(OptionsDialogParams const& params)
       dream_sel = i;
   }
   SendMessageW(st.combo_vis_dream_pixels, CB_SETCURSEL, dream_sel, 0);
-  mkVisSubLbl(0, 14, 134, 240, 13, L"渲染逻辑尺寸将等比缩放到像素数量附近");
+  mkVisSubLbl(0, 14, 134, 240, 13, L"渲染逻辑尺寸将根据窗口大小等比缩放到接近的像素数量");
 
   // Sub-tab 1: 频谱分析
   mkVisSubLbl(1, 14, 116, 38, 13, L"配色方案");

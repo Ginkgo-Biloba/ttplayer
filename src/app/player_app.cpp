@@ -850,6 +850,8 @@ int PlayerApp::run(HINSTANCE instance_in, std::vector<std::filesystem::path> con
   tt::win::applyAppTheme(config.ui_theme);
   audio.setVolume(config.volume);
   audio.setMute(config.muted);
+  audio.setBalance(static_cast<float>(config.balance) / 100.0f);
+  audio.setSurround(config.surround);
   audio.setEq(config.eq);
   audio.setChannelMixOptions(config.mix_opts);
   audio.setReplayGainOptions({config.replay_gain_mode, config.replay_gain_preamp_db});
@@ -1742,8 +1744,20 @@ std::wstring PlayerApp::getSkinTooltipText(std::wstring_view tag)
   if (tag == L"profile") return L"均衡器配置文件";
   if (tag == L"progress") return L"播放进度";
   if (tag == L"volume") return L"音量调节";
-  if (tag == L"balance") return L"声道平衡";
-  if (tag == L"surround") return L"环绕效果";
+  if (tag == L"balance")
+  {
+    if (config.balance == 0)
+      return L"平衡居中";
+    if (config.balance < 0)
+      return L"偏左 " + std::to_wstring(-config.balance) + L"%";
+    return L"偏右 " + std::to_wstring(config.balance) + L"%";
+  }
+  if (tag == L"surround")
+  {
+    if (config.surround <= 0)
+      return L"环绕关";
+    return L"环绕 " + std::to_wstring(config.surround);
+  }
   if (tag.rfind(L"mode_", 0) == 0)
   {
     switch (playlists.playMode())
@@ -2661,12 +2675,9 @@ void PlayerApp::handleControlCommand(
       break;
 
     case tt::core::CommandId::ToggleAlwaysOnTop:
-      if (sender == &lyric_win)
+      if (sender == &lyric_win && !config.mini_mode)
       {
-        if (config.mini_mode)
-          config.mini_lyric_topmost = !config.mini_lyric_topmost;
-        else
-          config.lyric_topmost = !config.lyric_topmost;
+        config.lyric_topmost = !config.lyric_topmost;
         applyTopmostForCurrentMode();
         config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
       }
@@ -2827,13 +2838,17 @@ void PlayerApp::handleControlCommand(
       }
       else if (tag == L"balance")
       {
-        float const pan = std::clamp((value - 0.5f) * 2.0f, -1.0f, 1.0f);
-        audio.setBalance(pan);
+        int const step = std::clamp(static_cast<int>(std::lround((std::clamp(value, 0.0f, 1.0f) - 0.5f) * 20.0f)), -10, 10);
+        config.balance = step * 10;
+        audio.setBalance(static_cast<float>(config.balance) / 100.0f);
+        eq_win.setSliderValue(L"balance", static_cast<float>(step + 10) / 20.0f);
       }
       else if (tag == L"surround")
       {
-        int const level = static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 16.0f));
+        int const level = std::clamp(static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 16.0f)), 0, 16);
+        config.surround = level;
         audio.setSurround(level);
+        eq_win.setSliderValue(L"surround", static_cast<float>(level) / 16.0f);
       }
       break;
     }
@@ -2888,7 +2903,8 @@ void PlayerApp::handleControlCommand(
 void PlayerApp::updateEqSlidersFromConfig()
 {
   eq_win.setSliderValue(L"preamp", std::clamp(config.eq.preamp_db / 24.0f + 0.5f, 0.0f, 1.0f));
-  eq_win.setSliderValue(L"surround", 0.0f);
+  eq_win.setSliderValue(L"balance", std::clamp(static_cast<float>(config.balance + 100) / 200.0f, 0.0f, 1.0f));
+  eq_win.setSliderValue(L"surround", std::clamp(static_cast<float>(config.surround) / 16.0f, 0.0f, 1.0f));
   for (int i = 0; i < tt::audio::kEqBandCount; ++i)
   {
     eq_win.setSliderValue(
@@ -4397,15 +4413,14 @@ void PlayerApp::onPlaylistKeyDown(UINT vk, bool ctrl, bool shift, int view_heigh
 void PlayerApp::applyTopmostForCurrentMode()
 {
   bool const top = config.mini_mode ? config.mini_always_on_top : config.always_on_top;
-  bool const lrc_top = config.mini_mode ? config.mini_lyric_topmost : config.lyric_topmost;
   for (SkinHost* h : all_windows)
   {
     if (h == &lyric_win)
-      h->setTopmost(top || lrc_top);
+      h->setTopmost(config.mini_mode ? top : (top || config.lyric_topmost));
     else
       h->setTopmost(top);
   }
-  lyric_win.setButtonToggled(L"ontop", lrc_top);
+  lyric_win.setButtonToggled(L"ontop", config.mini_mode ? top : config.lyric_topmost);
   lyric_win.setButtonToggled(L"desklrc", config.desklrc_mode);
 }
 
@@ -4805,7 +4820,7 @@ void PlayerApp::applyDesktopLyricsConfig()
   st.dark_menu = tt::win::resolveDarkMode(config.ui_theme);
   desktop_lyrics_win.applyStyle(st);
   bool const active_show = config.mini_mode ? config.mini_show_lyrics : config.show_lyrics;
-  bool const should_show = config.desklrc_mode && active_show && (!config.lyric_auto_visible || !current_lyrics.empty());
+  bool const should_show = !fs_panels_hidden && config.desklrc_mode && active_show && (!config.lyric_auto_visible || !current_lyrics.empty());
   desktop_lyrics_win.setVisible(should_show);
 }
 
@@ -4825,7 +4840,7 @@ void PlayerApp::applyWindowLyricsState()
   if (want_mini_lrc)
   {
     int const mini_h = std::max(16, mini_win.designSize().height);
-    bool const should_show = has_lrc_win && !config.desklrc_mode && config.mini_show_lyrics && auto_ok;
+    bool const should_show = !fs_panels_hidden && has_lrc_win && !config.desklrc_mode && config.mini_show_lyrics && auto_ok;
 
     if (!was_mini_lrc)
     {
@@ -4913,7 +4928,7 @@ void PlayerApp::applyWindowLyricsState()
     }
   }
 
-  bool const should_show = has_lrc_win && !config.desklrc_mode && config.show_lyrics && auto_ok;
+  bool const should_show = !fs_panels_hidden && has_lrc_win && !config.desklrc_mode && config.show_lyrics && auto_ok;
   lyric_win.renderState().hide_skin_chrome = (config.lyric_transparent && config.lyric_trans_skin);
   lyric_win.renderState().clear_lyric_bg = config.lyric_transparent;
   lyric_win.setVisible(should_show);
@@ -5278,7 +5293,8 @@ void PlayerApp::showLyricContextMenu(POINT screen_pt)
   addItem(disp_menu, kLrcDispFadeCur, L"淡入淡出当前行", 0, config.lyric_fade_current);
   addPopup(menu, disp_menu, L"显示方式");
 
-  addItem(menu, kLrcTopmost, L"总在最前(&T)", TT_IDR_SVG_ONTOP, config.lyric_topmost);
+  bool const lrc_topmost_checked = config.mini_mode ? config.mini_always_on_top : config.lyric_topmost;
+  addItem(menu, kLrcTopmost, L"总在最前(&T)", TT_IDR_SVG_ONTOP, lrc_topmost_checked);
   addItem(menu, kLrcDeskMode, L"显示桌面歌词", TT_IDR_SVG_LYRICS, config.desklrc_mode);
 
   bool const fs_enabled = (audio.snapshot().state == tt::audio::AudioState::Playing) ||
@@ -5334,7 +5350,10 @@ void PlayerApp::showLyricContextMenu(POINT screen_pt)
       config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
       break;
     case kLrcTopmost:
-      config.lyric_topmost = !config.lyric_topmost;
+      if (config.mini_mode)
+        config.mini_always_on_top = !config.mini_always_on_top;
+      else
+        config.lyric_topmost = !config.lyric_topmost;
       applyTopmostForCurrentMode();
       config.saveToXml(detail::exeDirectory() / L"TTPlayer.xml");
       break;
@@ -5437,6 +5456,7 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
         fullscreen_win.setDesktopTransparent(want_desktop_trans);
       }
       syncFullscreenPanels(!windowed && !want_desktop_trans);
+      renderFullscreen();
     }
     lyric_view.invalidateFormatCache();
     applyWindowLyricsState();
@@ -5493,11 +5513,7 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     current_skin.lyric_colors = lrc_colors;
     applyWindowLyricsState();
   };
-  params.on_live_fullscreen = [this, prev_fs_display_mode = std::ref(prev_fs_display_mode)](PlayerConfig const& live) {
-    int const old_mode = config.fs_display_mode;
-    config.fs_unified = live.fs_unified;
-    config.fs_pos_relation = live.fs_pos_relation;
-    config.fs_lyric_percent = live.fs_lyric_percent;
+  params.on_live_fullscreen = [this](PlayerConfig const& live) {
     config.fs_lyric_font_size = live.fs_lyric_font_size;
     config.fs_lyric_align = live.fs_lyric_align;
     config.fs_lyric_fade_mode = live.fs_lyric_fade_mode;
@@ -5509,22 +5525,11 @@ void PlayerApp::openOptionsDialog(HWND owner, int initial_page)
     config.fs_lyric_color_text = live.fs_lyric_color_text;
     config.fs_lyric_color_hilight = live.fs_lyric_color_hilight;
     config.fs_lyric_color_bg = live.fs_lyric_color_bg;
-    config.fs_render_scale_percent = live.fs_render_scale_percent;
-    config.fs_display_mode = live.fs_display_mode;
     if (fullscreen_mode != tt::visual::FullscreenMode::None && fullscreen_win.isVisible())
     {
-      bool const windowed = (live.fs_display_mode == 1);
+      bool const windowed = (config.fs_display_mode == 1);
       bool const want_desktop_trans = (fullscreen_mode == tt::visual::FullscreenMode::LyricsOnly) && config.fs_lyric_transparent;
-      if ((live.fs_display_mode == 1) != (old_mode == 1))
-      {
-        HMONITOR mon = MonitorFromWindow(fullscreen_win.hwnd(), MONITOR_DEFAULTTONEAREST);
-        fullscreen_win.show(mon, windowed, tt::win::resolveDarkMode(config.ui_theme), want_desktop_trans);
-        prev_fs_display_mode.get() = live.fs_display_mode;
-      }
-      else
-      {
-        fullscreen_win.setDesktopTransparent(want_desktop_trans);
-      }
+      fullscreen_win.setDesktopTransparent(want_desktop_trans);
       syncFullscreenPanels(!windowed && !want_desktop_trans);
       renderFullscreen();
     }
@@ -5573,15 +5578,14 @@ void PlayerApp::syncFullscreenPanels(bool hide_panels, bool restore_focus)
       fs_saved_eq_vis = eq_win.isVisible();
       fs_saved_lyric_vis = lyric_win.isVisible();
       fs_saved_desklrc_vis = config.desklrc_mode;
-
-      for (SkinHost* h : all_windows)
-      {
-        if (h->isVisible())
-          h->setVisible(false);
-      }
-      desktop_lyrics_win.setVisible(false);
       fs_panels_hidden = true;
     }
+    for (SkinHost* h : all_windows)
+    {
+      if (h->isVisible())
+        h->setVisible(false);
+    }
+    desktop_lyrics_win.setVisible(false);
   }
   else if (fs_panels_hidden)
   {
@@ -5590,6 +5594,8 @@ void PlayerApp::syncFullscreenPanels(bool hide_panels, bool restore_focus)
     {
       if (fs_saved_player_vis)
         mini_win.setVisible(true);
+      if (fs_saved_lyric_vis)
+        applyWindowLyricsState();
       if (restore_focus && mini_win.hwnd())
         SetForegroundWindow(mini_win.hwnd());
     }
@@ -5602,7 +5608,7 @@ void PlayerApp::syncFullscreenPanels(bool hide_panels, bool restore_focus)
       if (fs_saved_eq_vis)
         eq_win.setVisible(true);
       if (fs_saved_lyric_vis)
-        lyric_win.setVisible(true);
+        applyWindowLyricsState();
       if (restore_focus)
       {
         if (player_win.hwnd())
@@ -5612,6 +5618,7 @@ void PlayerApp::syncFullscreenPanels(bool hide_panels, bool restore_focus)
     }
     if (fs_saved_desklrc_vis)
       applyDesktopLyricsConfig();
+    applyTopmostForCurrentMode();
   }
 }
 

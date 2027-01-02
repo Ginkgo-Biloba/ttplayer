@@ -153,6 +153,7 @@ private:
   std::uint32_t surround_dsp_handle = 0;
   bool is_tempo_stream = false;
   bool wasapi_active = false;
+  TimeUs mixer_pos_origin_us = 0;
   int stream_sample_rate = 44100;
   int stream_channels = 2;
 
@@ -172,6 +173,7 @@ private:
   std::atomic<int> current_surround{0};
   std::vector<float> surround_delay_buf;
   size_t surround_delay_pos = 0;
+  float surround_lp_state = 0.0f;
   double current_rate = 1.0;
   EqSettings current_eq;
   ChannelMixOptions current_mix;

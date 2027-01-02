@@ -36,6 +36,8 @@ struct PlayerConfig {
   bool auto_switch_list = false;
   int alpha_percent = 100;
   int eq_profile = -1; // -1 = custom, 0 = default, 1..12 = builtin presets
+  int balance = 0;     // -100..100, step 10 (independent of EQ enable)
+  int surround = 0;    // 0..16, step 1 (independent of EQ enable)
   int playlist_left_width = 72;
   std::uint64_t last_playlist_id = 0;
   int last_track_index = -1;
@@ -124,7 +126,6 @@ struct PlayerConfig {
   bool lyric_topmost = false;
   WindowPosConfig lyric_pos;
   bool mini_show_lyrics = false;
-  bool mini_lyric_topmost = true;
   WindowPosConfig mini_lyric_pos;
   std::wstring lyric_search_dirs;
   int lyric_encoding = 0; // 0 = auto
@@ -168,13 +169,13 @@ struct PlayerConfig {
   bool lyric_search_save_to_song_dir = true;
 
   // Fullscreen Display (M3.4)
-  bool fs_unified = true;
+  bool fs_unified = false;
   int fs_edit_visual_type = 1; // 1 = 梦幻星空, 2 = 频谱分析, 3 = 示波显示, 4 = 专辑封面
   // Index 0 = 统一, 1 = 梦幻星空, 2 = 频谱分析, 3 = 示波显示, 4 = 专辑封面
-  std::array<int, 5> fs_pos_relation = {0, 0, 0, 0, 0}; // 0=重叠, 1=上, 2=下, 3=左, 4=右
-  std::array<int, 5> fs_lyric_percent = {100, 100, 100, 100, 100};
+  std::array<int, 5> fs_pos_relation = {0, 4, 1, 1, 4}; // 0=重叠, 1=上, 2=下, 3=左, 4=右
+  std::array<int, 5> fs_lyric_percent = {100, 30, 70, 70, 30};
   int fs_lyric_scroll_mode = 0; // 0=垂直滚动 (fixed)
-  int fs_lyric_font_size = 28;
+  int fs_lyric_font_size = 26;
   int fs_lyric_align = 1; // 0=左, 1=居中, 2=右
   int fs_lyric_fade_mode = 1; // 0=无, 1=1/16, 2=1/8, 3=1/4
   int fs_lyric_line_space = 6;
@@ -186,8 +187,8 @@ struct PlayerConfig {
   std::uint32_t fs_lyric_color_hilight = 0xFFFFFFFFU;
   std::uint32_t fs_lyric_color_bg = 0xFF000000U;
   std::wstring fs_lyric_font_family;
-  int fs_render_scale_percent = 100; // 5..100
-  int fs_display_mode = 0; // 0 = 全屏, 1 = 窗口
+  int fs_render_scale_percent = 100; // 20..100
+  int fs_display_mode = 1; // 0 = 全屏, 1 = 窗口
 
   float volume = 0.8f;
   bool muted = false;

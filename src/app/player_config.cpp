@@ -152,7 +152,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
         std::clamp(vis.attribute("dream_logical_preset").as_int(static_cast<int>(dream_logical_preset)),
                    0, static_cast<int>(tt::visual::DreamLogicalPresetLen) - 1));
     if (auto attr = vis.attribute("render_scale_percent"))
-      fs_render_scale_percent = std::clamp(attr.as_int(100), 5, 100);
+      fs_render_scale_percent = std::clamp(attr.as_int(100), 20, 100);
   }
 
   if (auto fs = root.child("fullscreen"))
@@ -180,7 +180,7 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     fs_lyric_color_bg = static_cast<std::uint32_t>(fs.attribute("lyric_color_bg").as_uint(0xFF000000U));
     fs_lyric_font_family = tt::core::normalizeFontFamilyList(tt::core::utf8ToWide(fs.attribute("lyric_font_family").as_string()));
     if (!root.child("visual").attribute("render_scale_percent"))
-      fs_render_scale_percent = std::clamp(fs.attribute("render_scale_percent").as_int(100), 5, 100);
+      fs_render_scale_percent = std::clamp(fs.attribute("render_scale_percent").as_int(100), 20, 100);
     fs_display_mode = std::clamp(fs.attribute("display_mode").as_int(0), 0, 1);
   }
 
@@ -208,7 +208,6 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
     lyric_topmost = lrc.attribute("topmost").as_bool(false);
     detail::loadWindowPos(lrc, "win_pos", lyric_pos);
     mini_show_lyrics = lrc.attribute("mini_show_lyrics").as_bool(false);
-    mini_lyric_topmost = lrc.attribute("mini_topmost").as_bool(true);
     detail::loadWindowPos(lrc, "mini_win_pos", mini_lyric_pos);
     lyric_search_dirs = tt::core::utf8ToWide(lrc.attribute("search_dirs").as_string());
     lyric_encoding = std::clamp(lrc.attribute("encoding").as_int(0), 0, 5);
@@ -260,6 +259,9 @@ bool PlayerConfig::loadFromXml(std::filesystem::path const& path)
   {
     eq.enabled = eq_node.attribute("enabled").as_bool(false);
     eq_profile = eq_node.attribute("profile").as_int(-1);
+    balance = std::clamp(eq_node.attribute("balance").as_int(0), -100, 100);
+    balance = (balance / 10) * 10;
+    surround = std::clamp(eq_node.attribute("surround").as_int(0), 0, 16);
     eq.preamp_db = std::clamp(eq_node.attribute("preamp_db").as_float(0.0f), -12.0f, 12.0f);
     int idx = 0;
     for (auto b : eq_node.children("band"))
@@ -447,7 +449,6 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   lrc.append_attribute("topmost") = lyric_topmost;
   detail::saveWindowPos(lrc, "win_pos", lyric_pos);
   lrc.append_attribute("mini_show_lyrics") = mini_show_lyrics;
-  lrc.append_attribute("mini_topmost") = mini_lyric_topmost;
   detail::saveWindowPos(lrc, "mini_win_pos", mini_lyric_pos);
   if (!lyric_search_dirs.empty())
     lrc.append_attribute("search_dirs") = tt::core::wideToUtf8(lyric_search_dirs).c_str();
@@ -497,6 +498,8 @@ bool PlayerConfig::saveToXml(std::filesystem::path const& path) const
   auto eq_node = root.append_child("eq");
   eq_node.append_attribute("enabled") = eq.enabled;
   eq_node.append_attribute("profile") = eq_profile;
+  eq_node.append_attribute("balance") = balance;
+  eq_node.append_attribute("surround") = surround;
   eq_node.append_attribute("preamp_db") = eq.preamp_db;
   for (int i = 0; i < tt::audio::kEqBandCount; ++i)
   {

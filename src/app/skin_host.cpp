@@ -838,30 +838,41 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
   if (active_control_idx >= 0 && active_control_idx < static_cast<int>(controls.size()))
   {
     auto& binding = controls[static_cast<size_t>(active_control_idx)];
+    std::wstring const tag = binding.tag;
+    bool const is_slider = binding.is_slider;
+    tt::core::RectI const toolbar_bounds = is_slider ? tt::core::RectI{} : binding.button.bounds();
     std::optional<tt::core::ActionEvent> action;
-    if (binding.is_slider)
+    if (is_slider)
     {
       action = binding.slider.handlePointer(ev);
-      render_state.slider_values[binding.tag] = binding.slider.value();
+      render_state.slider_values[tag] = binding.slider.value();
       if (!binding.slider.hasCapture())
+      {
         active_control_idx = -1;
+        if (GetCapture() == window_hwnd)
+          ReleaseCapture();
+      }
     }
     else
     {
       auto const prev = binding.button.state();
       action = binding.button.handlePointer(ev);
-      render_state.button_states[binding.tag] = binding.button.state();
+      render_state.button_states[tag] = binding.button.state();
       if (prev != binding.button.state())
         dirty = true;
       if (!binding.button.hasCapture())
+      {
         active_control_idx = -1;
+        if (GetCapture() == window_hwnd)
+          ReleaseCapture();
+      }
     }
     dirty = true;
     if (action.has_value() && delegate)
-      delegate->onSkinCommand(action->command, binding.tag, action->value, action->is_preview, this);
-    if (type == tt::core::PointerEventType::ButtonUp && binding.tag == L"toolbar" && delegate)
+      delegate->onSkinCommand(action->command, tag, action->value, action->is_preview, this);
+    if (type == tt::core::PointerEventType::ButtonUp && tag == L"toolbar" && delegate)
     {
-      tt::core::RectI const& tr = binding.button.bounds();
+      tt::core::RectI const& tr = toolbar_bounds;
       if (tr.width > 0 && tr.contains(tt::core::PointI{static_cast<int>(design_pt.x), static_cast<int>(design_pt.y)}))
       {
         int const sub_idx = std::clamp(static_cast<int>((design_pt.x - tr.left()) * 7.0f / static_cast<float>(tr.width)), 0, 6);
@@ -881,6 +892,21 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
       for (auto const& tg : toggled_buttons)
         render_state.button_states[tg] = tt::core::ControlState::Pressed;
       redraw();
+    }
+    if (tooltip_hwnd && delegate && is_slider)
+    {
+      std::wstring const tip = delegate->getSkinTooltipText(tag);
+      if (tag != last_tooltip_tag || tip != last_tooltip_text)
+      {
+        last_tooltip_tag = tag;
+        last_tooltip_text = tip;
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = window_hwnd;
+        ti.uId = reinterpret_cast<UINT_PTR>(window_hwnd);
+        ti.lpszText = const_cast<LPWSTR>(tip.c_str());
+        SendMessageW(tooltip_hwnd, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+      }
     }
     return;
   }
@@ -1186,14 +1212,15 @@ void SkinHost::handlePointer(tt::core::PointerEventType type, POINT client_pt)
           hover_tag = L"__pl_row_" + std::to_wstring(hover_pl_row);
       }
     }
-    if (hover_tag != last_tooltip_tag)
+    std::wstring tip;
+    if (hover_pl_row >= 0)
+      tip = delegate->getPlaylistRowTooltipText(hover_pl_row);
+    else if (!hover_tag.empty())
+      tip = delegate->getSkinTooltipText(hover_tag);
+    if (hover_tag != last_tooltip_tag || tip != last_tooltip_text)
     {
       last_tooltip_tag = hover_tag;
-      std::wstring tip;
-      if (hover_pl_row >= 0)
-        tip = delegate->getPlaylistRowTooltipText(hover_pl_row);
-      else if (!hover_tag.empty())
-        tip = delegate->getSkinTooltipText(hover_tag);
+      last_tooltip_text = tip;
       TOOLINFOW ti{};
       ti.cbSize = sizeof(ti);
       ti.hwnd = window_hwnd;
@@ -1450,8 +1477,6 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
           ReleaseCapture();
         return 0;
       }
-      if (GetCapture() == window_hwnd && !dragging_window && active_control_idx >= 0)
-        ReleaseCapture();
       POINT pt{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
       handlePointer(tt::core::PointerEventType::ButtonUp, pt);
       return 0;
@@ -1663,8 +1688,8 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
       docked_siblings.clear();
       if (active_control_idx >= 0)
       {
-        active_control_idx = -1;
         handlePointer(tt::core::PointerEventType::CaptureLost, {-1, -1});
+        active_control_idx = -1;
       }
       return 0;
 
@@ -1890,7 +1915,8 @@ LRESULT SkinHost::handleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
         }
         if (skin_win && !render_state.hide_skin_chrome &&
             (window_kind == tt::skin::SkinWindowKind::Player ||
-             window_kind == tt::skin::SkinWindowKind::Mini))
+             window_kind == tt::skin::SkinWindowKind::Mini ||
+             window_kind == tt::skin::SkinWindowKind::Equalizer))
         {
           for (auto const& b : controls)
           {

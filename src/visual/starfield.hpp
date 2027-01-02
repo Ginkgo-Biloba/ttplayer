@@ -16,6 +16,10 @@ class StarfieldRenderer {
 public:
   bool initialize(ID3D11Device* d3d_dev, ID3D11DeviceContext* d3d_ctx);
   void shutdown();
+  void releaseTargets();
+  bool hasTargets() const { return out_tex != nullptr && tex_w > 0 && tex_h > 0; }
+  int renderWidth() const { return tex_w; }
+  int renderHeight() const { return tex_h; }
 
   void setMaxLogicalPixels(int max_pixels);
   int maxLogicalPixels() const { return max_logical_pixels; }
@@ -42,7 +46,6 @@ private:
   bool ensureSineTable();
   bool ensureTargets(int width_px, int height_px);
   bool ensureStrokeBuffer(size_t stroke_count);
-  void releaseTargets();
   void releaseOutputBitmaps();
 
   struct alignas(16) StrokeDimsCB {

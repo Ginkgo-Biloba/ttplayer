@@ -243,6 +243,7 @@ private:
   HWND tooltip_hwnd = nullptr;
   HWND menu_tooltip_hwnd = nullptr;
   std::wstring last_tooltip_tag;
+  std::wstring last_tooltip_text;
   tt::render::GraphicsContext* gfx = nullptr;
   tt::skin::SkinWindowKind window_kind = tt::skin::SkinWindowKind::Player;
   tt::skin::SkinModel const* model = nullptr;

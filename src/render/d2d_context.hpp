@@ -16,6 +16,7 @@ class GraphicsContext {
 public:
   bool initialize();
   void shutdown();
+  void trim();
 
   ID3D11Device* d3dDevice() const;
   ID3D11DeviceContext* d3dContext() const;

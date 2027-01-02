@@ -12,6 +12,7 @@ namespace tt::visual {
 class ScopeRenderer {
 public:
   void reset();
+  bool hasTargets() const { return rt_a != nullptr && rt_b != nullptr && target_w > 0 && target_h > 0; }
 
   void draw(
       ID2D1RenderTarget* rt,
@@ -20,7 +21,8 @@ public:
       std::vector<float> const& samples,
       float dt_sec,
       bool is_paused,
-      float line_width = 1.5f);
+      float line_width = 1.5f,
+      bool allow_resize = true);
 
 private:
   bool ensureTargets(ID2D1RenderTarget* rt, int width_px, int height_px);

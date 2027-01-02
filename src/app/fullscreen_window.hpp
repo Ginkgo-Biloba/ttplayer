@@ -111,6 +111,7 @@ private:
   bool rbutton_down = false;
   bool dragging_window = false;
   bool dragging_lyric = false;
+  bool in_size_move = false;
   POINT drag_start_cursor{};
   RECT drag_start_rect{};
   int lyric_drag_start_y = 0;
